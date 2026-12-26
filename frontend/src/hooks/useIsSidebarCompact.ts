@@ -2,13 +2,13 @@ import { useState, useEffect } from 'react';
 
 const SIDEBAR_COMPACT_BREAKPOINT = 1144;
 
-export function useIsSidebarCompact(): boolean {
+export function useIsSidebarCompact(breakpoint = SIDEBAR_COMPACT_BREAKPOINT): boolean {
   const [isCompact, setIsCompact] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth < SIDEBAR_COMPACT_BREAKPOINT : false
+    typeof window !== 'undefined' ? window.innerWidth < breakpoint : false
   );
 
   useEffect(() => {
-    const mediaQuery = window.matchMedia(`(max-width: ${SIDEBAR_COMPACT_BREAKPOINT - 1}px)`);
+    const mediaQuery = window.matchMedia(`(max-width: ${breakpoint - 1}px)`);
 
     const handleChange = (e: MediaQueryListEvent) => {
       setIsCompact(e.matches);
@@ -18,7 +18,7 @@ export function useIsSidebarCompact(): boolean {
 
     mediaQuery.addEventListener('change', handleChange);
     return () => mediaQuery.removeEventListener('change', handleChange);
-  }, []);
+  }, [breakpoint]);
 
   return isCompact;
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Camera, Check, Loader2 } from 'lucide-react';
+import { Camera, Check, ChevronDown, Loader2 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
 import { useEmbeddedCameras } from '../contexts/EmbeddedCameraContext';
@@ -132,12 +132,12 @@ export function CameraLauncher({
       style={inline ? undefined : position}
       className={inline ? 'ws-camera-choices' : 'fixed w-64 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl shadow-xl z-50'}
     >
-      <div className="px-4 py-3 border-b border-bambu-dark-tertiary">
+      {!inline && <div className="px-4 py-3 border-b border-bambu-dark-tertiary">
         <h3 className="text-sm font-semibold text-white flex items-center gap-2">
           <Camera className="w-4 h-4 text-bambu-green" />
           {t('cameraLauncher.title')}
         </h3>
-      </div>
+      </div>}
       <div className="p-2 max-h-80 overflow-y-auto">
         {isLoading ? (
           <div className="flex items-center justify-center py-6">
@@ -188,6 +188,7 @@ export function CameraLauncher({
         aria-expanded={open}
       >
         <Camera className={{ md: 'w-5 h-5', sm: 'w-4 h-4', xs: 'w-3 h-3' }[size]} />
+        {inline && <>{t('cameraLauncher.title')}<ChevronDown aria-hidden /></>}
       </button>
       {inline ? menu : menu && createPortal(menu, document.body)}
     </div>

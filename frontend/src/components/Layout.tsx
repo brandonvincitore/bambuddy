@@ -2,6 +2,8 @@ import { Suspense, useState, useEffect, useLayoutEffect, useCallback, useRef, us
 import { WorkspaceCameraHost } from './workspace/WorkspaceCameraHost';
 import { WorkspaceFeedback } from './workspace/WorkspaceFeedback';
 import { ChangePasswordDialog } from './ChangePasswordDialog';
+import { workspaceLinks } from './workspace/workspaceLinks';
+import { DockLinks, SystemLink, WorkspaceTools } from './workspace/WorkspaceMore';
 import { WorkspaceThemePicker } from './workspace/WorkspaceStyle';
 import { WorkspaceFinder } from './workspace/WorkspaceFinder';
 import { useWorkspaceStyle } from './workspace/useWorkspaceStyle';
@@ -9,7 +11,7 @@ import { useWorkspacePrinter } from './workspace/useWorkspacePrinter';
 import { WorkspaceNavigation, WorkspaceSections, type WorkspaceMode } from './workspace/WorkspaceNavigation';
 import { PageLoading } from './PageLoading';
 import { NavLink, Outlet, useNavigate, useLocation, useNavigationType, useOutlet } from 'react-router-dom';
-import { MessageSquareText, Printer, Archive, ListOrdered, BarChart3, Cloud, Settings, Sun, Moon, Monitor, ChevronLeft, ChevronRight, Keyboard, Github, ArrowUpCircle, Wrench, FolderKanban, FolderOpen, X, Search, Menu, Info, Plug, Bug, LogOut, Disc3, ShieldAlert, Globe, Bell, Receipt, Megaphone, type LucideIcon } from 'lucide-react';
+import { Printer, Archive, ListOrdered, BarChart3, Cloud, Settings, Sun, Moon, Monitor, ChevronLeft, ChevronRight, Keyboard, Github, ArrowUpCircle, Wrench, FolderKanban, FolderOpen, X, Search, Menu, Info, Plug, Bug, LogOut, Disc3, ShieldAlert, Globe, Bell, Receipt, Megaphone, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from '../contexts/ThemeContext';
 import { KeyboardShortcutsModal } from './KeyboardShortcutsModal';
@@ -94,6 +96,7 @@ export function Layout() {
   const { mode, resolvedMode, toggleMode } = useTheme();
   const { t } = useTranslation();
   const compactViewport = useIsSidebarCompact();
+  const workspaceDock = useIsSidebarCompact(1100);
 
   // Bug-report panel state lives here because the trigger moves (#2750,
   // reporter @goodjaltman). Below the sidebar-compact breakpoint the floating
@@ -480,7 +483,7 @@ export function Layout() {
 
     // Add items in stored order
     for (const id of sidebarOrder) {
-      if (isHidden(id)) continue;
+      if (seen.has(id) || isHidden(id)) continue;
       if (navItemsMap.has(id) || extLinksMap.has(id)) {
         result.push(id);
         seen.add(id);
@@ -507,6 +510,9 @@ export function Layout() {
 
     return result;
   })();
+
+  const links = workspaceLinks(orderedSidebarIds, location.pathname, workspaceDock);
+  const closeMore = () => setMobileDrawerOpen(false);
 
   // Show update banner if update available and not dismissed for this version.
   // Suppressed when running as a Home Assistant addon — HA Supervisor surfaces
@@ -552,10 +558,13 @@ export function Layout() {
 
   // Close compact drawer on navigation
   useEffect(() => {
-    if (isSidebarCompact) {
-      setMobileDrawerOpen(false);
-    }
+    if (isSidebarCompact) setMobileDrawerOpen(false);
   }, [location.pathname, isSidebarCompact]);
+
+  // A shortcut or navigation can dismiss More without a pointer event.
+  useEffect(() => {
+    if (workspaceActive && !mobileDrawerOpen) setCameraListOpen(false);
+  }, [workspaceActive, mobileDrawerOpen]);
 
   // Listen for plate detection warnings (objects on plate, print paused)
   // Only show to users with printers:control permission
@@ -710,7 +719,7 @@ export function Layout() {
 
   return (
     <div className={workspaceActive ? 'ws-shell' : 'flex min-h-screen'} data-style={workspaceActive ? workspaceStyle.style : undefined}>
-      {workspaceActive && <WorkspaceNavigation moreButton={moreButton} visible={orderedSidebarIds} pending={pendingQueueCount}
+      {workspaceActive && <WorkspaceNavigation moreButton={moreButton} links={links} clearPlate={needsClearPlate} pending={pendingQueueCount}
         uploads={pendingUploadsCount} printer={hasPermission('printers:read') ? currentPrinter : undefined}
         onMore={() => setMobileDrawerOpen(true)} onFind={openFinder} moreOpen={mobileDrawerOpen} />}
       {workspaceActive && finderOpen && <WorkspaceFinder close={() => setFinderOpen(false)}
@@ -757,8 +766,8 @@ export function Layout() {
       {/* Compact Drawer Backdrop */}
       {isSidebarCompact && mobileDrawerOpen && (
         <div
-          className="fixed inset-0 bg-black/60 z-40 transition-opacity"
-          onClick={() => setMobileDrawerOpen(false)}
+          className={workspaceActive ? 'ws-more-backdrop' : 'fixed inset-0 bg-black/60 z-40 transition-opacity'}
+          onClick={closeMore}
         />
       )}
 
@@ -768,33 +777,37 @@ export function Layout() {
         role={workspaceActive && mobileDrawerOpen ? 'dialog' : undefined}
         aria-label={workspaceActive ? t('workspace.more') : undefined}
         aria-modal={workspaceActive && mobileDrawerOpen ? true : undefined}
-        className={`bg-bambu-dark-secondary border-r border-bambu-dark-tertiary flex flex-col transition-all duration-300 ${
+        className={workspaceActive ? 'ws-more' : `bg-bambu-dark-secondary border-r border-bambu-dark-tertiary flex flex-col transition-all duration-300 ${
           isSidebarCompact
             ? `fixed inset-y-0 left-0 z-50 w-72 transform ${mobileDrawerOpen ? 'translate-x-0' : '-translate-x-full'}`
             : `fixed inset-y-0 left-0 z-30 ${sidebarExpanded ? 'w-64' : 'w-16'}`
         }`}
       >
-        {workspaceActive && <button ref={drawerClose} aria-label={t('common.close')} className="ws-drawer-close absolute top-2 right-2 p-2" onClick={() => setMobileDrawerOpen(false)}>
+        {workspaceActive && <button ref={drawerClose} aria-label={t('common.close')} className="ws-drawer-close" onClick={closeMore}>
           <X size={18} />
         </button>}
-        {/* Logo */}
-        <div className={`border-b border-bambu-dark-tertiary flex items-center justify-center ${isSidebarCompact || sidebarExpanded ? 'p-4' : 'p-2'}`}>
-          {workspaceActive ? <h2 className="text-lg font-semibold">{t('workspace.more')}</h2> : <img
-            src={resolvedMode === 'dark' ? '/img/bambuddy_logo_dark_transparent.png' : '/img/bambuddy_logo_light.png'}
-            alt="Bambuddy"
-            className={isSidebarCompact || sidebarExpanded ? 'h-16 w-auto' : 'h-8 w-8 object-cover object-left'}
-          />}
-        </div>
+        {workspaceActive ? <h2>{t('workspace.more')}</h2> :
+          <div className={`border-b border-bambu-dark-tertiary flex items-center justify-center ${isSidebarCompact || sidebarExpanded ? 'p-4' : 'p-2'}`}>
+            <img
+              src={resolvedMode === 'dark' ? '/img/bambuddy_logo_dark_transparent.png' : '/img/bambuddy_logo_light.png'}
+              alt="Bambuddy"
+              className={isSidebarCompact || sidebarExpanded ? 'h-16 w-auto' : 'h-8 w-8 object-cover object-left'}
+            />
+          </div>}
 
-        {workspaceActive && <button className="ws-drawer-find" onClick={openFinder} aria-haspopup="dialog">
+        {workspaceActive && workspaceDock && <button className="ws-drawer-find" onClick={openFinder} aria-haspopup="dialog">
           <Search size={17} />{t('workspace.findPage')}
         </button>}
         {/* Navigation */}
         <nav className="flex-1 p-2 overflow-y-auto">
-          <ul className="space-y-2">
-            {orderedSidebarIds.map((id) => {
-              // Keep Printers for the camera launcher and Archives for upload alerts.
-              if (workspaceActive && ['files', 'inventory', 'queue'].includes(id)) return null;
+          {workspaceActive && <DockLinks links={links} close={closeMore} />}
+          <ul className={workspaceActive ? undefined : 'space-y-2'}>
+            {workspaceActive && orderedSidebarIds.includes('printers') && hasPermission('camera:view') &&
+              <li className="ws-camera-link">
+                <CameraLauncher placement="inline" open={cameraListOpen} onOpenChange={setCameraListOpen}
+                  onCameraOpen={closeMore} />
+              </li>}
+            {(workspaceActive ? links.extra : orderedSidebarIds).map((id) => {
               const isExternal = isExternalSidebarItemId(id);
 
               if (isExternal) {
@@ -831,6 +844,7 @@ export function Layout() {
                     {link.open_in_new_tab ? (
                       <a
                         href={link.url}
+                        onClick={workspaceActive ? closeMore : undefined}
                         target="_blank"
                         rel="noopener noreferrer"
                         className={`flex items-center ${isSidebarCompact || sidebarExpanded ? 'gap-3 px-4' : 'justify-center px-2'} py-3 rounded-lg transition-colors group text-bambu-gray-light hover:bg-bambu-dark-tertiary hover:text-white`}
@@ -842,6 +856,7 @@ export function Layout() {
                     ) : (
                       <NavLink
                         to={`/external/${link.id}`}
+                        onClick={workspaceActive ? closeMore : undefined}
                         className={({ isActive }) =>
                           `flex items-center ${isSidebarCompact || sidebarExpanded ? 'gap-3 px-4' : 'justify-center px-2'} py-3 rounded-lg transition-colors group ${
                             isActive
@@ -878,18 +893,17 @@ export function Layout() {
                   // Collapsed, the row is 48px wide and the nav clips anything
                   // past it: a 16px corner button, shown on hover or focus.
                   <div
-                    className={workspaceActive ? 'ws-camera-link' : `absolute ${
+                    className={`absolute ${
                       expanded
                         ? 'right-2 top-1/2 -translate-y-1/2'
                         : `right-0 top-0.5 ${cameraListOpen ? '' : 'opacity-0 group-hover/printers:opacity-100 focus-within:opacity-100'}`
                     }`}
                   >
                     <CameraLauncher
-                      placement={workspaceActive ? "inline" : "side"}
-                      onCameraOpen={workspaceActive ? () => setMobileDrawerOpen(false) : undefined}
-                      size={workspaceActive ? 'md' : expanded ? 'sm' : 'xs'}
-                      onAccent={!workspaceActive && location.pathname === '/'}
-                      {...(isSidebarCompact && !workspaceActive ? {} : { open: cameraListOpen, onOpenChange: setCameraListOpen })}
+                      placement="side"
+                      size={expanded ? 'sm' : 'xs'}
+                      onAccent={location.pathname === '/'}
+                      {...(isSidebarCompact ? {} : { open: cameraListOpen, onOpenChange: setCameraListOpen })}
                     />
                   </div>
                 );
@@ -902,7 +916,7 @@ export function Layout() {
                       className={({ isActive }) =>
                         `flex items-center ${isSidebarCompact || sidebarExpanded ? 'gap-3 px-4' : 'justify-center px-2'} py-3 rounded-lg transition-colors group ${
                           isActive
-                            ? workspaceActive ? '' : 'bg-bambu-green text-white'
+                            ? 'bg-bambu-green text-white'
                             : 'text-bambu-gray-light hover:bg-bambu-dark-tertiary hover:text-white'
                         }`
                       }
@@ -928,18 +942,14 @@ export function Layout() {
                 );
               }
             })}
+            {workspaceActive && hasPermission('system:read') && <SystemLink version={versionInfo?.version} close={closeMore} />}
           </ul>
-          {workspaceActive && <WorkspaceThemePicker />}
+          {workspaceActive && <WorkspaceTools dock={workspaceDock} close={closeMore}
+            shortcuts={() => setShowShortcuts(true)} feedback={() => setFeedbackOpen(true)}
+            report={() => setBugReportOpen(true)} />}
+          {workspaceActive && workspaceDock && <WorkspaceThemePicker />}
         </nav>
 
-        {workspaceActive && <div className="ws-drawer-support">
-          <button type="button" aria-haspopup="dialog" onClick={() => { setMobileDrawerOpen(false); setFeedbackOpen(true); }}>
-            <MessageSquareText size={17} />{t('workspace.feedback')}
-          </button>
-          <button type="button" onClick={() => { setMobileDrawerOpen(false); setBugReportOpen(true); }}>
-            <Bug size={17} />{t('bugReport.title')}
-          </button>
-        </div>}
         {/* Collapse toggle - hide on compact sidebar */}
         {!isSidebarCompact && (
           <button
@@ -1000,7 +1010,7 @@ export function Layout() {
                     )}
                   </button>
                 )}
-                {hasPermission('system:read') ? (
+                {!workspaceActive && (hasPermission('system:read') ? (
                   <NavLink
                     to="/system"
                     className={({ isActive }) =>
@@ -1019,36 +1029,38 @@ export function Layout() {
                   >
                     <Info className="w-5 h-5" />
                   </span>
-                )}
+                ))}
                 <InstallAppButton />
-                <a
-                  href="https://github.com/maziggy/bambuddy"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
-                  title={t('nav.viewOnGithub')}
-                >
-                  <Github className="w-5 h-5" />
-                </a>
-                <button
-                  onClick={() => setShowShortcuts(true)}
-                  className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
-                  title={t('nav.keyboardShortcuts')}
-                >
-                  <Keyboard className="w-5 h-5" />
-                </button>
-                {!workspaceActive && <button
-                  onClick={toggleMode}
-                  className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
-                  title={themeSwitchTitle}
-                >
-                  <ThemeIcon className="w-5 h-5" />
-                </button>}
+                {!workspaceActive && <>
+                  <a
+                    href="https://github.com/maziggy/bambuddy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
+                    title={t('nav.viewOnGithub')}
+                  >
+                    <Github className="w-5 h-5" />
+                  </a>
+                  <button
+                    onClick={() => setShowShortcuts(true)}
+                    className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
+                    title={t('nav.keyboardShortcuts')}
+                  >
+                    <Keyboard className="w-5 h-5" />
+                  </button>
+                  <button
+                    onClick={toggleMode}
+                    className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
+                    title={themeSwitchTitle}
+                  >
+                    <ThemeIcon className="w-5 h-5" />
+                  </button>
+                </>}
                 {/* Auth off: no account menu, so the language gets its own button (#3623). */}
                 {!authEnabled && <LanguageMenu />}
                 {authEnabled && user && (
                   <>
-                    <AccountMenu username={user.username} onChangePassword={() => setShowChangePasswordModal(true)} />
+                    <AccountMenu showName={workspaceActive} username={user.username} onChangePassword={() => setShowChangePasswordModal(true)} />
                     <button
                       onClick={handleLogout}
                       className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
@@ -1061,10 +1073,10 @@ export function Layout() {
               </div>
               {/* Bottom row: version */}
               <div className="flex items-center justify-center gap-2">
-                <span className="text-sm text-bambu-gray">v{versionInfo?.version || '...'}</span>
+                {(!workspaceActive || !hasPermission('system:read')) && <span className="text-sm text-bambu-gray">v{versionInfo?.version || '...'}</span>}
                 {updateCheck?.update_available && (
                   <button
-                    onClick={() => navigate('/settings')}
+                    onClick={() => { closeMore(); navigate('/settings'); }}
                     className="flex items-center gap-1 text-xs text-bambu-green hover:text-bambu-green/80 transition-colors"
                     title={t('nav.updateAvailable', { version: updateCheck.latest_version })}
                   >
@@ -1266,7 +1278,7 @@ export function Layout() {
             </button>
           </div>
         )}
-        {workspaceActive && <WorkspaceSections visible={orderedSidebarIds} />}
+        {workspaceActive && <WorkspaceSections root={links.root} section={links.section} />}
         {/* Pages load on first open (#3175); the sidebar stays meanwhile. */}
         <WorkspaceCameraHost key={preferenceKey} home={location.pathname === '/'}
           printerId={workspaceActive && !authLoading && currentPrinter?.is_active !== false && hasPermission('camera:view') && hasPermission('printers:read')

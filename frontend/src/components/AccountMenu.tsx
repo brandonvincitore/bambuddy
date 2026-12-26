@@ -15,7 +15,7 @@ const MENU_WIDTH = 220;
  * Rendered in a portal: the collapsed sidebar's footer scrolls, which would
  * clip a menu inside it.
  */
-export function AccountMenu({ username, onChangePassword }: { username: string; onChangePassword: () => void }) {
+export function AccountMenu({ username, showName, onChangePassword }: { username: string; showName?: boolean; onChangePassword: () => void }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   // Opens with the language select focused (#3623).
@@ -38,6 +38,7 @@ export function AccountMenu({ username, onChangePassword }: { username: string; 
         aria-expanded={isOpen}
       >
         <UserRound className="w-5 h-5" />
+        {showName && <span className="truncate">{username}</span>}
       </button>
       {isOpen &&
         createPortal(

@@ -37,10 +37,6 @@
   margin-left: auto; padding: 1px 6px; font-size: 12px; font-weight: 650;
   border-radius: 10px; background: var(--ws-tint); color: var(--ws-green);
 }
-.ws-shell > aside { width: min(335px, 94vw); border-color: var(--ws-line); }
-.ws-shell > aside > button[aria-label] { padding: 12px; top: 3px; }
-.ws-shell > aside nav ul > li { margin-block: 2px; }
-.ws-shell > aside nav a[aria-current=page] { background: var(--ws-tint); color: var(--ws-green); }
 .ws-sections, .ws-main .ws-tabs {
   display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: thin;
   border-bottom: 1px solid var(--ws-line);
@@ -125,7 +121,6 @@
 @media (max-width: 1099px) {
   html:has(.ws-shell) { scroll-padding-block-end: calc(88px + env(safe-area-inset-bottom)); }
   .ws-shell { --ws-bottom: calc(66px + env(safe-area-inset-bottom)); }
-  .ws-nav .ws-mobile-current { background: var(--ws-tint); color: var(--ws-green); }
   .ws-count { position: absolute; top: 0; left: calc(50% + 5px); font-size: 10px; background: var(--ws-fill); color: white; }
   .ws-main .fixed.bottom-6 { bottom: calc(var(--ws-bottom) + 12px); max-width: 96vw; flex-wrap: wrap; }
   .ws-main .fixed.bottom-0.z-20 { bottom: var(--ws-bottom); }

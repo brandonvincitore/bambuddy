@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useUiSettings } from '../../hooks/useUiSettings';
+import { workspaceGroup } from './workspaceLinks';
 import { WorkspaceDialog } from './WorkspaceDialog';
 
 interface Destination {
@@ -21,12 +22,6 @@ const shortcuts: (Destination & { parent: string })[] = [
   { parent: 'queue', id: 'todo', to: '/queue?tab=todo', labelKey: 'queueTodo.title', icon: ListChecks },
   { parent: 'queue', id: 'timeline', to: '/queue?tab=timeline', labelKey: 'queue.tabs.timeline', icon: GanttChart },
 ];
-
-const groups: Record<string, string> = {
-  printers: 'workspace.home', files: 'settings.libraryBadge', archives: 'settings.libraryBadge',
-  projects: 'settings.libraryBadge', makerworld: 'settings.libraryBadge', stats: 'workspace.insights',
-  finance: 'workspace.insights',
-};
 
 // Find destinations on-device. Reuse the permission-filtered navigation
 // and never send the search string to a server or keep a browsing history.
@@ -53,7 +48,7 @@ export function WorkspaceFinder({ pages, close }: { pages: Destination[]; close:
   const words = query.trim().toLocaleLowerCase().split(/\s+/);
   const parents = new Map(pages.map(page => [page.id, page.labelKey]));
   const destinations = [
-    ...pages.map(page => ({ ...page, groupKey: groups[page.id] })),
+    ...pages.map(page => ({ ...page, groupKey: workspaceGroup(page.id) })),
     ...shortcuts.filter(page => parents.has(page.parent) && (page.parent !== 'inventory' || locate)).map(page => ({ ...page, groupKey: parents.get(page.parent) })),
   ];
   const matches = destinations.map(page => {
