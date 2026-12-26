@@ -1,10 +1,11 @@
-import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type RefObject, type ComponentType, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation } from 'react-router-dom';
 import { api } from '../api/client';
 import { useAuth } from './AuthContext';
 import { listenForCameraPopIn, registerCameraTab } from '../utils/camera';
 import { recoverFromMissingChunk } from '../utils/lazyPage';
+import type { WorkspaceCameraProps } from '../components/workspace/WorkspaceCamera';
 import type { EmbeddedCameraViewerProps } from '../components/EmbeddedCameraViewer';
 
 /**
@@ -18,6 +19,20 @@ import type { EmbeddedCameraViewerProps } from '../components/EmbeddedCameraView
  * before the scope existed, and stays on every page as it was.
  */
 const STORAGE_KEY = 'openEmbeddedCameras';
+
+// A phone gets a transient fullscreen viewer, including when opened in
+// landscape. Don't restore a desktop's saved floating windows over it.
+const phoneScreen = () => window.matchMedia('(max-width: 760px), (pointer: coarse) and (max-height: 560px)').matches;
+const PhoneViewer = lazy<ComponentType<WorkspaceCameraProps>>(async () => {
+  try {
+    const { WorkspaceCamera } = await import('../components/workspace/WorkspaceCamera');
+    return { default: WorkspaceCamera };
+  } catch (error) {
+    if (await recoverFromMissingChunk()) return new Promise<never>(() => {});
+    console.error('Could not load the fullscreen camera:', error);
+    return { default: () => null };
+  }
+});
 
 // Loaded on first use: every page now carries the host, and most sessions
 // never open an overlay (#3175 keeps the first load small).
@@ -46,6 +61,7 @@ export interface OpenCamera {
 
 interface EmbeddedCameraContextType {
   openCameras: OpenCamera[];
+  workspaceCamera: RefObject<{ id: number; expand: () => void } | null>;
   /** Opening one already open for every page keeps it there; opening a
    *  Printers-page one for every page moves it to every page. */
   openEmbeddedCamera: (id: number, name: string, scope: CameraScope) => void;
@@ -95,11 +111,19 @@ export function EmbeddedCameraProvider({ children }: { children: ReactNode }) {
   // takes printers:read; without it the Printers page, where a camera opened
   // from before, is out of reach too.
   const canView = hasPermission('camera:view') && hasPermission('printers:read');
+  const workspaceCamera = useRef<{ id: number; expand: () => void } | null>(null);
+  const [phoneId, setPhoneId] = useState<number | null>(null);
+  const closePhone = useCallback(() => setPhoneId(null), []);
   const [cameras, setCameras] = useState<Map<number, OpenCamera>>(
-    () => new Map(readStored().map(c => [c.id, c])),
+    () => new Map((phoneScreen() ? [] : readStored()).map(c => [c.id, c])),
   );
 
   const openEmbeddedCamera = useCallback((id: number, name: string, scope: CameraScope) => {
+    if (phoneScreen()) {
+      if (workspaceCamera.current?.id === id) workspaceCamera.current.expand();
+      else setPhoneId(id);
+      return;
+    }
     // The wider of the two scopes wins, so a card can't pull a camera the
     // sidebar put on every page back onto one.
     const merge = (current: OpenCamera | undefined): OpenCamera =>
@@ -134,13 +158,17 @@ export function EmbeddedCameraProvider({ children }: { children: ReactNode }) {
   const { data: printers, dataUpdatedAt, isSuccess, isError } = useQuery({
     queryKey: ['printers'],
     queryFn: api.getPrinters,
-    enabled: canView && cameras.size > 0,
+    enabled: canView && (cameras.size > 0 || phoneId !== null),
     // Stale at once, so it is fetched on mount and whenever an overlay opens.
     staleTime: 0,
     refetchOnWindowFocus: false,
   });
   const listFresh = isSuccess && dataUpdatedAt >= mountedAt;
   const listChecked = listFresh || isError;
+  const phonePrinter = printers?.find(p => p.id === phoneId);
+  useEffect(() => {
+    if (!canView || (listChecked && !phonePrinter)) setPhoneId(null);
+  }, [canView, listChecked, phonePrinter]);
   useEffect(() => {
     if (!listFresh || !printers) return;
     const visible = new Set(printers.map(p => p.id));
@@ -168,13 +196,18 @@ export function EmbeddedCameraProvider({ children }: { children: ReactNode }) {
     [openCameras, onPrintersPage],
   );
   const value = useMemo(
-    () => ({ openCameras, openEmbeddedCamera, closeEmbeddedCamera }),
+    () => ({ openCameras, openEmbeddedCamera, closeEmbeddedCamera, workspaceCamera }),
     [openCameras, openEmbeddedCamera, closeEmbeddedCamera],
   );
 
   return (
     <EmbeddedCameraContext.Provider value={value}>
       {children}
+      {canView && listChecked && phonePrinter && (
+        <Suspense fallback={null}>
+          <PhoneViewer key={phonePrinter.id} printer={phonePrinter} onDismiss={closePhone} />
+        </Suspense>
+      )}
       {/* Several can be open at once; each offsets itself by its index. */}
       {canView && listChecked && shownCameras.length > 0 && (
         <Suspense fallback={null}>

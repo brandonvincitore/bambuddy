@@ -54,7 +54,7 @@ export function AccountMenu({ username, onChangePassword }: { username: string; 
             <button
               className={item}
               onClick={() => {
-                close();
+                close(true);
                 onChangePassword();
               }}
             >

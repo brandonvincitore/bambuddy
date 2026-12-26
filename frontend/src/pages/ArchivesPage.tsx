@@ -1,5 +1,5 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useId, useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { Link, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
@@ -69,6 +69,8 @@ import {
 import { api } from '../api/client';
 import { SliceModal } from '../components/SliceModal';
 import { ArchiveDetailModal } from '../components/ArchiveDetailModal';
+import { FinishedModelPreview } from '../components/FinishedModelPreview';
+import { ModelThumbnail } from '../components/ModelThumbnail';
 import { RunWithPipelineModal } from '../components/RunWithPipelineModal';
 import { isSlicedFile, openInSlicerWithToken, resolveDesktopSlicer, type SlicerType } from '../utils/slicer';
 import { formatDateTime, formatDateOnly, parseUTCDate, type TimeFormat, formatDuration } from '../utils/date';
@@ -81,6 +83,9 @@ import { verdictSourceKey } from '../utils/verdictSource';
 import { usePageFileDrop } from '../hooks/usePageFileDrop';
 import type { Archive, PrintLogEntry, ProjectListItem } from '../api/client';
 import { Card, CardContent } from '../components/Card';
+import { WorkspaceTools } from '../components/workspace/WorkspaceTools';
+import type { WorkspaceMode } from '../components/workspace/WorkspaceNavigation';
+import './workspaceArchives.css';
 import { Button } from '../components/Button';
 import { PrintModal } from '../components/PrintModal';
 import { ConfirmOutcomeDialog } from '../components/ConfirmOutcomeDialog';
@@ -238,11 +243,40 @@ function saveLogColumnConfig(config: Array<{ id: string; visible: boolean }>) {
 function isOwnClick(e: React.MouseEvent<Element>): boolean {
   const target = e.target as HTMLElement;
   if (!e.currentTarget.contains(target)) return false;
-  if (target.closest('button, a, input, select, textarea, label, video, .fixed')) return false;
+  if (target.closest('button, a, input, select, textarea, label, video, dialog, .fixed')) return false;
   return !window.getSelection()?.toString();
 }
 
+interface ArchivePreview {
+  id: number;
+  title: string;
+  plateId: number | null;
+  thumbnailUrl: string | null;
+}
+
+// Keep the selected plate and the poster together, including when a user
+// opens a different plate from the archive card's carousel.
+function useArchivePreview(archive: Archive, plateId: number | null, selected: boolean) {
+  const [preview, setPreview] = useState<ArchivePreview | null>(null);
+  const title = archive.print_name || archive.filename;
+  const thumbnailUrl = !archive.thumbnail_path ? null
+    : plateId != null && (selected || plateId > 1)
+      ? api.getArchivePlateThumbnail(archive.id, plateId)
+      : api.getArchiveThumbnail(archive.id);
+  const open = archive.file_path || archive.source_3mf_path || thumbnailUrl
+    ? () => setPreview({ id: archive.id, title, plateId, thumbnailUrl })
+    : undefined;
+  return {
+    title, thumbnailUrl, open,
+    dialog: preview && <FinishedModelPreview source="archive" {...preview} onClose={() => setPreview(null)} />,
+  };
+}
+
 // formatDate imported from '../utils/date' - handles UTC conversion
+
+function needsOutcome(archive: Archive) {
+  return archive.status === 'completed' && archive.confirm_requested && archive.user_verdict == null;
+}
 
 // Its videos: the archive's timelapse_path is its latest print's only, the
 // others are on their prints, which the archive window plays.
@@ -266,6 +300,7 @@ function useArchiveVideos(archive: Archive, navigate: (to: string) => void, play
 const UNFINISHED_STATUSES = new Set(['failed', 'aborted', 'cancelled', 'stopped']);
 
 function ArchiveCard({
+  inWorkspace,
   archive,
   printerName,
   printerMap,
@@ -281,6 +316,7 @@ function ArchiveCard({
   t,
   onNavigateToArchive,
 }: {
+  inWorkspace: boolean;
   archive: Archive;
   printerName: string;
   isSelected: boolean;
@@ -382,9 +418,11 @@ function ArchiveCard({
 
   const plates = platesData?.plates ?? [];
   const isMultiPlate = platesData?.is_multi_plate ?? false;
-  const displayPlateIndex = currentPlateIndex ?? 0;
+  const displayPlateIndex = currentPlateIndex ?? Math.max(0, plates.findIndex(plate => plate.index === archive.plate_id));
+  const selectedPlate = currentPlateIndex != null ? plates[currentPlateIndex]?.index : null;
+  const preview = useArchivePreview(archive, selectedPlate ?? archive.plate_id, selectedPlate != null);
 
-  // 3D Preview click handler. Multi-plate archives show the plate picker
+  // Toolpath click handler. Multi-plate archives show the plate picker
   // first; single-plate archives navigate straight into the viewer. Source-
   // only archives (no sliced gcode, e.g. pure project 3MFs from BambuStudio
   // that carry only plate PNG/JSON metadata) get a toast — there's nothing
@@ -640,9 +678,14 @@ function ArchiveCard({
         }]
       : []),
     { label: '', divider: true, onClick: () => {} },
-    {
+    ...(preview.open ? [{
       label: t('archives.menu.preview3d'),
       icon: <Box className="w-4 h-4" />,
+      onClick: preview.open,
+    }] : []),
+    {
+      label: t('modelViewer.toolpath'),
+      icon: <Layers className="w-4 h-4" />,
       onClick: () => { openGcodeViewer(); },
     },
     {
@@ -911,6 +954,8 @@ function ArchiveCard({
       {/* Selection checkbox */}
       {selectionMode && (
         <button
+          aria-label={`${t('archives.menu.select')} ${cardTitle}`}
+          aria-pressed={isSelected}
           className="absolute top-2 left-2 z-10 p-1 rounded bg-black/50 hover:bg-black/70 transition-colors"
           onClick={(e) => { e.stopPropagation(); onSelect(archive.id); }}
         >
@@ -928,33 +973,26 @@ function ArchiveCard({
         onMouseEnter={() => setShowPlateNav(true)}
         onMouseLeave={() => setShowPlateNav(false)}
       >
-        {archive.thumbnail_path ? (
-          <img
-            src={
-              currentPlateIndex !== null && plates.length > 0
-                ? api.getArchivePlateThumbnail(archive.id, plates[displayPlateIndex]?.index ?? 0)
-                : // The plate the title names: a file printed again shows its
-                  // latest run's plate, the stored picture is the first's.
-                  archive.plate_id != null && archive.plate_id > 1
-                  ? api.getArchivePlateThumbnail(archive.id, archive.plate_id)
-                  : api.getArchiveThumbnail(archive.id)
-            }
-            onError={(e) => {
-              // A file without per-plate pictures: the stored one.
-              const img = e.currentTarget;
-              if (img.dataset.fellBack) return;
-              img.dataset.fellBack = '1';
-              img.src = api.getArchiveThumbnail(archive.id);
-            }}
-            loading="lazy"
-            alt={archive.print_name || archive.filename}
-            className="w-full h-full object-cover"
-          />
-        ) : (
-          <div className="w-full h-full flex items-center justify-center">
+        <ModelThumbnail name={preview.title} onPreview={selectionMode ? undefined : preview.open}
+          className="w-full h-full flex items-center justify-center">
+          {preview.thumbnailUrl ? (
+            <img
+              src={preview.thumbnailUrl}
+              onError={(e) => {
+                // A file without per-plate pictures: the stored one.
+                const img = e.currentTarget;
+                if (img.dataset.fellBack) return;
+                img.dataset.fellBack = '1';
+                img.src = api.getArchiveThumbnail(archive.id);
+              }}
+              loading="lazy"
+              alt={preview.title}
+              className="ws-archive-cover w-full h-full object-cover"
+            />
+          ) : (
             <Image className="w-12 h-12 text-bambu-dark-tertiary" />
-          </div>
-        )}
+          )}
+        </ModelThumbnail>
         {/* Plate navigation - only show for multi-plate archives */}
         {isMultiPlate && plates.length > 1 && (
           <>
@@ -964,7 +1002,7 @@ function ArchiveCard({
               onClick={(e) => {
                 e.stopPropagation();
                 setCurrentPlateIndex((prev) => {
-                  const current = prev ?? 0;
+                  const current = prev ?? displayPlateIndex;
                   return current > 0 ? current - 1 : plates.length - 1;
                 });
               }}
@@ -978,7 +1016,7 @@ function ArchiveCard({
               onClick={(e) => {
                 e.stopPropagation();
                 setCurrentPlateIndex((prev) => {
-                  const current = prev ?? 0;
+                  const current = prev ?? displayPlateIndex;
                   return current < plates.length - 1 ? current + 1 : 0;
                 });
               }}
@@ -1008,19 +1046,21 @@ function ArchiveCard({
         )}
         {/* Context menu button - hover-revealed with a mouse, always there without one (#2865) */}
         <button
-          className={`absolute top-2 left-2 p-1.5 rounded bg-black/50 hover:bg-black/70 transition-all can-hover:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 ${selectionMode ? 'left-10' : ''}`}
+          className={`ws-archive-more absolute top-2 left-2 p-1.5 rounded bg-black/50 hover:bg-black/70 transition-all can-hover:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 ${selectionMode ? 'left-10' : ''}`}
           onClick={(e) => {
             e.stopPropagation();
             const rect = e.currentTarget.getBoundingClientRect();
             setContextMenu({ x: rect.left, y: rect.bottom + 4 });
           }}
+          aria-label={`${t('workspace.more')} · ${cardTitle}`}
           title={t('archives.card.moreOptions')}
         >
           <MoreVertical className="w-5 h-5 text-white" />
         </button>
         {/* Favorite star */}
         <button
-          className={`absolute top-2 right-2 p-1 rounded transition-colors ${
+          aria-pressed={!!archive.is_favorite}
+          className={`ws-archive-star absolute top-2 right-2 p-1 rounded transition-colors ${
             canModify('archives', 'update', archive.created_by_id)
               ? 'bg-black/50 hover:bg-black/70'
               : 'bg-black/30 cursor-not-allowed'
@@ -1053,18 +1093,18 @@ function ArchiveCard({
             waiting for its verdict (click to answer, for whoever may update
             the archive; a status only for anyone else) or marked as reject.
             Same spot as the failed badge — the three are mutually exclusive. */}
-        {archive.status === 'completed' && archive.confirm_requested && archive.user_verdict == null && (
+        {needsOutcome(archive) && (
           <button
             onClick={(e) => {
               e.stopPropagation();
               setShowConfirmOutcome(true);
             }}
             disabled={!canModify('archives', 'update', archive.created_by_id)}
-            className="absolute top-2 left-12 px-2 py-1 rounded text-xs bg-amber-500/90 enabled:hover:bg-amber-500 text-black flex items-center gap-1 transition-colors enabled:cursor-pointer"
+            className="ws-archive-verdict absolute top-2 left-12 px-2 py-1 rounded text-xs bg-amber-500/90 enabled:hover:bg-amber-500 text-black flex items-center gap-1 transition-colors enabled:cursor-pointer"
             title={!canModify('archives', 'update', archive.created_by_id) ? t('archives.permission.noUpdateArchives') : t('archives.card.confirmPendingTitle')}
           >
             <ThumbsUp className="w-3 h-3" />
-            {t('archives.card.confirmPending')}
+            {t(inWorkspace && canModify('archives', 'update', archive.created_by_id) ? 'workspace.reviewPrint' : 'archives.card.confirmPending')}
           </button>
         )}
         {archive.status === 'completed' && archive.user_verdict === 'reject' && (
@@ -1139,14 +1179,14 @@ function ArchiveCard({
             <Box className="w-4 h-4 text-cyan-400" />
           </button>
         )}
-        {/* 3D preview badge */}
+        {/* Keep direct access to the separate layer viewer. */}
         <button
           className="absolute bottom-2 right-2 p-1.5 rounded bg-black/60 hover:bg-black/80 transition-colors"
           onClick={(e) => {
             e.stopPropagation();
             openGcodeViewer();
           }}
-          title={t('archives.card.preview3d')}
+          title={t('modelViewer.toolpath')}
         >
           <Layers className="w-4 h-4 text-white" />
         </button>
@@ -1203,7 +1243,7 @@ function ArchiveCard({
 
       <CardContent className="p-4 flex-1 flex flex-col">
         {/* Archive ID */}
-        <p className="text-[10px] text-bambu-gray/70 mb-1">#{archive.id}</p>
+        <p className="text-[10px] text-bambu-gray mb-1">#{archive.id}</p>
 
         {/* Title */}
         <div className="flex items-center justify-between gap-2 mb-1">
@@ -1211,7 +1251,7 @@ function ArchiveCard({
             {selectionMode ? (
               cardTitle
             ) : (
-              <Link to={`/archives/${archive.id}`} className="hover:underline">
+              <Link to={`/archives/${archive.id}`} title={cardTitle} className="ws-archive-name hover:underline">
                 {cardTitle}
               </Link>
             )}
@@ -1239,7 +1279,7 @@ function ArchiveCard({
           <span
             className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
               isSlicedFile(archive)
-                ? 'bg-bambu-green/20 text-bambu-green'
+                ? 'bg-green-100 dark:bg-green-500/15 text-green-800 dark:text-green-400'
                 : 'bg-orange-100 dark:bg-orange-500/20 text-orange-700 dark:text-orange-400'
             }`}
             title={
@@ -1512,7 +1552,7 @@ function ArchiveCard({
         </div>
 
         {/* Actions */}
-        <div className="flex gap-1 mt-3">
+        <div className="ws-archive-card-actions flex gap-1 mt-3">
           {isSlicedFile(archive) ? (
             // Sliced file - can print directly
             <>
@@ -1574,7 +1614,7 @@ function ArchiveCard({
           <Button
             variant="secondary"
             size="sm"
-            className="min-w-0 p-1 sm:p-1.5"
+            className="ws-archive-source min-w-0 p-1 sm:p-1.5"
             onClick={() => {
               const url = archive.external_url || archive.makerworld_url;
               if (url) window.open(url, '_blank');
@@ -1606,7 +1646,7 @@ function ArchiveCard({
           <Button
             variant="ghost"
             size="sm"
-            className="min-w-0 p-1 sm:p-1.5"
+            className="ws-archive-menu-action min-w-0 p-1 sm:p-1.5"
             onClick={() => setShowDeleteConfirm(true)}
             disabled={!canModify('archives', 'delete', archive.created_by_id)}
             title={!canModify('archives', 'delete', archive.created_by_id) ? t('archives.card.noPermissionDelete') : t('archives.card.delete')}
@@ -1633,7 +1673,9 @@ function ArchiveCard({
         />
       )}
 
-      {/* Plate picker — shown only for multi-plate archives on 3D Preview click */}
+      {preview.dialog}
+
+      {/* Plate picker for the separate G-code viewer. */}
       {platePickerPlates && (
         <PlatePickerModal
           plates={platePickerPlates}
@@ -1953,6 +1995,7 @@ function ArchiveCard({
 
 function ArchiveListRow({
   archive,
+  inWorkspace,
   printerName,
   isSelected,
   onSelect,
@@ -1965,6 +2008,7 @@ function ArchiveListRow({
   onNavigateToArchive,
 }: {
   archive: Archive;
+  inWorkspace: boolean;
   printerName: string;
   isSelected: boolean;
   onSelect: (id: number) => void;
@@ -1976,6 +2020,11 @@ function ArchiveListRow({
   t: TFunction;
   onNavigateToArchive?: (archiveId: number) => void;
 }) {
+  const preview = useArchivePreview(archive, archive.plate_id, false);
+  // For a repeated print, show its run count and combined usage like the grid.
+  const multipleRuns = archive.run_count > 1;
+  const duration = archive.actual_time_seconds || archive.print_time_seconds;
+  const grams = multipleRuns ? archive.total_filament_actual_grams : archive.filament_used_grams;
   const queryClient = useQueryClient();
   const { showToast } = useToast();
   const { hasPermission, canModify } = useAuth();
@@ -2023,7 +2072,7 @@ function ArchiveListRow({
   const verdictSourceHintKey = verdictSourceKey(archive.user_verdict_source);
   const originalArchiveId = archive.original_archive_id ?? null;
 
-  // 3D Preview click handler. Multi-plate archives show the plate picker
+  // Toolpath click handler. Multi-plate archives show the plate picker
   // first; single-plate archives navigate straight into the viewer.
   const openGcodeViewer = async () => {
     try {
@@ -2268,9 +2317,14 @@ function ArchiveListRow({
         }]
       : []),
     { label: '', divider: true, onClick: () => {} },
-    {
+    ...(preview.open ? [{
       label: t('archives.menu.preview3d'),
       icon: <Box className="w-4 h-4" />,
+      onClick: preview.open,
+    }] : []),
+    {
+      label: t('modelViewer.toolpath'),
+      icon: <Layers className="w-4 h-4" />,
       onClick: () => { openGcodeViewer(); },
     },
     {
@@ -2511,7 +2565,8 @@ function ArchiveListRow({
       >
         <div className="col-span-1 flex items-center gap-2">
           {selectionMode && (
-            <button onClick={() => onSelect(archive.id)}>
+            <button aria-label={`${t('archives.menu.select')} ${archive.print_name || archive.filename}`}
+              aria-pressed={isSelected} onClick={() => onSelect(archive.id)}>
               {isSelected ? (
                 <CheckSquare className="w-4 h-4 text-bambu-green" />
               ) : (
@@ -2519,18 +2574,19 @@ function ArchiveListRow({
               )}
             </button>
           )}
-          {archive.thumbnail_path ? (
-            <img
-              src={api.getArchiveThumbnail(archive.id)}
-              loading="lazy"
-              alt=""
-              className="w-10 h-10 object-cover rounded"
-            />
-          ) : (
-            <div className="w-10 h-10 bg-bambu-dark rounded flex items-center justify-center">
+          <ModelThumbnail name={preview.title} onPreview={selectionMode ? undefined : preview.open}
+            className="min-w-10 min-h-10 rounded flex items-center justify-center">
+            {preview.thumbnailUrl ? (
+              <img
+                src={preview.thumbnailUrl}
+                loading="lazy"
+                alt=""
+                className="w-10 h-10 object-cover rounded"
+              />
+            ) : (
               <Image className="w-5 h-5 text-bambu-dark-tertiary" />
-            </div>
-          )}
+            )}
+          </ModelThumbnail>
         </div>
         <div className="col-span-4">
           <div className="flex items-center gap-2">
@@ -2538,7 +2594,7 @@ function ArchiveListRow({
               {selectionMode ? (
                 archive.print_name || archive.filename
               ) : (
-                <Link to={`/archives/${archive.id}`} className="hover:underline">
+                <Link to={`/archives/${archive.id}`} title={archive.print_name || archive.filename} className="ws-archive-name hover:underline">
                   {archive.print_name || archive.filename}
                 </Link>
               )}
@@ -2554,17 +2610,17 @@ function ArchiveListRow({
               </span>
             )}
             {/* Outcome-confirmation badges (#1898), compact list variants */}
-            {archive.status === 'completed' && archive.confirm_requested && archive.user_verdict == null && (
+            {needsOutcome(archive) && (
               <button
                 onClick={(e) => {
                   e.stopPropagation();
                   setShowConfirmOutcome(true);
                 }}
                 disabled={!canModify('archives', 'update', archive.created_by_id)}
-                className="px-1.5 py-0.5 rounded text-[10px] leading-tight bg-amber-500/90 enabled:hover:bg-amber-500 text-black flex-shrink-0 transition-colors"
+                className="ws-archive-verdict px-1.5 py-0.5 rounded text-[10px] leading-tight bg-amber-500/90 enabled:hover:bg-amber-500 text-black flex-shrink-0 transition-colors"
                 title={!canModify('archives', 'update', archive.created_by_id) ? t('archives.permission.noUpdateArchives') : t('archives.card.confirmPendingTitle')}
               >
-                {t('archives.card.confirmPending')}
+                {t(inWorkspace && canModify('archives', 'update', archive.created_by_id) ? 'workspace.reviewPrint' : 'archives.card.confirmPending')}
               </button>
             )}
             {archive.status === 'completed' && archive.user_verdict === 'reject' && (
@@ -2621,7 +2677,7 @@ function ArchiveListRow({
               </Link>
             )}
           </div>
-          {(archive.filament_type || archive.sliced_for_model) && (
+          {(archive.filament_type || archive.sliced_for_model || (inWorkspace && !!(multipleRuns || duration || grams))) && (
             <div className="flex items-center gap-1.5 mt-0.5">
               {archive.sliced_for_model && (
                 <span className="text-xs text-bambu-gray flex items-center gap-1" title={t('archives.card.slicedFor', { model: archive.sliced_for_model })}>
@@ -2653,10 +2709,23 @@ function ArchiveListRow({
                   ))}
                 </div>
               )}
+              {inWorkspace && (multipleRuns ? (
+                <span className="text-xs text-bambu-gray">{t('archives.card.runsBadge', { count: archive.run_count })}</span>
+              ) : !!duration && (
+                <span className="flex items-center gap-1 text-xs text-bambu-gray" title={t('archives.printTime')}>
+                  <Clock size={12} />{formatDuration(duration)}
+                </span>
+              ))}
+              {inWorkspace && !!grams && (
+                <span className="flex items-center gap-1 text-xs text-bambu-gray"
+                  title={multipleRuns ? t('archives.card.totalOfRuns', { count: archive.run_count }) : t('archives.filamentUsed')}>
+                  <Package size={12} />{grams.toFixed(1)} g
+                </span>
+              )}
             </div>
           )}
         </div>
-        <div className="col-span-2 text-sm text-bambu-gray truncate">
+        <div className="col-span-2 text-sm text-bambu-gray truncate" title={printerName}>
           {printerName}
         </div>
         <div className="col-span-2 text-sm text-bambu-gray">
@@ -2671,7 +2740,7 @@ function ArchiveListRow({
         <div className="col-span-1 text-sm text-bambu-gray">
           {formatFileSize(archive.file_size)}
         </div>
-        <div className="col-span-2 flex justify-end gap-1">
+        <div className="ws-archive-row-actions col-span-2 flex justify-end gap-1">
           {isSlicedFile(archive) && (
             <Button
               variant="ghost"
@@ -2682,6 +2751,7 @@ function ArchiveListRow({
               className="text-bambu-green hover:text-bambu-green-light hover:bg-bambu-green/10"
             >
               <Play className="w-4 h-4" />
+              <span className="ws-archive-print-label hidden">{t('common.print')}</span>
             </Button>
           )}
           <Button
@@ -2699,6 +2769,7 @@ function ArchiveListRow({
             <Button
               variant="ghost"
               size="sm"
+              className="ws-archive-menu-action"
               onClick={() => window.open((archive.external_url || archive.makerworld_url)!, '_blank')}
               title={archive.external_url ? t('archives.card.externalLink') : 'MakerWorld'}
             >
@@ -2721,6 +2792,7 @@ function ArchiveListRow({
           <Button
             variant="ghost"
             size="sm"
+            className="ws-archive-menu-action"
             onClick={() => {
               api.downloadArchive(archive.id, `${archive.print_name || archive.filename}.3mf`).catch((err) => {
                 console.error('Archive download failed:', err);
@@ -2733,6 +2805,7 @@ function ArchiveListRow({
           <Button
             variant="ghost"
             size="sm"
+            className="ws-archive-menu-action"
             onClick={() => setShowEdit(true)}
             disabled={!canModify('archives', 'update', archive.created_by_id)}
             title={!canModify('archives', 'update', archive.created_by_id) ? t('archives.card.noPermissionEdit') : t('archives.card.edit')}
@@ -2742,6 +2815,7 @@ function ArchiveListRow({
           <Button
             variant="ghost"
             size="sm"
+            className="ws-archive-menu-action"
             onClick={() => setShowDeleteConfirm(true)}
             disabled={!canModify('archives', 'delete', archive.created_by_id)}
             title={!canModify('archives', 'delete', archive.created_by_id) ? t('archives.card.noPermissionDelete') : t('archives.card.delete')}
@@ -2755,6 +2829,7 @@ function ArchiveListRow({
               const rect = e.currentTarget.getBoundingClientRect();
               setContextMenu({ x: rect.left, y: rect.bottom + 4 });
             }}
+            aria-label={`${t('workspace.more')} · ${archive.print_name || archive.filename}`}
             title={t('archives.card.moreOptions')}
           >
             <MoreVertical className="w-4 h-4" />
@@ -2779,7 +2854,9 @@ function ArchiveListRow({
         />
       )}
 
-      {/* Plate picker — shown only for multi-plate archives on 3D Preview click */}
+      {preview.dialog}
+
+      {/* Plate picker for the separate G-code viewer. */}
       {platePickerPlates && (
         <PlatePickerModal
           plates={platePickerPlates}
@@ -3108,11 +3185,17 @@ const collections: { id: Collection; labelKey: string; icon: React.ReactNode }[]
 export function ArchivesPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const workspace = useOutletContext<WorkspaceMode | null>();
+  const inWorkspace = !!workspace?.active;
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const optionsId = useId();
+  const filterToggle = useRef<HTMLButtonElement>(null);
   // /archives/<id> opens that archive over the list.
   const { id: openArchiveId } = useParams<{ id: string }>();
   const queryClient = useQueryClient();
   const { showToast } = useToast();
   const { hasPermission, hasAnyPermission } = useAuth();
+  const canUpload = hasPermission('archives:create');
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState('');
   const [filterPrinter, setFilterPrinter] = useState<number | null>(() => {
@@ -3339,7 +3422,7 @@ export function ArchivesPage() {
     }
   }, [highlightedArchiveId, pendingNavigation, showToast, t]);
 
-  const { data: archives, isLoading, dataUpdatedAt: archivesUpdatedAt, refetch: refetchArchives } = useQuery({
+  const { data: archives, isLoading, isError: archiveError, dataUpdatedAt: archivesUpdatedAt, refetch: refetchArchives } = useQuery({
     queryKey: ['archives', filterPrinter],
     queryFn: () => api.getArchives(filterPrinter || undefined),
   });
@@ -3884,8 +3967,7 @@ export function ArchivesPage() {
       // and the menu entry — confirm_requested is copied on at dispatch and
       // never cleared, so a print that failed or is still running would
       // otherwise sit here forever with no way to answer it.
-      const matchesUnconfirmed = !filterUnconfirmed ||
-        (a.status === 'completed' && a.confirm_requested && a.user_verdict == null);
+      const matchesUnconfirmed = !filterUnconfirmed || needsOutcome(a);
 
       // Hide duplicates filter (don't apply when viewing duplicates collection)
       const matchesHideDuplicates =
@@ -4009,6 +4091,22 @@ export function ArchivesPage() {
 
   const hasTopFilters = search || filterPrinter || filterMaterial || filterFavorites || hideFailed || filterUnconfirmed || hideDuplicates || filterTag || filterFileType !== 'all';
 
+  // A printer filter can return an empty response even when the library is full.
+  // Keep all filters recoverable, including saved colors and the active collection.
+  const filterCount = [filterPrinter, filterMaterial, filterFavorites, hideFailed, filterUnconfirmed,
+    hideDuplicates, filterTag, filterFileType !== 'all', filterColors.size, collection !== 'all'].filter(Boolean).length;
+  const hasFilters = filterCount > 0 || !!search;
+  const emptyLibrary = inWorkspace && viewMode !== 'log' && archives?.length === 0 && !hasFilters;
+  const outcomeCount = inWorkspace ? filteredArchives?.filter(needsOutcome).length ?? 0 : 0;
+  const quickReview = inWorkspace && (filterUnconfirmed || outcomeCount > 0);
+  const advancedCount = filterCount - Number(quickReview && filterUnconfirmed);
+  const clearWorkspaceFilters = () => {
+    clearTopFilters();
+    clearColorFilter();
+    setCollection('all');
+    searchInputRef.current?.focus();
+  };
+
   // Page-wide drag-and-drop upload (#1510). The hook covers the three cancel
   // paths the previous inline implementation missed (drag-out-of-window, Escape,
   // dragend outside any drop target). Disabled while the upload modal is open
@@ -4017,7 +4115,7 @@ export function ArchivesPage() {
   const { isDraggingOver, dragHandlers } = usePageFileDrop({
     // Nor while an archive is open over the list: its upload dialog would
     // open underneath it.
-    disabled: showUpload || !!openArchiveId,
+    disabled: showUpload || !!openArchiveId || (inWorkspace && !canUpload),
     extensions: ['.3mf'],
     onFiles: (files) => {
       setUploadFiles(files);
@@ -4029,8 +4127,9 @@ export function ArchivesPage() {
   // Keyboard shortcuts
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     // An archive open over the list has the keyboard.
-    if (openArchiveId) return;
+    if (openArchiveId || e.defaultPrevented) return;
     const target = e.target as HTMLElement;
+    if (target instanceof HTMLElement && target.closest('dialog, [role="dialog"], [role="alertdialog"]')) return;
     // Ignore if typing in an input/textarea
     if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
       if (e.key === 'Escape') {
@@ -4046,7 +4145,7 @@ export function ArchivesPage() {
         break;
       case 'u':
       case 'U':
-        if (!e.metaKey && !e.ctrlKey) {
+        if (!e.metaKey && !e.ctrlKey && (!inWorkspace || canUpload)) {
           e.preventDefault();
           setShowUpload(true);
         }
@@ -4057,16 +4156,84 @@ export function ArchivesPage() {
         }
         break;
     }
-  }, [selectionMode, openArchiveId]);
+  }, [selectionMode, openArchiveId, inWorkspace, canUpload]);
 
   useEffect(() => {
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [handleKeyDown]);
 
+  const collectionPicker = (
+    <select
+      className="mt-0.5 px-3 py-1.5 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-bambu-gray-light text-sm focus:border-bambu-green focus:outline-none"
+      aria-label={t('archives.page.collections.all')}
+      value={collection}
+      onChange={(e) => setCollection(e.target.value as Collection)}
+    >
+      {collections.map((c) => (
+        <option key={c.id} value={c.id}>
+          {t(c.labelKey)}
+        </option>
+      ))}
+    </select>
+  );
+  const viewSwitch = (
+    <div className="ws-archive-views flex items-center border border-bambu-dark-tertiary rounded-lg overflow-hidden flex-shrink-0 w-fit mb-4">
+      <button
+        className={`p-2 ${viewMode === 'grid' ? 'bg-bambu-green text-white' : 'bg-bambu-dark text-bambu-gray hover:text-white'}`}
+        onClick={() => setViewMode('grid')}
+        aria-pressed={viewMode === 'grid'}
+        title={t('archives.gridView')}
+      >
+        <LayoutGrid className="w-4 h-4" />
+      </button>
+      <button
+        className={`p-2 ${viewMode === 'list' ? 'bg-bambu-green text-white' : 'bg-bambu-dark text-bambu-gray hover:text-white'}`}
+        onClick={() => setViewMode('list')}
+        aria-pressed={viewMode === 'list'}
+        title={t('archives.listView')}
+      >
+        <List className="w-4 h-4" />
+      </button>
+      <button
+        className={`p-2 ${viewMode === 'calendar' ? 'bg-bambu-green text-white' : 'bg-bambu-dark text-bambu-gray hover:text-white'}`}
+        onClick={() => setViewMode('calendar')}
+        aria-pressed={viewMode === 'calendar'}
+        title={t('archives.calendarView')}
+      >
+        <CalendarDays className="w-4 h-4" />
+      </button>
+      <button
+        className={`p-2 ${viewMode === 'log' ? 'bg-bambu-green text-white' : 'bg-bambu-dark text-bambu-gray hover:text-white'}`}
+        onClick={() => setViewMode('log')}
+        aria-pressed={viewMode === 'log'}
+        title={t('archives.logView')}
+      >
+        <ClipboardList className="w-4 h-4" />
+      </button>
+    </div>
+  );
+  const reviewFilter = (
+    <button
+      aria-label={quickReview ? `${t('archives.filterUnconfirmed')} (${outcomeCount})` : undefined}
+      aria-pressed={filterUnconfirmed}
+      onClick={() => setFilterUnconfirmed(!filterUnconfirmed)}
+      className={`flex items-center gap-2 px-3 py-2 rounded-lg border transition-colors flex-shrink-0 ${
+        filterUnconfirmed
+          ? 'bg-amber-100 dark:bg-amber-500/20 border-amber-500 text-amber-700 dark:text-amber-400'
+          : 'bg-bambu-dark border-bambu-dark-tertiary text-bambu-gray hover:text-white'
+      }`}
+      title={t('archives.filterUnconfirmedTitle')}
+    >
+      <ThumbsUp className="w-4 h-4" />
+      <span className="text-sm hidden md:inline">{t('archives.filterUnconfirmed')}</span>
+      {quickReview && <strong>{outcomeCount}</strong>}
+    </button>
+  );
+
   return (
     <div
-      className="p-4 md:p-8 relative"
+      className="ws-archives p-4 md:p-8 relative"
       {...dragHandlers}
     >
       {/* Drag & Drop Overlay */}
@@ -4082,7 +4249,7 @@ export function ArchivesPage() {
 
       {/* Selection Toolbar */}
       {selectionMode && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl px-4 py-3 flex items-center gap-4">
+        <div className="ws-archive-selection fixed bottom-6 left-1/2 -translate-x-1/2 z-40 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl px-4 py-3 flex items-center gap-4">
           <Button variant="secondary" size="sm" onClick={clearSelection}>
             <X className="w-4 h-4" />
             {t('archives.page.close')}
@@ -4138,6 +4305,7 @@ export function ArchivesPage() {
           </Button>
           <Button
             size="sm"
+            variant={inWorkspace ? 'danger' : 'primary'}
             className="bg-red-500 hover:bg-red-600"
             onClick={() => setShowBulkDeleteConfirm(true)}
             disabled={!hasAnyPermission('archives:delete_own', 'archives:delete_all')}
@@ -4224,36 +4392,29 @@ export function ArchivesPage() {
         </div>
       )}
 
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-8">
+      <div className="ws-archive-header flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-8">
         <div>
-          <div className="flex items-start gap-3">
+          <div className="ws-archive-title flex items-start gap-3">
             <div>
               <h1 className="text-2xl font-bold text-white flex items-center gap-3">
                 <ArchiveIcon className="w-7 h-7 text-bambu-green" />
                 {t('archives.page.title')}
               </h1>
-              <p className="text-bambu-gray mt-1">
-                {t('archives.page.printsCount', { filtered: filteredArchives?.length || 0, total: archives?.length || 0 })}
-              </p>
+              {(!inWorkspace || (archives && !emptyLibrary && viewMode !== 'log')) && (
+                <p className="text-bambu-gray mt-1" aria-live="polite">
+                  {t('archives.page.printsCount', { filtered: filteredArchives?.length || 0, total: archives?.length || 0 })}
+                </p>
+              )}
             </div>
-            <select
-              className="mt-0.5 px-3 py-1.5 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-bambu-gray-light text-sm focus:border-bambu-green focus:outline-none"
-              value={collection}
-              onChange={(e) => setCollection(e.target.value as Collection)}
-            >
-              {collections.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {t(c.labelKey)}
-                </option>
-              ))}
-            </select>
+            {inWorkspace ? viewSwitch : collectionPicker}
           </div>
         </div>
-        <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
+        {!emptyLibrary && <div className="ws-archive-actions flex items-center gap-2 sm:gap-3 flex-wrap">
           {/* Export dropdown */}
-          <div className="relative">
+          <div className="ws-archive-export relative">
             <Button
               variant="secondary"
+              aria-expanded={showExportMenu}
               onClick={() => setShowExportMenu(!showExportMenu)}
               disabled={isExporting}
             >
@@ -4347,89 +4508,88 @@ export function ArchivesPage() {
           )}
           <Button
             onClick={() => setShowUpload(true)}
-            disabled={!hasPermission('archives:create')}
-            title={!hasPermission('archives:create') ? t('archives.permission.noCreate') : undefined}
+            disabled={!canUpload}
+            title={!canUpload ? t('archives.permission.noCreate') : undefined}
           >
             <Upload className="w-4 h-4" />
             {t('archives.page.upload3mf')}
           </Button>
-          {canMergeDuplicates && (
-            <Button
-              variant="secondary"
-              onClick={() => setShowMergeModal(true)}
-              title={t('archiveMerge.headerTooltip')}
-            >
-              <Combine className="w-4 h-4 mr-2" />
-              {t('archiveMerge.headerButton')}
-            </Button>
+          {(canMergeDuplicates || hasPermission('archives:purge')) && (
+            <WorkspaceTools>
+              {canMergeDuplicates && (
+                <Button
+                  variant="secondary"
+                  onClick={() => setShowMergeModal(true)}
+                  title={t('archiveMerge.headerTooltip')}
+                >
+                  <Combine className="w-4 h-4 mr-2" />
+                  {t('archiveMerge.headerButton')}
+                </Button>
+              )}
+              {hasPermission('archives:purge') && (
+                <Button
+                  variant="secondary"
+                  onClick={() => setShowPurgeModal(true)}
+                  title={t('archivePurge.headerTooltip')}
+                >
+                  <Trash2 className="w-4 h-4 mr-2" />
+                  {t('archivePurge.headerButton')}
+                </Button>
+              )}
+            </WorkspaceTools>
           )}
-          {hasPermission('archives:purge') && (
-            <Button
-              variant="secondary"
-              onClick={() => setShowPurgeModal(true)}
-              title={t('archivePurge.headerTooltip')}
-            >
-              <Trash2 className="w-4 h-4 mr-2" />
-              {t('archivePurge.headerButton')}
-            </Button>
-          )}
-        </div>
+        </div>}
       </div>
 
-      {/* View mode toggle — always visible */}
-      <div className="flex items-center border border-bambu-dark-tertiary rounded-lg overflow-hidden flex-shrink-0 w-fit mb-4">
-        <button
-          className={`p-2 ${viewMode === 'grid' ? 'bg-bambu-green text-white' : 'bg-bambu-dark text-bambu-gray hover:text-white'}`}
-          onClick={() => setViewMode('grid')}
-          title={t('archives.gridView')}
-        >
-          <LayoutGrid className="w-4 h-4" />
-        </button>
-        <button
-          className={`p-2 ${viewMode === 'list' ? 'bg-bambu-green text-white' : 'bg-bambu-dark text-bambu-gray hover:text-white'}`}
-          onClick={() => setViewMode('list')}
-          title={t('archives.listView')}
-        >
-          <List className="w-4 h-4" />
-        </button>
-        <button
-          className={`p-2 ${viewMode === 'calendar' ? 'bg-bambu-green text-white' : 'bg-bambu-dark text-bambu-gray hover:text-white'}`}
-          onClick={() => setViewMode('calendar')}
-          title={t('archives.calendarView')}
-        >
-          <CalendarDays className="w-4 h-4" />
-        </button>
-        <button
-          className={`p-2 ${viewMode === 'log' ? 'bg-bambu-green text-white' : 'bg-bambu-dark text-bambu-gray hover:text-white'}`}
-          onClick={() => setViewMode('log')}
-          title={t('archives.logView')}
-        >
-          <ClipboardList className="w-4 h-4" />
-        </button>
-      </div>
+      {!inWorkspace && viewSwitch}
 
       {/* Filters (hidden in log view which has its own filters) */}
-      {viewMode !== 'log' && <Card className="mb-6">
+      {viewMode !== 'log' && !emptyLibrary && <Card className="ws-archive-filters mb-6" onKeyDown={event => {
+        if (inWorkspace && filtersOpen && event.key === 'Escape') {
+          event.stopPropagation();
+          setFiltersOpen(false);
+          filterToggle.current?.focus();
+        }
+      }}>
         <CardContent className="py-4">
-          <div className="flex flex-col md:flex-row gap-3 md:gap-4 md:items-center md:flex-wrap">
-            {/* Search - full width on mobile */}
-            <div className="w-full md:flex-1 relative md:min-w-[200px]">
+          <div className="ws-archive-fields flex flex-col md:flex-row gap-3 md:gap-4 md:items-center md:flex-wrap">
+            <div className="ws-archive-search w-full md:flex-1 relative md:min-w-[200px]">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray" />
               <input
                 ref={searchInputRef}
+                aria-label={t('archives.searchPlaceholder')}
                 type="text"
-                placeholder={t('archives.searchPlaceholder')}
+                placeholder={inWorkspace ? t('common.search') : t('archives.searchPlaceholder')}
                 className="w-full pl-10 pr-4 py-3 md:py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
+              {inWorkspace && search && (
+                <button aria-label={t('common.clear')} onClick={() => {
+                  setSearch('');
+                  searchInputRef.current?.focus();
+                }}>
+                  <X size={16} />
+                </button>
+              )}
             </div>
-            {/* Filters - horizontal scroll on mobile */}
-            <div className="flex gap-2 md:gap-4 overflow-x-auto pb-1 md:pb-0 -mx-4 px-4 md:mx-0 md:px-0 md:flex-wrap scrollbar-hide">
+            {inWorkspace && (
+              <button className="ws-archive-refine" ref={filterToggle} aria-expanded={filtersOpen} aria-controls={optionsId}
+                onClick={() => setFiltersOpen(open => !open)}>
+                <Filter size={15} />{t('printers.toolbar.filters')}
+                {advancedCount > 0 && <strong>{advancedCount}</strong>}
+              </button>
+            )}
+            {quickReview && reviewFilter}
+            <div id={optionsId} hidden={inWorkspace && !filtersOpen}
+              className="ws-archive-options flex gap-2 md:gap-4 overflow-x-auto pb-1 md:pb-0 -mx-4 px-4 md:mx-0 md:px-0 md:flex-wrap scrollbar-hide"
+            >
+            {inWorkspace && collectionPicker}
             <div className="flex items-center gap-2 flex-shrink-0">
               <Filter className="w-4 h-4 text-bambu-gray hidden md:block" />
               <select
                 className="px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
+                aria-label={t('archives.log.allPrinters')}
                 value={filterPrinter || ''}
                 onChange={(e) =>
                   setFilterPrinter(e.target.value ? Number(e.target.value) : null)
@@ -4447,6 +4607,7 @@ export function ArchivesPage() {
               <Package className="w-4 h-4 text-bambu-gray hidden md:block" />
               <select
                 className="px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
+                aria-label={t('inventory.allMaterials')}
                 value={filterMaterial || ''}
                 onChange={(e) =>
                   setFilterMaterial(e.target.value || null)
@@ -4464,6 +4625,7 @@ export function ArchivesPage() {
               <FileCode className="w-4 h-4 text-bambu-gray hidden md:block" />
               <select
                 className="px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
+                aria-label={t('fileManager.allFiles')}
                 value={filterFileType}
                 onChange={(e) => setFilterFileType(e.target.value as 'all' | 'gcode' | 'source')}
               >
@@ -4473,6 +4635,7 @@ export function ArchivesPage() {
               </select>
             </div>
             <button
+              aria-pressed={filterFavorites}
               onClick={() => setFilterFavorites(!filterFavorites)}
               className={`flex items-center gap-2 px-3 py-2 rounded-lg border transition-colors flex-shrink-0 ${
                 filterFavorites
@@ -4485,6 +4648,7 @@ export function ArchivesPage() {
               <span className="text-sm hidden md:inline">{t('archives.page.collections.favorites')}</span>
             </button>
             <button
+              aria-pressed={hideFailed}
               onClick={() => setHideFailed(!hideFailed)}
               className={`flex items-center gap-2 px-3 py-2 rounded-lg border transition-colors flex-shrink-0 ${
                 hideFailed
@@ -4496,19 +4660,9 @@ export function ArchivesPage() {
               <AlertCircle className={`w-4 h-4 ${hideFailed ? '' : ''}`} />
               <span className="text-sm hidden md:inline">{t('archives.page.hideFailed')}</span>
             </button>
+            {!quickReview && reviewFilter}
             <button
-              onClick={() => setFilterUnconfirmed(!filterUnconfirmed)}
-              className={`flex items-center gap-2 px-3 py-2 rounded-lg border transition-colors flex-shrink-0 ${
-                filterUnconfirmed
-                  ? 'bg-amber-100 dark:bg-amber-500/20 border-amber-500 text-amber-700 dark:text-amber-400'
-                  : 'bg-bambu-dark border-bambu-dark-tertiary text-bambu-gray hover:text-white'
-              }`}
-              title={t('archives.filterUnconfirmedTitle')}
-            >
-              <ThumbsUp className="w-4 h-4" />
-              <span className="text-sm hidden md:inline">{t('archives.filterUnconfirmed')}</span>
-            </button>
-            <button
+              aria-pressed={hideDuplicates}
               onClick={() => setHideDuplicates(!hideDuplicates)}
               className={`flex items-center gap-2 px-3 py-2 rounded-lg border transition-colors flex-shrink-0 ${
                 hideDuplicates
@@ -4525,6 +4679,7 @@ export function ArchivesPage() {
                 <Tag className="w-4 h-4 text-bambu-gray hidden md:block" />
                 <select
                   className="px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
+                  aria-label={t('archives.page.allTags')}
                   value={filterTag || ''}
                   onChange={(e) => setFilterTag(e.target.value || null)}
                 >
@@ -4548,6 +4703,7 @@ export function ArchivesPage() {
               <ArrowUpDown className="w-4 h-4 text-bambu-gray hidden md:block" />
               <select
                 className="px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
+                aria-label={t('archives.sortBy')}
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as SortOption)}
               >
@@ -4560,21 +4716,21 @@ export function ArchivesPage() {
               </select>
             </div>
             </div>
-            {hasTopFilters && (
+            {(inWorkspace ? advancedCount > 0 && !!filteredArchives?.length : hasTopFilters) && (
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={clearTopFilters}
-                className="text-bambu-gray hover:text-white"
+                onClick={inWorkspace ? clearWorkspaceFilters : clearTopFilters}
+                className="ws-archive-reset text-bambu-gray hover:text-white"
               >
                 <X className="w-4 h-4" />
-                {t('common.reset')}
+                {inWorkspace ? t('fileManager.clearFilters') : t('common.reset')}
               </Button>
             )}
           </div>
           {/* Color Filter */}
-          {uniqueColors.length > 0 && (
-            <div className="flex items-center gap-3 mt-4 pt-4 border-t border-bambu-dark-tertiary">
+          {(!inWorkspace || filtersOpen) && uniqueColors.length > 0 && (
+            <div className="ws-archive-colors flex items-center gap-3 mt-4 pt-4 border-t border-bambu-dark-tertiary">
               <span className="text-xs text-bambu-gray">{t('archives.page.colors')}</span>
               {filterColors.size > 1 && (
                 <button
@@ -4593,6 +4749,7 @@ export function ArchivesPage() {
                 {uniqueColors.map((color) => (
                   <button
                     key={color}
+                    aria-pressed={filterColors.has(color)}
                     onClick={() => toggleColor(color)}
                     className={`w-6 h-6 rounded-full border-2 transition-all ${
                       filterColors.has(color)
@@ -4621,6 +4778,27 @@ export function ArchivesPage() {
       {/* Archives */}
       {isLoading ? (
         <div className="text-center py-12 text-bambu-gray">{t('archives.loadingArchives')}</div>
+      ) : inWorkspace && viewMode !== 'log' && archiveError && !archives ? (
+        <Card className="ws-archive-empty">
+          <p role="alert">{t('common.errorLoading')}</p>
+          <Button variant="secondary" onClick={() => refetchArchives()}>{t('common.retry')}</Button>
+        </Card>
+      ) : inWorkspace && viewMode !== 'log' && filteredArchives?.length === 0 ? (
+        <Card className="ws-archive-empty">
+          {hasFilters ? <Search size={26} /> : <ArchiveIcon size={28} />}
+          <h2>{hasFilters ? t(search ? 'archives.noArchivesSearch' : 'archives.noArchives') : t('archives.noArchivesYet')}</h2>
+          {hasFilters ? (
+            <Button variant="secondary" onClick={clearWorkspaceFilters}>{t('fileManager.clearFilters')}</Button>
+          ) : (
+            <>
+              <p>{t('archives.page.createdAutomatically')}</p>
+              {canUpload && (
+                <Button onClick={() => setShowUpload(true)}><Upload size={16} />{t('archives.page.upload3mf')}</Button>
+              )}
+              {workspace.visible.includes('files') && <Link to="/files">{t('nav.files')}</Link>}
+            </>
+          )}
+        </Card>
       ) : filteredArchives?.length === 0 && viewMode !== 'log' ? (
         // The log view is exempt: `print_log_entries` is an independent table
         // that outlives the archives it refers to (deleting an archive only
@@ -4649,9 +4827,10 @@ export function ArchivesPage() {
       ) : viewMode === 'grid' ? (
         <>
           <ArchivePaginationBar {...paginationBarProps} placement="top" />
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+          <div className="ws-archive-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
             {paginatedArchives?.map((archive) => (
               <ArchiveCard
+                inWorkspace={inWorkspace}
                 key={archive.id}
                 archive={archive}
                 printerName={archive.printer_id ? printerMap.get(archive.printer_id) || t('common.unknown') : (archive.sliced_for_model || t('archives.page.noPrinter'))}
@@ -4675,7 +4854,7 @@ export function ArchivesPage() {
       ) : viewMode === 'list' ? (
         <>
           <ArchivePaginationBar {...paginationBarProps} placement="top" />
-          <Card>
+          <Card className="ws-archive-list">
             <div className="divide-y divide-bambu-dark-tertiary">
               {/* List Header */}
               <div className="grid grid-cols-12 gap-4 px-4 py-3 text-xs text-bambu-gray font-medium">
@@ -4690,6 +4869,7 @@ export function ArchivesPage() {
               {paginatedArchives?.map((archive) => (
                 <ArchiveListRow
                   key={archive.id}
+                  inWorkspace={inWorkspace}
                   archive={archive}
                   printerName={archive.printer_id ? printerMap.get(archive.printer_id) || t('common.unknown') : (archive.sliced_for_model || t('archives.page.noPrinter'))}
                   isSelected={selectedIds.has(archive.id)}
@@ -5193,7 +5373,7 @@ function ArchivePaginationBar({
   const effectiveSize = isShowAll ? totalRows || 1 : pageSize;
   return (
     <div
-      className={`flex items-center justify-between text-sm ${placement === 'top' ? 'pb-2' : 'pt-2'}`}
+      className={`ws-archive-paging flex items-center justify-between text-sm ${placement === 'top' ? 'pb-2' : 'pt-2'}`}
       data-testid={`archive-pagination-${placement}`}
     >
       <span className="text-bambu-gray">
@@ -5207,6 +5387,7 @@ function ArchivePaginationBar({
       <div className="flex items-center gap-2">
         <span className="text-bambu-gray">{t('archives.pagination.show')}</span>
         <select
+          aria-label={t('archives.pagination.show')}
           value={pageSize}
           onChange={(e) => onPageSizeChange(Number(e.target.value))}
           className="px-2 py-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded text-white text-sm focus:outline-none focus:border-bambu-green"
@@ -5219,6 +5400,7 @@ function ArchivePaginationBar({
         {!isShowAll && (
           <>
             <button
+              aria-label={t('inventory.firstPage')}
               onClick={() => onPageChange(0)}
               disabled={pageIndex === 0}
               className="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
@@ -5226,6 +5408,7 @@ function ArchivePaginationBar({
               <ChevronsLeft className="w-4 h-4" />
             </button>
             <button
+              aria-label={t('common.previous')}
               onClick={() => onPageChange(Math.max(0, pageIndex - 1))}
               disabled={pageIndex === 0}
               className="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
@@ -5236,6 +5419,7 @@ function ArchivePaginationBar({
               {t('archives.pagination.page')} {pageIndex + 1} {t('archives.pagination.of')} {totalPages}
             </span>
             <button
+              aria-label={t('common.next')}
               onClick={() => onPageChange(Math.min(totalPages - 1, pageIndex + 1))}
               disabled={pageIndex >= totalPages - 1}
               className="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
@@ -5243,6 +5427,7 @@ function ArchivePaginationBar({
               <ChevronRight className="w-4 h-4" />
             </button>
             <button
+              aria-label={t('inventory.lastPage')}
               onClick={() => onPageChange(totalPages - 1)}
               disabled={pageIndex >= totalPages - 1}
               className="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"

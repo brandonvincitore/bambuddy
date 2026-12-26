@@ -1,0 +1,172 @@
+/* Keep navigation in reach when arriving at an individual print. */
+.ws-main .ws-ad-panel {
+  --ad-pad: clamp(16px, 2vw, 24px);
+  max-width: 1180px; max-height: calc(100dvh - 36px);
+  overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 62px 12px;
+  padding: 0 var(--ad-pad) var(--ad-pad); border-radius: 20px; background: var(--ws-card);
+  outline: none;
+}
+.ws-main .ws-ad-panel > :is(header, section) { margin-block: 18px 0; overflow-wrap: anywhere; }
+.ws-main .ws-ad-bar {
+  position: sticky; top: 0; z-index: 10; background: var(--ws-card);
+  display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600;
+  padding: 4px calc(var(--ad-pad) - 8px) 4px var(--ad-pad);
+  margin: 0 calc(-1 * var(--ad-pad)); border-bottom: 1px solid var(--ws-line);
+}
+.ws-main .ws-ad-bar > * {
+  display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 44px;
+  color: var(--ws-muted); border-radius: 10px;
+}
+.ws-main .ws-ad-bar svg { width: 17px; height: 17px; flex: none; }
+.ws-main .ws-ad-bar > :first-child { margin-right: auto; color: var(--ws-text); }
+.ws-main .ws-ad-bar .ws-ad-close { position: static; justify-content: center; flex: 0 0 44px; }
+.ws-main .ws-ad-close svg { width: 20px; height: 20px; }
+.ws-main .ws-ad-bar .ws-ad-jump { padding-inline: 8px; color: var(--ws-green); }
+.ws-main .ws-ad-return { margin-left: -8px; padding-inline: 8px; }
+.ws-main .ws-ad-bar button:hover { background: var(--ws-track); color: var(--ws-text); }
+
+/* File identity and actions share a row on desktop, stacking in reading order on phones. */
+.ws-main .ws-ad-header {
+  display: grid; grid-template-columns: 100px minmax(0, 1fr) auto;
+  grid-template-areas: 'image title actions' 'image subtitle actions' 'image summary actions';
+  gap: 4px 16px; align-items: center; padding: 0;
+}
+.ws-main .ws-ad-cover {
+  grid-area: image; width: 100%; aspect-ratio: 1; border-radius: 14px; background: var(--ws-bg);
+}
+.ws-main .ws-ad-cover svg { width: 42%; color: var(--ws-muted); }
+.ws-main .ws-ad-info { display: contents; }
+.ws-main .ws-ad-info > * { min-width: 0; margin: 0; }
+.ws-main .ws-ad-info h2 {
+  grid-area: title; align-self: end; font-size: 23px; line-height: 1.22; font-weight: 680;
+  letter-spacing: -.03em;
+}
+.ws-main .ws-ad-info > p { grid-area: subtitle; font-size: 14px; align-self: start; }
+.ws-main .ws-ad-summary { grid-area: summary; font-size: 13px; gap: 5px; line-height: 1.3; }
+.ws-main .ws-ad-summary > span { padding: 4px 8px; border-radius: 8px; }
+.ws-main .ws-ad-actions { grid-area: actions; max-width: 440px; }
+.ws-main .ws-ad-actions > button {
+  font-size: 14px; min-height: 40px; padding-inline: 12px; gap: 6px; border-radius: 10px;
+}
+.ws-main .ws-ad-actions > button[aria-haspopup] { width: 42px; }
+.ws-main .ws-ad-note { grid-column: 1 / -1; margin-top: 8px; font-size: 14px; }
+.ws-main .ws-ad-blocked {
+  display: flex; gap: 7px; grid-column: 1 / -1;
+  color: var(--ws-muted); font-size: 13px; margin-top: 6px;
+}
+.ws-main .ws-ad-blocked svg { width: 16px; height: 16px; flex: none; margin-top: 2px; }
+.ws-main :is(.ws-ad-header,.ws-ad-facts,.ws-ad-plates,.ws-ad-history) .text-bambu-green {
+  color: var(--ws-green);
+}
+.ws-main :is(.ws-ad-header,.ws-ad-history) .bg-bambu-green\/20 {
+  background: var(--ws-tint); border-color: var(--ws-green);
+}
+.ws-main :is(.ws-ad-header,.ws-ad-history) .bg-red-500\/20 {
+  background: color-mix(in srgb, #ef4444 10%, var(--ws-card));
+}
+.ws-main :is(.ws-ad-header,.ws-ad-history,.ws-ad-plates) .text-red-700 {
+  color: color-mix(in srgb, var(--status-error) 64%, var(--ws-text));
+}
+.ws-main .ws-ad-panel > section h3 {
+  color: var(--ws-text); text-transform: none; font-size: 16px; font-weight: 640;
+  letter-spacing: -.02em; line-height: 1.35;
+}
+.ws-main .ws-ad-panel > section > .card-shadow,
+.ws-main .ws-ad-plates .card-shadow { background: var(--ws-bg); box-shadow: none; border-radius: 14px; }
+.ws-main .ws-ad-facts { gap: 12px 18px; font-size: 14px; }
+.ws-main .ws-ad-facts dt { font-size: 13px; }
+.ws-main .ws-ad-facts dd, .ws-main .ws-ad-plates p.truncate { white-space: normal; overflow: visible; }
+.ws-main .ws-ad-facts dd { font-weight: 550; text-wrap: balance; }
+.ws-main .ws-ad-plates { grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); }
+.ws-main .ws-ad-plates .app-card-content { padding: 12px; gap: 12px; }
+.ws-main .ws-ad-plates .app-card-content > div:first-child > * { width: 78px; height: 78px; }
+
+.ws-main .ws-ad-history:focus { outline: none; }
+.ws-main .ws-ad-history:focus h3 { color: var(--ws-green); }
+.ws-main .ws-ad-history button[aria-pressed] { height: auto; min-height: 38px; font-size: 14px; }
+.ws-main .ws-ad-history button[aria-pressed=true] { font-weight: 600; }
+.ws-main .ws-ad-runs { border-radius: 14px; }
+.ws-main .ws-ad-run:last-child, .ws-main .ws-ad-run:last-child > :last-child { border-radius: 0 0 13px 13px; }
+.ws-main .ws-ad-run.ring-2 { box-shadow: none; }
+.ws-main .ws-ad-run.ring-2 > div { box-shadow: inset 3px 0 var(--ws-green); }
+.ws-main .ws-ad-row { padding-block: 5px; font-size: 14px; }
+.ws-main .ws-ad-row:has([aria-expanded=true]) { background: var(--ws-bg); }
+.ws-main .ws-ad-run.ring-2 > .ws-ad-row { background: color-mix(in srgb, var(--ws-tint) 65%, var(--ws-bg)); }
+.ws-main .ws-ad-date button {
+  width: 100%; min-height: 44px; font-weight: 600; line-height: 1.4; border-radius: 9px;
+}
+.ws-main .ws-ad-date button:focus-visible { outline-offset: -1px; }
+.ws-main .ws-ad-date button:hover { color: var(--ws-green); }
+.ws-main .ws-ad-material span[title] { border-color: var(--ws-faint); width: 12px; height: 12px; }
+.ws-main .ws-ad-result > * { font-size: 12px; padding: 3px 7px; border-radius: 7px; }
+.ws-main .ws-ad-result > button { min-height: 38px; }
+.ws-main .ws-ad-result .bg-bambu-green\/80 { background: var(--ws-fill); color: white; }
+.ws-main .ws-ad-result .bg-status-error\/80 { background: #b91c1c; color: white; }
+.ws-main .ws-ad-details { padding-block: 10px 16px; gap: 14px; background: var(--ws-bg); }
+.ws-main .ws-ad-details dl { min-width: 0; align-content: start; gap: 8px 14px; font-size: 14px; }
+.ws-main .ws-ad-details dd { min-width: 0; }
+.ws-main .ws-ad-times time { display: inline-block; }
+.ws-main .ws-ad-details dd .flex { flex-wrap: wrap; }
+.ws-main .ws-ad-details textarea { font-size: 16px; }
+.ws-main .ws-ad-run-actions { align-self: start; }
+.ws-main .ws-ad-details button { font-size: 13px; }
+.ws-main .ws-ad-details button svg { flex: none; }
+.ws-main .ws-ad-details > div:first-child:not(.ws-ad-run-actions) > button { width: 96px; height: 76px; }
+
+@media (min-width: 961px) {
+  .ws-main .ws-ad-details dl:first-child + .ws-ad-run-actions { flex-flow: row wrap; max-width: 55%; }
+}
+@media (min-width: 1140px) {
+  .ws-main .ws-ad-facts:not(:has(> :nth-child(7))) { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+}
+@media (max-width: 1279px) {
+  .ws-main .ws-ad-runs .ws-ad-run:nth-child(2) > .ws-ad-row { border-start-start-radius: 13px; border-start-end-radius: 13px; }
+  .ws-main .ws-ad-row { gap: 5px 12px; padding: 4px 14px 13px; }
+  .ws-main .ws-ad-date { order: -3; flex: 1 0 auto; max-width: 100%; }
+  .ws-main .ws-ad-result { order: -2; }
+  .ws-main .ws-ad-row::before { content: ''; order: -1; flex-basis: 100%; margin-top: -9px; }
+  .ws-main .ws-ad-row > [data-missing] { display: none; }
+  .ws-main .ws-ad-row .truncate { white-space: normal; overflow: visible; }
+  .ws-main .ws-ad-material > :first-child { flex-shrink: 1; }
+}
+@media (max-width: 960px) {
+  .ws-main .ws-ad-header {
+    grid-template-columns: 96px minmax(0,1fr);
+    grid-template-areas: 'image title' 'image subtitle' 'summary summary' 'actions actions';
+  }
+  .ws-main .ws-ad-info:not(:has(> p)) h2 { grid-row: 1 / 3; align-self: center; }
+  .ws-main .ws-ad-summary { margin: 8px 0; }
+  .ws-main .ws-ad-actions { max-width: none; }
+}
+@media (max-width: 699px) {
+  .ws-main .ws-ad-backdrop { padding: 0; }
+  .ws-main .ws-ad-panel {
+    height: 100dvh; max-height: none; padding-bottom: calc(var(--ad-pad) + env(safe-area-inset-bottom));
+    scroll-padding-top: calc(60px + env(safe-area-inset-top)); border: none; border-radius: 0;
+  }
+  .ws-main .ws-ad-panel > :is(header, section) { margin-top: 16px; }
+  .ws-main .ws-ad-bar { padding-top: calc(3px + env(safe-area-inset-top)); font-size: 13px; }
+  .ws-main .ws-ad-header { grid-template-columns: clamp(64px, 20vw, 90px) minmax(0, 1fr); column-gap: 12px; }
+  .ws-main .ws-ad-info h2 { font-size: 20px; }
+  .ws-main .ws-ad-info > p { font-size: 13px; line-height: 1.4; }
+  .ws-main .ws-ad-actions { gap: 6px; }
+  .ws-main .ws-ad-actions > button { min-height: 44px; padding-inline: 8px; flex: 1 1 auto; }
+  .ws-main .ws-ad-actions > button[aria-haspopup] { flex: 0 0 44px; }
+  .ws-main .ws-ad-panel > section .app-card-content { padding: 12px; }
+  .ws-main .ws-ad-facts { gap: 9px 12px; }
+  .ws-main .ws-ad-plates .app-card-content > div:first-child > * { width: 64px; height: 64px; }
+  .ws-main .ws-ad-history h3 { width: 100%; }
+  .ws-main :is(.ws-ad-plates,.ws-ad-history) button { min-height: 44px; }
+  .ws-main .ws-ad-details { padding: 4px 14px 14px; }
+  .ws-main .ws-ad-details dl { grid-template-columns: 32% minmax(0, 1fr); gap: 8px; }
+  .ws-main .ws-ad-details dl:has(textarea) > :nth-last-child(-n+2) { grid-column: 1 / -1; }
+  .ws-main .ws-ad-run-actions { flex: 1 1 100%; flex-flow: row wrap; }
+  .ws-main .ws-ad-run-actions button { flex: 1 1 auto; }
+}
+@media (max-width: 369px) {
+  .ws-main .ws-ad-panel { --ad-pad: 12px; }
+  .ws-main .ws-ad-info h2 { font-size: 18px; }
+  .ws-main .ws-ad-actions > button[data-variant] { font-size: 13px; padding-inline: 6px; }
+  .ws-main .ws-ad-actions > button[data-variant] svg { display: none; }
+  .ws-main .ws-ad-details > div:first-child:not(.ws-ad-run-actions) > button { width: 80px; }
+}

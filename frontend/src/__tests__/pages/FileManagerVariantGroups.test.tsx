@@ -15,6 +15,9 @@ import { VariantSelectionBox } from '../../components/fileManager/VariantSelecti
 vi.mock('../../components/ModelViewerModal', () => ({
   ModelViewerModal: () => <div />,
 }));
+vi.mock('../../components/FinishedModelPreview', () => ({
+  FinishedModelPreview: ({ id }: { id: number }) => <div role="dialog">Preview of version {id}</div>,
+}));
 
 type Item = Record<string, unknown>;
 
@@ -135,6 +138,15 @@ describe('version groups in the File Manager', () => {
       await screen.findByText('solo.gcode.3mf');
       expect(screen.queryByText('1 versions')).not.toBeInTheDocument();
       expect(screen.getAllByTestId('variant-group-card')).toHaveLength(1);
+    });
+
+    it('previews the version shown on the cover without selecting all versions', async () => {
+      const user = userEvent.setup();
+      render(<FileManagerPage />);
+      const group = await screen.findByTestId('variant-group-card');
+      await user.click(within(group).getByRole('button', { name: '3D Preview vase_X1C.gcode.3mf' }));
+      expect(screen.getByRole('dialog')).toHaveTextContent('Preview of version 21');
+      expect(within(group).getByRole('checkbox')).not.toBeChecked();
     });
 
     it('lists the versions in a popover, with a hint for the one in another folder', async () => {

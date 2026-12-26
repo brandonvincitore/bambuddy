@@ -7,7 +7,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { compareQueueOrder, queueLaneKey } from '../../utils/queueOrder';
+import type { PrintQueueItem } from '../../api/client';
+import { compareQueueOrder, nextAutomaticPrint, queueLaneKey } from '../../utils/queueOrder';
 
 interface Item {
   id: number;
@@ -128,5 +129,33 @@ describe('compareQueueOrder across printers and models (#3200)', () => {
       item(5, { printer_id: 1, position: 1 }),
     ];
     expect(idsInOrder(items, false)).toEqual([5, 7]);
+  });
+});
+
+describe('Home automatic queue preview', () => {
+  const pending = (id: number, fields: Partial<PrintQueueItem> = {}) =>
+    ({ ...item(id), status: 'pending', ...fields }) as PrintQueueItem;
+
+  it('skips manual, future, completed and filament-skipped entries, including an all-waiting queue', () => {
+    const waiting = [
+      pending(1, { manual_start: true }),
+      pending(2, { scheduled_time: '2099-08-01T12:00:00' }),
+      pending(3, { waiting_reason: 'Waiting for filament: PETG' }),
+      pending(4, { status: 'completed' }),
+    ];
+    expect(nextAutomaticPrint(waiting, false)).toBeUndefined();
+    const next = pending(5, { scheduled_time: '2000-08-01T12:00:00' });
+    expect(nextAutomaticPrint([...waiting, next], false)).toBe(next);
+    const priority = pending(1, { waiting_reason: 'Waiting for filament: PETG · has priority' });
+    expect(nextAutomaticPrint([next, priority], false)).toBe(priority);
+  });
+
+  it('respects shortest-job-first, its starvation guard and the original display order', () => {
+    const jobs = [pending(1), pending(2, { print_time_seconds: 90 })];
+    expect(nextAutomaticPrint(jobs, true)).toBe(jobs[1]);
+    expect(nextAutomaticPrint(jobs, false)?.id).toBe(1);
+    jobs[0].been_jumped = true;
+    expect(nextAutomaticPrint(jobs, true)?.id).toBe(1);
+    expect(jobs.map(job => job.id)).toEqual([1, 2]);
   });
 });

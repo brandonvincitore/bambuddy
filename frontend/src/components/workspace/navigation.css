@@ -1,0 +1,197 @@
+.ws-nav .ws-finder-trigger, .ws-shell .ws-drawer-find, .ws-find-field {
+  display: flex; align-items: center; gap: 9px; border: 1px solid var(--ws-line);
+  border-radius: 11px; color: var(--ws-muted); background: var(--ws-bg); font-size: 13px;
+}
+.ws-nav .ws-finder-trigger.ws-desktop { padding: 8px 10px; gap: 7px; min-height: 42px; margin-bottom: 11px; }
+.ws-nav .ws-finder-trigger svg { width: 15px; height: 15px; }
+.ws-finder-trigger kbd {
+  display: block; margin-left: auto; border: 1px solid var(--ws-line); border-radius: 5px;
+  padding: 2px 4px; color: var(--ws-muted); background: var(--ws-card); font: inherit; font-size: 11px; white-space: nowrap;
+}
+.ws-nav .ws-status {
+  display: flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 640; color: var(--ws-green); margin-left: auto;
+  height: 22px; border-radius: 8px; padding-inline: 7px; background: var(--ws-tint);
+}
+.ws-nav .ws-status[data-paused=true] { color: var(--ws-amber); background: color-mix(in srgb, currentColor 11%, var(--ws-card)); }
+.ws-nav .ws-status svg { width: 14px; height: 14px; fill: currentColor; }
+.ws-shell .ws-drawer-find {
+  font-size: 14px; min-height: 44px; flex-shrink: 0; margin: 14px 14px 2px; padding: 8px 13px;
+}
+.ws-shell > aside[aria-modal=true] { box-shadow: 20px 0 80px #02090926; }
+.ws-shell > aside { background: var(--ws-card); color: var(--ws-text); overscroll-behavior: contain; }
+.ws-shell > aside nav { padding: 10px 14px; }
+.ws-shell > aside nav ul li a { padding: 12px 14px; border-radius: 11px; font-size: 15px; }
+.ws-shell > aside nav ul li a:not([aria-current]) { color: var(--ws-text); }
+.ws-shell > aside nav ul li a:not([aria-current]) svg { color: var(--ws-muted); }
+.ws-shell > aside nav ul li a[aria-current=page] { background: var(--ws-tint); color: var(--ws-green); }
+.ws-shell > aside nav ul li a:hover, .ws-shell .ws-drawer-find:hover { background: var(--ws-tint); }
+.ws-shell > aside :focus-visible { outline: 2px solid var(--ws-green); outline-offset: -2px; }
+body:has(.ws-shell > aside[aria-modal=true]) { overflow: hidden; }
+.ws-shell .ws-finder { width: min(550px, 94vw); margin: min(16vh,115px) auto auto; max-height: 79dvh; }
+.ws-finder input { background: transparent; color: var(--ws-text); min-width: 0; font-size: 16px; outline: none; flex: 1; }
+.ws-finder .ws-find-field { padding: 6px 12px; min-height: 46px; }
+.ws-find-field:focus-within { border-color: var(--ws-green); box-shadow: 0 0 0 3px var(--ws-tint); }
+.ws-finder ul { max-height: min(48dvh,420px); overflow-y: auto; overscroll-behavior: contain; margin-top: 12px; scrollbar-width: thin; }
+.ws-finder li {
+  border-radius: 10px; padding: 10px 13px; min-height: 45px; font-size: 15px; cursor: pointer;
+  display: flex; align-items: center; gap: 12px;
+}
+.ws-finder li[aria-selected=true] { background: var(--ws-tint); color: var(--ws-green); }
+.ws-finder li[aria-selected=false]:hover { background: var(--ws-bg); }
+.ws-finder li svg { width: 18px; height: 18px; }
+.ws-finder li svg:last-child { width: 16px; margin-left: auto; color: var(--ws-muted); }
+.ws-finder li small, .ws-finder p { color: var(--ws-muted); font-size: 13px; }
+.ws-finder p { padding: 24px 0 14px; text-align: center; }
+.ws-shell .ws-nav :is(a, button) { overflow-wrap: anywhere; }
+.ws-sections a { scroll-margin-inline: var(--ws-gutter); }
+@media (max-width: 1099px) {
+  .ws-nav .ws-finder-trigger.ws-desktop { display: none; }
+  .ws-nav a .ws-status {
+    position: absolute; right: 1px; top: 1px; font-size: 10px; height: 16px;
+    padding-inline: 3px; border-radius: 6px; line-height: 1;
+  }
+  .ws-nav a:has(.ws-status) > svg { transform: translateX(-6px); }
+  .ws-shell > aside { padding-bottom: env(safe-area-inset-bottom); }
+}
+@media (max-width: 760px) {
+  .ws-shell .ws-finder { margin: max(10px,env(safe-area-inset-top)) auto auto; border-radius: 19px; }
+  .ws-finder ul { max-height: min(40dvh, 320px); }
+}
+@media (min-width: 1100px) and (max-width: 1249px) {
+  .ws-finder-trigger kbd { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws-shell > aside, .ws-shell .ws-main, .ws-shell > .transition-opacity { transition: none; }
+}
+
+.ws-shell > aside { border-radius: 0 20px 20px 0; padding-top: env(safe-area-inset-top); }
+.ws-shell > aside > button.ws-drawer-close {
+  display: grid; place-items: center; top: calc(6px + env(safe-area-inset-top)); height: 42px; width: 42px;
+  border-radius: 50%; color: var(--ws-muted); background: var(--ws-bg);
+}
+.ws-shell > aside nav li:has(.ws-camera-link button) { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.ws-shell > aside nav li:has(.ws-camera-link button) > a { flex: 1; }
+/* The picker shares the printer row instead of floating over its name. */
+.ws-shell > aside nav {
+  display: flex; flex-direction: column; gap: 12px; scrollbar-width: thin;
+}
+.ws-shell > aside .ws-theme-picker {
+  margin-top: auto; display: flex; gap: 4px; background: var(--ws-bg); border-radius: 13px; padding: 4px;
+}
+.ws-shell > aside .ws-theme-picker button {
+  flex: 1; min-width: 0; min-height: 52px; display: flex; flex-direction: column;
+  justify-content: center; align-items: center; padding: 5px; gap: 4px; border-radius: 10px;
+  color: var(--ws-muted); font-size: 13px; overflow-wrap: anywhere;
+}
+.ws-shell > aside .ws-theme-picker svg { width: 18px; height: 18px; }
+.ws-shell > aside .ws-theme-picker button[aria-pressed=true] {
+  color: var(--ws-green); background: var(--ws-card); box-shadow: var(--ws-shadow);
+}
+.ws-shell > aside .sidebar-tools :is(button,a) { min-width: 40px; min-height: 40px; display: grid; place-items: center; }
+.ws-drawer-support { display: flex; flex-wrap: wrap; margin: 0 10px 6px; gap: 2px; }
+.ws-drawer-support button {
+  display: flex; flex: 1 0 auto; max-width: 100%; align-items: center; justify-content: center;
+  padding: 6px 8px; gap: 7px; min-height: 42px; border-radius: 10px;
+  color: var(--ws-muted); font-size: 13px; overflow-wrap: anywhere;
+}
+.ws-drawer-support button svg { flex: none; }
+.ws-drawer-support button:hover { color: var(--ws-text); background: var(--ws-bg); }
+.ws-feedback p { color: var(--ws-muted); line-height: 1.5; font-size: 14px; margin: 4px 0 16px; }
+.ws-note-context {
+  background: var(--ws-tint); border-radius: 10px; padding: 10px 12px;
+  font-size: 13px; line-height: 1.55; color: var(--ws-green); overflow-wrap: anywhere; text-wrap: balance;
+}
+.ws-feedback textarea {
+  display: block; width: 100%; padding: 12px; font-size: 16px; line-height: 1.5; resize: vertical;
+  margin: 10px 0 6px; border: 1px solid var(--ws-line); border-radius: 10px; background: var(--ws-bg);
+}
+.ws-feedback textarea::placeholder { color: var(--ws-muted); }
+.ws-feedback textarea:focus-visible { outline: 2px solid var(--ws-green); outline-offset: 1px; }
+
+.ws-shell :is(.ws-shortcuts,.ws-change-password).card-shadow {
+  cursor: default; border-radius: 18px; background: var(--ws-card); border-color: var(--ws-line);
+  box-shadow: 0 24px 72px #0004; outline: 2px solid transparent;
+}
+.ws-shell .ws-shortcuts > .app-card-content {
+  display: grid; grid-template-rows: auto minmax(0,1fr) auto;
+  max-height: calc(100dvh - 32px); padding: 0;
+}
+.ws-shell .ws-shortcuts > .app-card-content > div:first-child,
+.ws-shell .ws-change-password > .app-card-header { padding: 10px 14px 10px 20px; }
+.ws-shell :is(.ws-shortcuts,.ws-change-password) h2 { font-size: 17px; }
+.ws-shell :is(.ws-shortcuts button,.ws-change-password .app-card-header button) {
+  flex: none; width: 42px; height: 42px; display: grid; place-items: center;
+  border-radius: 50%; color: var(--ws-muted); background: var(--ws-bg);
+}
+.ws-shell .ws-shortcuts [role=region] { padding: 16px 20px; overscroll-behavior: contain; scrollbar-width: thin; }
+.ws-shell .ws-shortcuts [role=region] .text-sm { font-size: 14px; }
+.ws-shell .ws-shortcuts kbd { flex: none; white-space: nowrap; }
+.ws-shell .ws-change-password input[type=password] { background: var(--ws-bg); font-size: 16px; }
+.ws-shell .ws-change-password form p { font-size: 13px; line-height: 1.45; }
+.ws-shell .ws-change-password form .text-bambu-gray { color: var(--ws-muted); }
+.ws-shell .ws-change-password .app-card-content button { min-height: 44px; white-space: normal; }
+.ws-shell .ws-change-password [data-variant=primary] { background: var(--ws-fill); color: white; }
+.ws-shell :is(.ws-shortcuts,.ws-change-password) :focus-visible { outline: 2px solid var(--ws-green); outline-offset: -2px; }
+@media (max-height: 740px) {
+  .ws-shell > aside nav ul li a { min-height: 42px; padding-block: 8px; }
+  .ws-shell > aside nav { gap: 6px; padding-block: 6px; }
+  .ws-shell > aside nav ul > li { margin-block: 1px; }
+  .ws-shell > aside .ws-drawer-find { margin-top: 8px; }
+}
+@media (max-height: 625px) {
+  .ws-shell > aside { overflow-y: auto; }
+  .ws-shell > aside nav { overflow: visible; flex-shrink: 0; flex-basis: auto; }
+}
+.ws-shell .ws-camera-link, .ws-shell .ws-camera-link > div { display: contents; }
+.ws-camera-choices {
+  flex-basis: 100%; min-width: 0; margin-bottom: 5px; color: var(--ws-text);
+  background: var(--ws-bg); border: 1px solid var(--ws-line); border-radius: 12px;
+}
+.ws-camera-choices > div:first-child { border-color: var(--ws-line); padding-block: 8px; }
+.ws-camera-choices > div:last-child { max-height: min(38dvh, 350px); padding: 4px; }
+.ws-camera-choices button { min-height: 42px; color: var(--ws-text); }
+.ws-camera-choices svg { color: var(--ws-green); }
+.ws-shell .ws-camera-link button[aria-expanded] {
+  min-height: 44px; min-width: 44px; display: grid; place-items: center;
+  border: 1px solid var(--ws-line); color: var(--ws-text); background: var(--ws-bg); border-radius: 11px;
+}
+.ws-shell > aside:has(.ws-camera-link button[aria-expanded=true]) { transition: none; }
+.ws-shell .ws-camera-link button[aria-expanded]:is([aria-expanded=true],:hover) { background: var(--ws-tint); color: var(--ws-green); }
+.ws-finder .ws-find-field { padding-block: 0; }
+.ws-finder input { height: 44px; }
+.ws-finder li { overflow-wrap: anywhere; }
+.ws-finder li svg { flex-shrink: 0; }
+.ws-finder li small { margin-left: auto; }
+.ws-finder li small + svg { margin-left: 0; }
+@media (min-width: 510px) and (max-width: 1099px) {
+  .ws-nav a .ws-status { right: auto; left: calc(50% + 5px); }
+}
+
+/* The notification viewport is a sibling of Layout. Clear the phone dock,
+   preserve the notch insets, and keep multi-job transfers scrollable. */
+body:has(.ws-shell) .toast-viewport {
+  pointer-events: none; max-height: calc(85dvh - 80px); max-width: 100vw; overflow-y: auto;
+  scrollbar-width: thin; padding: 4px;
+}
+body:has(.ws-shell) .toast-viewport > div {
+  pointer-events: auto; flex-shrink: 0; overflow-wrap: anywhere; border-radius: 13px;
+  background-color: var(--bg-secondary); color: var(--text-primary);
+}
+body:has(.ws-shell) .toast-viewport > .toast-message {
+  display: flex; flex-wrap: wrap; gap: 8px; padding: 7px 8px 7px 14px; align-items: center;
+}
+body:has(.ws-shell) .toast-viewport :is([role=status],[role=alert]) { flex: 1 1 110px; min-width: 0; }
+body:has(.ws-shell) .toast-viewport .toast-dismiss {
+  display: grid; place-items: center; width: 36px; height: 36px; margin: 0; border-radius: 8px;
+}
+body:has(.ws-shell) .toast-viewport .toast-dismiss:hover { background: var(--bg-tertiary); }
+@media (max-width: 1099px) {
+  body:has(.ws-shell) .toast-viewport {
+    bottom: calc(72px + env(safe-area-inset-bottom)) !important;
+    right: calc(8px + env(safe-area-inset-right)) !important;
+  }
+  body:has(.ws-shell) .toast-viewport > div {
+    max-width: calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)) !important;
+  }
+}

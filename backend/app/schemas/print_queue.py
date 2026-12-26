@@ -106,6 +106,7 @@ class PrintQueueItemCreate(BaseModel):
     # Either archive_id OR library_file_id must be provided
     archive_id: int | None = None
     library_file_id: int | None = None
+    prepared_print_id: str | None = Field(default=None, min_length=36, max_length=36)
     scheduled_time: NaiveUTCDatetime = None  # None = ASAP (next when idle)
     require_previous_success: bool = False
     auto_off_after: bool = False  # Power off printer after print completes

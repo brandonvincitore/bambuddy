@@ -1,0 +1,208 @@
+/* The two compact layouts use the same rows and inspector. The overview
+   stays in the grid during inspection so the Filament panel never shifts. */
+.ws-shell .ws-thermal:is([data-thermal=readouts], [data-thermal=diagram]):not(.ws-collapsed) > header {
+  flex-direction: row; top: 9px; right: 8px; transform: none;
+}
+.ws-shell .ws-thermal:has(.ws-compact-detail) > header { visibility: hidden; }
+.ws-shell .ws-thermal:has(.ws-compact) > header button { min-width: 28px; min-height: 32px; }
+.ws-compact {
+  --ws-lavender: var(--ws-iris, #794da4);
+  --ws-hover: color-mix(in srgb, var(--ws-text) 5%, transparent);
+  --ws-inset: 8px;
+  flex: 1; display: grid; position: relative; min-height: 244px; border-radius: inherit;
+}
+.dark .ws-compact { --ws-lavender: var(--ws-iris, #c9a2fb); }
+.ws-compact [data-tone] { --ws-series: var(--ws-heat); }
+.ws-compact [data-tone=bed] { --ws-series: var(--ws-amber); }
+.ws-compact [data-tone=chamber] { --ws-series: var(--ws-lavender); }
+.ws-compact [data-tone=inactive] { --ws-series: var(--ws-muted); }
+.ws-compact [data-tone^=fan-] { --ws-series: var(--ws-meter); }
+.ws-compact-overview {
+  display: grid; padding: 12px 11px 10px; grid-template-columns: minmax(0,1fr) 39% minmax(0,1fr);
+  justify-self: center; width: min(100%, 790px); max-height: 336px; align-self: center; height: 100%;
+}
+.ws-compact-overview[inert] { visibility: hidden; }
+.ws-compact-heat, .ws-compact-air { min-width: 0; display: flex; flex-direction: column; }
+.ws-compact-overview h3, .ws-inspect-head h3 {
+  display: flex; align-items: center; font-size: 14px; gap: 7px; font-weight: 665; line-height: 1.2; letter-spacing: -.025em;
+}
+.ws-compact-overview h3 { margin: 0 0 7px var(--ws-inset); width: max-content; max-width: calc(50cqw - 22px); }
+.ws-compact-overview h3 svg {
+  width: 25px; height: 25px; flex: none; padding: 5px; border-radius: 8px; color: var(--ws-heat);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.ws-compact-overview h3 span, .ws-inspect-head h3 {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block;
+}
+.ws-compact-air h3 { max-width: calc(50cqw - 78px); }
+.ws-compact-air h3 svg { color: var(--ws-meter); }
+[data-thermal=diagram] .ws-compact-air h3 {
+  align-self: end; min-width: max(0px, 100% - var(--ws-inset) - 62px); margin-inline: 0 62px;
+}
+.ws-compact [data-reading] {
+  position: relative; display: flex; flex: 1; min-width: 0; min-height: 44px;
+  align-items: center; gap: 10px; border-radius: 9px; padding: 3px var(--ws-inset); text-align: left;
+}
+.ws-compact [data-reading] + button::before {
+  content: ''; position: absolute; inset: 0 var(--ws-inset) auto; height: 1px; background: var(--ws-line); opacity: .76;
+}
+.ws-compact [data-reading]:enabled:is(:hover,:focus-visible) { background: var(--ws-hover); }
+.ws-compact [data-reading]:is(:hover,:focus-visible)::before,
+.ws-compact [data-reading]:is(:hover,:focus-visible) + button::before { opacity: 0; }
+[data-thermal=diagram] .ws-compact-heat button { flex-direction: column; align-items: start; justify-content: center; gap: 0; }
+.ws-compact-name {
+  display: block; color: var(--ws-muted); font-size: 12px; font-weight: 510; line-height: 1.25;
+  letter-spacing: -.008em; max-width: 100%; overflow-wrap: anywhere; text-wrap: pretty;
+}
+.ws-compact [aria-current] .ws-compact-name::after {
+  content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  margin-left: 6px; vertical-align: .13em; background: var(--ws-green);
+}
+.ws-compact [data-highlight] .ws-compact-name { color: var(--ws-text); }
+.ws-compact-value {
+  display: flex; align-items: baseline; white-space: nowrap; line-height: 1.13; gap: 5px; margin-top: 2px;
+}
+.ws-compact-value b { font-weight: 650; font-size: 18px; letter-spacing: -.038em; }
+.ws-compact-value small { font-weight: 460; color: var(--ws-muted); font-size: 12px; }
+.ws-rotor { position: relative; display: grid; place-items: center; flex: none; color: var(--ws-meter); width: 35px; aspect-ratio: 1; }
+.ws-rotor svg:first-child { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ws-rotor svg:last-child { width: 51%; height: 51%; stroke-width: 1.9; }
+.ws-compact [data-off] :is(b, .ws-rotor) { color: var(--ws-muted); }
+@media (prefers-reduced-motion: no-preference) {
+  .ws-compact [data-reading]:not([data-off]):is(:hover,:focus-visible) .ws-rotor svg:last-child {
+    animation: ws-turn-rotor var(--period) linear infinite;
+  }
+  @keyframes ws-turn-rotor { to { transform: rotate(1turn); } }
+  .ws-compact-detail { animation: ws-inspect 160ms ease-out; }
+  @keyframes ws-inspect { from { opacity: .35; transform: translateY(3px); } }
+}
+
+/* Center the original illustration without stretching its coordinate system. */
+.ws-thermal-machine {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 0;
+  padding: 0 11px; border-radius: 12px; color: var(--ws-series);
+}
+.ws-thermal-art { display: block; width: fit-content; max-width: 100%; position: relative; }
+.ws-thermal-art img { width: auto; height: auto; max-width: 100%; max-height: 191px; }
+.ws-thermal-art img[data-view=front] { filter: invert(1); opacity: .86; }
+.dark .ws-thermal-art img[data-view=front] { filter: none; opacity: .9; }
+.ws-thermal-art img:not([data-view=front]) { mix-blend-mode: multiply; }
+.dark .ws-thermal-art img:not([data-view=front]) { mix-blend-mode: screen; filter: invert(1) brightness(1.35); }
+.ws-thermal-art > svg { position: absolute; inset: 0; pointer-events: none; overflow: visible; z-index: 1; }
+.ws-art-caption {
+  display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ws-muted);
+  line-height: 1.3; margin-top: 9px; text-align: center;
+}
+.ws-art-caption svg { width: 13px; height: 13px; }
+.ws-thermal-machine:hover .ws-art-caption { color: var(--ws-text); }
+.ws-thermal-machine:hover .ws-thermal-art img { opacity: 1; }
+
+/* Readouts */
+[data-thermal=readouts] .ws-compact-overview { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); padding-inline: 8px; }
+[data-thermal=readouts] .ws-compact-heat { padding-right: 6px; }
+[data-thermal=readouts] .ws-compact-air { border-left: 1px solid var(--ws-line); padding-left: 6px; }
+[data-thermal=readouts] [data-reading] { gap: 8px; }
+.ws-compact-heat button > svg { color: var(--ws-series); width: 17px; height: 17px; flex: none; }
+[data-thermal=readouts] .ws-compact-name { color: var(--ws-text); font-size: 13px; }
+[data-thermal=readouts] .ws-compact-value { margin: 0 0 0 auto; }
+[data-thermal=readouts] .ws-compact-value b { font-size: 16px; }
+[data-thermal=readouts] .ws-rotor { width: 30px; }
+[data-thermal=readouts] .ws-compact-speed { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; }
+
+/* Inline detail */
+.ws-compact-detail {
+  position: absolute; inset: 0; margin: auto; max-width: 790px; max-height: 324px;
+  padding: 14px; display: grid; grid-template-columns: minmax(0,1fr); gap: 12px;
+}
+.ws-compact-detail:has(.ws-thermal-machine) { grid-template-columns: 34% minmax(0,1fr); }
+.ws-compact-detail .ws-thermal-machine { padding: 0; }
+.ws-compact-detail img { max-height: 176px; }
+.ws-compact-inspector { display: grid; grid-template-rows: 31px minmax(0,1fr); min-height: 0; }
+.ws-thermal-machine + .ws-compact-inspector { padding-left: 12px; border-left: 1px solid var(--ws-line); }
+.ws-inspect-head { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.ws-inspect-head h3 { margin-right: auto; font-size: 15px; }
+.ws-inspect-head button {
+  display: grid; place-items: center; width: 30px; flex: none; height: 30px; color: var(--ws-muted); border-radius: 50%;
+}
+.ws-inspect-head button svg { width: 16px; height: 16px; }
+.ws-inspect-head button:last-child { margin-left: 4px; background: var(--ws-track); color: var(--ws-text); }
+.ws-inspect-head button:hover { color: var(--ws-text); background: var(--ws-line); }
+.ws-compact .ws-fan-setting { display: grid; align-content: space-evenly; min-width: 0; font-size: 13px; }
+.ws-compact .ws-fan-reading { margin: 0; }
+.ws-compact .ws-fan-reading svg { width: 16px; color: var(--ws-meter); }
+.ws-compact .ws-fan-reading input { height: 34px; font-size: 20px; }
+.ws-compact .ws-fan-setting input[type=range] { min-width: 0; height: 28px; accent-color: var(--ws-meter); }
+.ws-compact .ws-fan-presets { gap: 5px; margin: 0; }
+.ws-compact .ws-fan-presets button { font-size: 12px; min-height: 32px; }
+.ws-compact .ws-fan-actions button { padding: 5px; font-size: 13px; min-height: 34px; }
+.ws-compact .ws-fan-actions .ws-primary { color: var(--ws-card); background: var(--ws-meter); }
+
+@container (max-width: 510px) {
+  .ws-compact { --ws-inset: 6px; }
+  .ws-compact-overview { padding-inline: 7px; grid-template-columns: minmax(0, 1fr) 36% minmax(0, 1fr); }
+  .ws-compact-overview h3 { font-size: 13px; gap: 5px; }
+  .ws-compact-overview h3 svg { width: 22px; height: 22px; padding: 4px; }
+  .ws-thermal-machine { padding-inline: 6px; }
+  .ws-compact-value b { font-size: 17px; }
+  .ws-compact-name, .ws-compact-value small { font-size: 11.5px; }
+  .ws-compact [data-reading] { gap: 7px; }
+  .ws-rotor { width: 29px; }
+  .ws-compact-detail:has(.ws-thermal-machine) { grid-template-columns: 30% minmax(0,1fr); padding: 13px; gap: 10px; }
+  [data-thermal=readouts] [data-reading] { gap: 5px; }
+  [data-thermal=readouts] .ws-compact-name { font-size: 12px; }
+  [data-thermal=readouts] .ws-rotor { width: 26px; }
+  [data-thermal=readouts] .ws-compact-value b { font-size: 15px; }
+  [data-thermal=readouts] .ws-compact-value small { font-size: 11px; }
+}
+@container (max-width: 460px) {
+  .ws-compact-heat button > svg { display: none; }
+}
+@container (max-width: 421px) {
+  .ws-compact { min-height: 235px; --ws-inset: 4px; }
+  .ws-compact-overview { grid-template-columns: minmax(0,1fr) 32% minmax(0,1fr); }
+  .ws-compact-overview h3 svg { width: 18px; height: 18px; padding: 0; background: none; }
+  .ws-compact [data-reading] { gap: 5px; }
+  .ws-compact-value { gap: 4px; }
+  .ws-compact-value b { font-size: 16px; }
+  .ws-art-caption { font-size: 10px; }
+  .ws-art-caption svg { display: none; }
+  [data-thermal=readouts] .ws-compact-heat .ws-compact-value { flex-direction: column; align-items: end; gap: 0; }
+  [data-thermal=readouts] .ws-compact-name { font-size: 11.5px; }
+  [data-thermal=readouts] .ws-rotor { width: 23px; }
+  .ws-compact-detail:has(.ws-thermal-machine) { gap: 8px; padding: 11px; }
+  .ws-thermal-machine + .ws-compact-inspector { padding-left: 9px; }
+  .ws-inspect-head { gap: 0; }
+  .ws-inspect-head h3 { font-size: 14px; }
+  .ws-inspect-head button { width: 26px; height: 26px; }
+  .ws-compact .ws-fan-reading svg { display: none; }
+  .ws-compact .ws-fan-reading, .ws-compact .ws-fan-reading > * { gap: 4px; font-size: 12px; }
+  .ws-compact .ws-fan-reading label { padding: 0 6px; }
+  .ws-compact .ws-fan-presets { gap: 3px; }
+  .ws-compact .ws-fan-presets button { font-size: 11px; }
+}
+@container (max-width: 364px) {
+  .ws-compact-overview { padding-inline: 4px; grid-template-columns: minmax(0,1fr) 31% minmax(0,1.1fr); }
+  .ws-compact-name, .ws-compact-value small, [data-thermal=readouts] .ws-compact-name { font-size: 11px; }
+  .ws-rotor { width: 22px; }
+  .ws-compact-value b { font-size: 15px; }
+  .ws-thermal-machine { padding-inline: 3px; }
+  .ws-compact-detail:has(.ws-thermal-machine) { grid-template-columns: 26% minmax(0,1fr); }
+  .ws-inspect-head h3 { font-size: 13px; }
+  [data-thermal=readouts] .ws-compact-overview { padding-inline: 3px; }
+  [data-thermal=readouts] .ws-compact-air { padding-left: 3px; }
+  [data-thermal=readouts] .ws-compact-speed { gap: 3px; }
+}
+
+/* With the two compact cards paired, Up next has a row to itself. */
+.ws-grid:has(.ws-compact) .ws-queue.ws-wide:not(.ws-collapsed) {
+  flex-direction: row; align-items: center;
+}
+.ws-grid:has(.ws-compact) .ws-queue.ws-wide:not(.ws-collapsed) > header {
+  margin: 0 0 0 16px; padding-right: 8px; border: 0; border-right: 1px solid var(--ws-line); max-width: 40%;
+}
+.ws-grid:has(.ws-compact) .ws-queue.ws-wide .ws-next {
+  min-width: 0; padding-block: 11px; gap: 14px;
+}
+.ws-grid:has(.ws-compact) .ws-queue.ws-wide .ws-next :is(img, .ws-next-glyph) {
+  width: 56px; height: 56px; flex: none;
+}

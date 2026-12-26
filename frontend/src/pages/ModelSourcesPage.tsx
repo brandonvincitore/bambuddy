@@ -50,7 +50,7 @@ export function ModelSourcesPage() {
       </div>
 
       {tabs.length > 1 && (
-        <div className="flex border-b border-bambu-dark-tertiary mb-6" role="tablist">
+        <div className="ws-tabs flex border-b border-bambu-dark-tertiary mb-6" role="tablist">
           {tabs.map(({ id, label, icon: Icon }) => (
             <button
               key={id}

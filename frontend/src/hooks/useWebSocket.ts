@@ -412,6 +412,7 @@ export function useWebSocket() {
         debouncedInvalidate('queue-todo');
         debouncedInvalidate('archives');
         debouncedInvalidate('archiveStats');
+        debouncedInvalidate('archivesSlim');
         // A print ended: the archive page's prints and the calendar's.
         debouncedInvalidate('archive');
         debouncedInvalidate('archive-runs');
@@ -448,6 +449,7 @@ export function useWebSocket() {
       case 'archive_created':
         debouncedInvalidate('archives');
         debouncedInvalidate('archiveStats');
+        debouncedInvalidate('archivesSlim');
         break;
 
       case 'library_files_changed':
@@ -580,6 +582,7 @@ export function useWebSocket() {
         // printer cards read a spool's remaining weight from.
         debouncedInvalidate('inventory-spools');
         debouncedInvalidate('spool-assignments');
+        debouncedInvalidate('printer-inventory-remain');
         break;
 
       case 'unknown_tag': {

@@ -295,7 +295,10 @@ def _parse_model_file(zf: zipfile.ZipFile, path: str) -> tuple[dict[str, _Object
             # The production extension allows ``p:path`` here too, naming the
             # file the object lives in; the root file when absent.
             ref = next((val for key, val in elem.attrib.items() if _local(key) == "path"), None)
-            build.append((ref.lstrip("/") if ref else None, elem.get("objectid"), _transform(elem.get("transform"))))
+            printable = elem.get("printable", "1").lower() not in ("0", "false")
+            build.append(
+                (ref.lstrip("/") if ref else None, elem.get("objectid"), _transform(elem.get("transform")), printable)
+            )
         else:
             continue
         # Free what has been read: the element, and the siblings before it that
@@ -306,8 +309,34 @@ def _parse_model_file(zf: zipfile.ZipFile, path: str) -> tuple[dict[str, _Object
     return objects, build
 
 
+@dataclass
+class PlateSelection:
+    """Filter at the build-item level, before loading or simplifying any components."""
+
+    instances: set[tuple[str, int]] | None  # (object ID, zero-based instance number), or the entire single plate
+    excluded_parts: set[tuple[str, str]]  # (object ID, part ID) of slicer modifiers
+    face_budget: int
+    max_faces: int
+
+
 def _load_plate_geometry(zf: zipfile.ZipFile, trimesh, repair_winding):
-    """The plate as one (vertices, faces) pair, every instance placed, within budget.
+    """Combine the whole build into one geometry for thumbnail rendering."""
+    import numpy as np
+
+    parts = load_plate_parts(zf, trimesh, repair_winding)
+    if not parts:
+        return None
+    vertices, faces = [], []
+    offset = 0
+    for _, _, v, f in parts:
+        vertices.append(v)
+        faces.append(f + offset)
+        offset += len(v)
+    return np.vstack(vertices), np.vstack(faces)
+
+
+def load_plate_parts(zf: zipfile.ZipFile, trimesh, repair_winding, selection: PlateSelection | None = None):
+    """Placed (object ID, part ID, vertices, faces) tuples, within budget.
 
     Not ``trimesh.load``: its 3MF reader re-parses a ``p:path`` component's file
     for EVERY component that references it and appends the meshes again each
@@ -336,23 +365,49 @@ def _load_plate_geometry(zf: zipfile.ZipFile, trimesh, repair_winding):
 
     placements: dict[tuple[str, str], list] = defaultdict(list)
     count = 0
+    visited = 0
 
-    def place(path: str, object_id: str, matrix, depth: int, trail: frozenset) -> None:
-        nonlocal count
+    def place(path: str, object_id: str, matrix, depth: int, trail: frozenset, root_id: str) -> None:
+        nonlocal count, visited
+        visited += 1
+        if visited > _MAX_PLACEMENTS * _MAX_COMPONENT_DEPTH:
+            raise ValueError("Too many component references")
         key = (path, object_id)
+        if selection:
+            if not path.lower().endswith(".model"):
+                raise ValueError("Unexpected 3MF component path")
+            if (root_id, object_id) in selection.excluded_parts:
+                return
         if depth > _MAX_COMPONENT_DEPTH or key in trail or count > _MAX_PLACEMENTS:
+            if selection:
+                raise ValueError("Invalid or oversized component tree")
             return
         obj = objects_in(path).get(object_id)
         if obj is None:
+            if selection:
+                raise ValueError("Missing 3MF component")
             return
         if obj.faces is not None and len(obj.faces):
-            placements[key].append(matrix)
+            placements[key].append((root_id, matrix))
             count += 1
         for ref, child_id, child_matrix in obj.components:
-            place(ref or path, child_id, matrix @ child_matrix, depth + 1, trail | {key})
+            place(ref or path, child_id, matrix @ child_matrix, depth + 1, trail | {key}, root_id)
 
-    for ref, object_id, matrix in build:
-        place(ref or _MODEL_ROOT, object_id, matrix, 0, frozenset())
+    instances: dict[str, int] = defaultdict(int)
+    matched = 0
+    for ref, object_id, matrix, printable in build:
+        if selection:
+            instance = (object_id, instances[object_id])
+            instances[object_id] += 1
+            if selection.instances is not None and instance not in selection.instances:
+                continue
+            matched += 1
+            if not printable:
+                continue
+        place(ref or _MODEL_ROOT, object_id, matrix, 0, frozenset(), object_id)
+
+    if selection and selection.instances is not None and matched != len(selection.instances):
+        return None
 
     if count > _MAX_PLACEMENTS:
         logger.info("plate_thumbnail: over %d placed parts, skipping the thumbnail", _MAX_PLACEMENTS)
@@ -365,17 +420,19 @@ def _load_plate_geometry(zf: zipfile.ZipFile, trimesh, repair_winding):
         return len(files[key[0]][key[1]].faces)
 
     def over_ceiling(faces: int) -> bool:
-        if faces <= _MAX_PLACED_FACES:
+        limit = selection.max_faces if selection else _MAX_PLACED_FACES
+        if faces <= limit:
             return False
         logger.info(
             "plate_thumbnail: %d faces even after decimation (ceiling %d), skipping the thumbnail",
             faces,
-            _MAX_PLACED_FACES,
+            limit,
         )
         return True
 
     total = sum(faces_of(key) * len(ms) for key, ms in placements.items())
-    scale = min(1.0, _RENDER_FACE_BUDGET / total)
+    budget = selection.face_budget if selection else _RENDER_FACE_BUDGET
+    scale = min(1.0, budget / total)
     targets = {key: max(_MIN_FACES_PER_MESH, int(faces_of(key) * scale)) for key in placements}
     # What decimation can actually reach: it removes at most 99% of a mesh, so a
     # part needing more keeps 1% of its faces rather than its target. Checked
@@ -400,18 +457,16 @@ def _load_plate_geometry(zf: zipfile.ZipFile, trimesh, repair_winding):
                 mesh = mesh.simplify_quadric_decimation(max(0.01, min(0.99, reduction)))
             except Exception as exc:
                 logger.debug("plate_thumbnail: mesh simplification failed, using original: %s", exc)
-        prepared.append((mesh, matrices))
+        prepared.append((key[1], mesh, matrices))
 
     # Again on what decimation delivered: it can stop short of its target, or
     # fail and leave the mesh whole, and the render's memory follows the faces
     # it is actually handed.
-    if over_ceiling(sum(len(mesh.faces) * len(ms) for mesh, ms in prepared)):
+    if over_ceiling(sum(len(mesh.faces) * len(ms) for _, mesh, ms in prepared)):
         return None
 
-    all_vertices = []
-    all_faces = []
-    offset = 0
-    for mesh, matrices in prepared:
+    parts = []
+    for part_id, mesh, matrices in prepared:
         # Once per mesh, before it is placed: ``faces`` below index these vertices,
         # so a repair that ever moves one would leave the two out of step. Shared
         # with stl_thumbnail rather than copied — the renderers agree because they
@@ -422,15 +477,14 @@ def _load_plate_geometry(zf: zipfile.ZipFile, trimesh, repair_winding):
             logger.debug("plate_thumbnail: winding repair skipped (%s)", e)
         vertices = np.asarray(mesh.vertices, dtype=float)
         faces = np.asarray(mesh.faces, dtype=np.int64)
-        for matrix in matrices:
-            all_vertices.append(vertices @ matrix[:3, :3].T + matrix[:3, 3])
+        for root_id, matrix in matrices:
+            placed_vertices = vertices @ matrix[:3, :3].T + matrix[:3, 3]
             # A mirroring transform turns every triangle inside out; flip the
             # winding back so shading still sees the outside.
             placed = faces[:, ::-1] if np.linalg.det(matrix[:3, :3]) < 0 else faces
-            all_faces.append(placed + offset)
-            offset += len(vertices)
+            parts.append((root_id, part_id, placed_vertices, placed))
 
-    return np.vstack(all_vertices), np.vstack(all_faces)
+    return parts
 
 
 def _render_at_size(poly3d, size: int, Poly3DCollection, shade_kw: dict) -> bytes:

@@ -37,6 +37,8 @@ vi.mock('three/examples/jsm/controls/OrbitControls.js', () => ({
     enableDamping = false;
     dampingFactor = 0;
     target = { set() {}, copy() {} };
+    addEventListener() {}
+    removeEventListener() {}
     update() {}
     dispose() {}
   },

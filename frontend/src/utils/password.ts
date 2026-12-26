@@ -16,11 +16,20 @@ export type PasswordRequirementKey =
   | 'needsDigit'
   | 'needsSpecial';
 
+export const passwordIssueLabels = {
+  tooShort: 'settings.toast.passwordTooShort',
+  needsUppercase: 'settings.toast.passwordNeedsUppercase',
+  needsLowercase: 'settings.toast.passwordNeedsLowercase',
+  needsDigit: 'settings.toast.passwordNeedsDigit',
+  needsSpecial: 'settings.toast.passwordNeedsSpecial',
+} as const satisfies Record<PasswordRequirementKey, string>;
+
 export function checkPasswordComplexity(password: string): PasswordRequirementKey | null {
-  if (password.length < 8) return 'tooShort';
+  // Python counts Unicode code points and accepts Unicode decimal digits.
+  if (Array.from(password).length < 8) return 'tooShort';
   if (!/[A-Z]/.test(password)) return 'needsUppercase';
   if (!/[a-z]/.test(password)) return 'needsLowercase';
-  if (!/\d/.test(password)) return 'needsDigit';
+  if (!/\p{Nd}/u.test(password)) return 'needsDigit';
   if (!/[^A-Za-z0-9]/.test(password)) return 'needsSpecial';
   return null;
 }

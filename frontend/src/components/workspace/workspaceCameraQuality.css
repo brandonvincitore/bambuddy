@@ -1,0 +1,62 @@
+.ws-camera-stage { container: camera / inline-size; }
+.ws-camera-stage .ws-camera-tools .ws-quality-trigger {
+  display: flex; justify-content: center; gap: 4px; width: auto;
+  padding-inline: 11px 8px; border-radius: 10px; font: 600 13px/1.2 Inter, system-ui, sans-serif;
+}
+.ws-camera-full .ws-camera-tools .ws-quality-trigger { border-radius: 24px; padding-inline: 16px 12px; }
+.ws-camera-tools .ws-quality-trigger span {
+  white-space: nowrap; max-width: 7em; overflow: hidden; text-overflow: ellipsis;
+}
+.ws-camera-tools .ws-quality-trigger .ws-quality-compact { display: none; }
+.ws-camera-tools .ws-quality-trigger .ws-quality-alert { color: #ffd679; }
+.ws-camera-tools .ws-quality-trigger svg { width: 15px; height: 15px; }
+@container camera (max-width: 325px) {
+  .ws-stream .ws-camera-tools .ws-quality-trigger { padding-inline: 7px; }
+  .ws-camera-tools .ws-quality-trigger svg { width: 17px; height: 17px; }
+  .ws-camera-tools .ws-quality-trigger .ws-quality-compact { display: block; }
+  .ws-camera-tools .ws-quality-trigger :is(span, .ws-quality-wide) { display: none; }
+}
+
+body:has(.ws-quality-picker[open]) { overflow: hidden; }
+.ws-quality-picker {
+  --x-gap: max(10px, env(safe-area-inset-left), env(safe-area-inset-right));
+  --y-start: max(10px, env(safe-area-inset-top));
+  --y-end: max(10px, env(safe-area-inset-bottom));
+  position: fixed; inset: auto; margin: 0; padding: 0; width: 256px;
+  max-width: calc(100vw - 2 * var(--x-gap)); max-height: calc(100dvh - var(--y-start) - var(--y-end));
+  left: clamp(var(--x-gap), var(--quality-left), 100vw - var(--x-gap) - 256px);
+  top: clamp(var(--y-start), var(--quality-top), 100dvh - var(--y-end) - var(--quality-height));
+  overflow-y: auto; overscroll-behavior: contain; color: #f9fafb;
+  background: #121517fa; border: 1px solid #ffffff38; border-radius: 15px;
+  font: 550 14px/1.3 Inter, system-ui, sans-serif; box-shadow: 0 8px 28px #0005;
+}
+.ws-quality-picker::backdrop { background: #0002; }
+.ws-quality-picker > div { padding: 0 6px 6px; }
+.ws-quality-picker header, .ws-camera-stage .ws-camera-tools dialog.ws-quality-picker button {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+}
+.ws-quality-picker header { padding-left: 12px; color: #d2d5d7; font-size: 13px; }
+.ws-camera-stage .ws-camera-tools dialog.ws-quality-picker button {
+  width: 100%; min-height: 44px; height: auto; padding: 8px 12px;
+  text-align: left; border: none; border-radius: 9px; background: transparent;
+}
+.ws-camera-stage .ws-camera-tools dialog.ws-quality-picker header button { width: 44px; justify-content: center; }
+.ws-camera-stage .ws-camera-tools .ws-quality-picker button[aria-pressed=true] { color: #83ecaa; background: #1e382c; }
+.ws-quality-picker button small { margin-left: auto; color: #c4d8cb; font-weight: 450; text-align: right; }
+.ws-camera-stage .ws-quality-picker button svg { width: 17px; height: 17px; }
+.ws-quality-picker p {
+  margin: 4px 12px 10px; color: #d2d5d7; font-size: 13px; line-height: 1.45; font-weight: 450;
+}
+.ws-camera-stage .ws-camera-tools dialog.ws-quality-picker .ws-quality-retry {
+  justify-content: center; background: #ffffff10; color: #83ecaa;
+}
+.ws-quality-picker .ws-quality-retry[aria-disabled=true] { cursor: progress; opacity: .7; }
+.ws-quality-picker footer {
+  margin: 6px 6px 0; border-top: 1px solid #ffffff24; padding: 10px 0 5px; text-align: center;
+  color: #c2c8cd; font-size: 12px; font-weight: 450; font-variant-numeric: tabular-nums;
+}
+.ws-camera-tools .ws-quality-picker button:focus-visible,
+.ws-camera-tools .ws-quality-trigger:focus-visible { outline: 2px solid white; outline-offset: -2px; }
+@media (hover: hover) {
+  .ws-camera-stage .ws-quality-picker button:not([aria-pressed=true]):hover { background: #ffffff14; }
+}

@@ -1,8 +1,8 @@
-import { useState, useRef, useEffect, useMemo } from 'react';
+import { useState, useRef, useEffect, useMemo, useId, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { Search, Loader2, ChevronDown, Cloud, CloudOff, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { FilamentSectionProps, FilamentOption } from './types';
-import { KNOWN_VARIANTS } from './constants';
+import { KNOWN_VARIANTS, MATERIALS } from './constants';
 import { parsePresetName, splitSuggested } from './utils';
 import { GroupHeading } from './GroupHeading';
 import { PresetSourceBadge } from './PresetPicker';
@@ -24,6 +24,8 @@ function matchesPresetProductLine(
 }
 
 export function FilamentSection({
+  personal = false,
+  children,
   formData,
   updateField,
   cloudAuthenticated,
@@ -216,9 +218,75 @@ export function FilamentSection({
     updateField(field, field === 'material' ? splitMaterial ?? value : value);
   };
 
-  const renderBrandOption = (brand: string) => (
+  // The editor keeps focus in the search field. Arrow keys step through
+  // the rendered suggestions, including the final "Use custom…" row.
+  // SpoolBuddy's separate touchscreen flow retains its existing controls.
+  const fieldsId = useId();
+  const [highlight, setHighlight] = useState(-1);
+  function picker(field: PresetFilledField | 'slicer_filament', open: boolean, setOpen: (open: boolean) => void) {
+    const id = fieldsId + '-' + field;
+    const error = errors?.[field];
+    const optionId = (index: number) => id + '-option-' + index;
+    const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+      if (e.target !== e.currentTarget.querySelector('input') || e.nativeEvent.isComposing) return;
+      if (e.key === 'Escape' && open) {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        return;
+      }
+      if (e.key === 'Tab') {
+        setOpen(false);
+        return;
+      }
+      const options = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role=option]');
+      if (e.key === 'Enter' && open) {
+        e.preventDefault();
+        options[highlight === -1 && options.length === 1 ? 0 : highlight]?.click();
+        return;
+      }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      if (!open) {
+        setOpen(true);
+        setHighlight(-1);
+        return;
+      }
+      if (!options.length) return;
+      const next = e.key === 'ArrowDown' ? (highlight + 1) % options.length : (highlight <= 0 ? options.length - 1 : highlight - 1);
+      setHighlight(next);
+      options[next].scrollIntoView({ block: 'nearest' });
+    };
+    return {
+      label: personal ? { htmlFor: id, id: id + '-label' } : {},
+      wrapper: personal ? { onKeyDown, onFocusCapture: () => setHighlight(-1), onChangeCapture: () => setHighlight(-1) } : {},
+      input: personal ? {
+        id, role: 'combobox', autoComplete: 'off', 'aria-autocomplete': 'list' as const, 'aria-expanded': open,
+        'aria-required': field === 'material' ? !formData.spoolman_filament_id : detailsRequired,
+        'aria-invalid': !!error, 'aria-describedby': error ? id + '-error' : undefined,
+        'aria-controls': open ? id + '-menu' : undefined,
+        'aria-activedescendant': open && highlight >= 0 ? optionId(highlight) : undefined,
+        onClick: () => { if (!open) { setHighlight(-1); setOpen(true); } },
+      } : {},
+      list: personal ? {
+        id: id + '-menu', role: 'listbox', 'aria-labelledby': id + '-label',
+        onMouseDown: (e: ReactMouseEvent<HTMLDivElement>) => { if (e.button === 0) e.preventDefault(); },
+      } : {},
+      option: (index: number, selected: boolean) => personal ? {
+        id: optionId(index), role: 'option', tabIndex: -1, 'aria-selected': selected, 'data-highlighted': highlight === index,
+      } : {},
+      error: personal ? { id: id + '-error' } : {},
+    };
+  }
+  const presetPicker = picker('slicer_filament', presetDropdownOpen, setPresetDropdownOpen);
+  const materialPicker = picker('material', materialDropdownOpen, setMaterialDropdownOpen);
+  const brandPicker = picker('brand', brandDropdownOpen, setBrandDropdownOpen);
+  const subtypePicker = picker('subtype', subtypeDropdownOpen, setSubtypeDropdownOpen);
+
+  const renderBrandOption = (brand: string, index: number) => (
     <button
       key={brand}
+      {...brandPicker.option(index, formData.brand === brand)}
       type="button"
       className={`w-full px-3 py-2 text-left text-sm hover:bg-bambu-dark-tertiary ${
         formData.brand === brand ? 'bg-bambu-green/10 text-bambu-green' : 'text-white'
@@ -233,9 +301,10 @@ export function FilamentSection({
     </button>
   );
 
-  const renderMaterialOption = (material: string) => (
+  const renderMaterialOption = (material: string, index: number) => (
     <button
       key={material}
+      {...materialPicker.option(index, formData.material === material)}
       type="button"
       className={`w-full px-3 py-2 text-left text-sm hover:bg-bambu-dark-tertiary ${
         formData.material === material ? 'bg-bambu-green/10 text-bambu-green' : 'text-white'
@@ -250,106 +319,112 @@ export function FilamentSection({
     </button>
   );
 
-  return (
-    <div className="space-y-4">
-      {/* Cloud status indicator */}
-      {!quickAdd && (
-        <div className="flex items-center gap-2 text-xs text-bambu-gray">
-          {loadingCloudPresets ? (
-            <><Loader2 className="w-3 h-3 animate-spin" /> {t('inventory.loadingPresets')}</>
-          ) : cloudAuthenticated ? (
-            <><Cloud className="w-3 h-3 text-bambu-green" /> {t('inventory.cloudConnected')}</>
-          ) : (
-            <><CloudOff className="w-3 h-3" /> {t('inventory.cloudNotConnected')}</>
-          )}
-        </div>
+  const cloudStatus = (
+    <div className="ws-spool-editor-cloud flex items-center gap-2 text-xs text-bambu-gray">
+      {loadingCloudPresets ? (
+        <><Loader2 className="w-3 h-3 animate-spin" /> {t('inventory.loadingPresets')}</>
+      ) : cloudAuthenticated ? (
+        <><Cloud className="w-3 h-3 text-bambu-green" /> {t('inventory.cloudConnected')}</>
+      ) : (
+        <><CloudOff className="w-3 h-3" /> {t('inventory.cloudNotConnected')}</>
       )}
-
-      {/* Slicer Preset (autocomplete) — hidden in quick-add mode */}
-      {!quickAdd && (
-        <div>
-          <label className="block text-sm font-medium text-bambu-gray mb-1">
-            {t('inventory.slicerPreset')}{detailsRequired && ' *'}
-          </label>
-          <div className="relative" ref={presetRef}>
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray/50 pointer-events-none" />
-            <input
-              type="text"
-              className={`w-full pl-9 ${formData.slicer_filament ? 'pr-9' : 'pr-3'} py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm placeholder:text-bambu-gray/50 focus:outline-none focus:border-bambu-green`}
-              placeholder={t('inventory.searchPresets')}
-              value={presetDropdownOpen ? presetSearch : presetInputValue}
-              onChange={(e) => {
-                setPresetSearch(e.target.value);
-                setPresetDropdownOpen(true);
-              }}
-              onFocus={() => {
-                setPresetDropdownOpen(true);
-                setPresetSearch('');
-              }}
-            />
-            {/* Removing the preset is how a spool goes back to Stock (#3596). */}
-            {formData.slicer_filament && (
-              <button
-                type="button"
-                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-bambu-gray hover:text-white"
-                title={t('inventory.clearPreset')}
-                aria-label={t('inventory.clearPreset')}
-                onClick={() => {
-                  updateField('slicer_filament', '');
-                  setPresetInputValue('');
-                  setPresetSearch('');
-                  setPresetDropdownOpen(false);
-                }}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-            {presetDropdownOpen && (
-              <div className="absolute z-50 w-full mt-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-lg max-h-64 overflow-y-auto">
-                {filteredPresets.length === 0 ? (
-                  <div className="px-3 py-2 text-sm text-bambu-gray">{t('inventory.noPresetsFound')}</div>
-                ) : (
-                  filteredPresets.map(option => (
-                    <button
-                      key={`${option.code}::${option.name}`}
-                      type="button"
-                      className={`w-full px-3 py-2 text-left text-sm hover:bg-bambu-dark-tertiary flex items-center gap-2 ${
-                        selectedPresetOption?.code === option.code
-                          ? 'bg-bambu-green/10 text-bambu-green'
-                          : 'text-white'
-                      }`}
-                      onClick={() => handlePresetSelect(option)}
-                    >
-                      {/* Same origin badge as the Printers tab and the
-                          Configure AMS Slot modal: the same filament exists as
-                          a cloud preset, an imported one and a built-in, and
-                          which is picked decides what reaches the printer. */}
-                      <span className="flex-1 min-w-0 truncate" title={option.displayName}>
-                        {option.displayName}
-                      </span>
-                      <PresetSourceBadge source={option.source} />
-                    </button>
-                  ))
-                )}
-              </div>
+    </div>
+  );
+  const preset = !quickAdd && (
+    <div className="ws-spool-editor-preset">
+      <div className={personal ? 'ws-spool-editor-preset-label' : 'contents'}>
+        <label {...presetPicker.label} className="block text-sm font-medium text-bambu-gray mb-1">
+          {t('inventory.slicerPreset')}{detailsRequired && ' *'}
+        </label>
+        {personal && cloudStatus}
+      </div>
+      <div className="relative" ref={presetRef} {...presetPicker.wrapper}>
+        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray/50 pointer-events-none" />
+        <input {...presetPicker.input}
+          type="text"
+          className={`w-full pl-9 ${formData.slicer_filament ? 'pr-9' : 'pr-3'} py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm placeholder:text-bambu-gray/50 focus:outline-none focus:border-bambu-green`}
+          placeholder={t('inventory.searchPresets')}
+          value={presetDropdownOpen ? presetSearch : presetInputValue}
+          onChange={(e) => {
+            setPresetSearch(e.target.value);
+            setPresetDropdownOpen(true);
+          }}
+          onFocus={() => {
+            setPresetDropdownOpen(!personal || !errors?.slicer_filament);
+            setPresetSearch('');
+          }}
+        />
+        {/* Removing the preset is how a spool goes back to Stock (#3596). */}
+        {formData.slicer_filament && (
+          <button
+            type="button"
+            className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-bambu-gray hover:text-white"
+            title={t('inventory.clearPreset')}
+            aria-label={t('inventory.clearPreset')}
+            onClick={() => {
+              updateField('slicer_filament', '');
+              setPresetInputValue('');
+              setPresetSearch('');
+              setPresetDropdownOpen(false);
+            }}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
+        {presetDropdownOpen && (
+          <div {...presetPicker.list} className="absolute z-50 w-full mt-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-lg max-h-64 overflow-y-auto">
+            {filteredPresets.length === 0 ? (
+              <div className="px-3 py-2 text-sm text-bambu-gray">{t('inventory.noPresetsFound')}</div>
+            ) : (
+              filteredPresets.map((option, index) => (
+                <button
+                  key={`${option.code}::${option.name}`}
+                  {...presetPicker.option(index, selectedPresetOption?.code === option.code)}
+                  type="button"
+                  className={`w-full px-3 py-2 text-left text-sm hover:bg-bambu-dark-tertiary flex items-center gap-2 ${
+                    selectedPresetOption?.code === option.code
+                      ? 'bg-bambu-green/10 text-bambu-green'
+                      : 'text-white'
+                  }`}
+                  onClick={() => handlePresetSelect(option)}
+                >
+                  {/* Same origin badge as the Printers tab and the
+                      Configure AMS Slot modal: the same filament exists as
+                      a cloud preset, an imported one and a built-in, and
+                      which is picked decides what reaches the printer. */}
+                  <span className="flex-1 min-w-0 truncate" title={option.displayName}>
+                    {option.displayName}
+                  </span>
+                  <PresetSourceBadge source={option.source} />
+                </button>
+              ))
             )}
           </div>
-          {selectedPresetOption && (
-            <div className="mt-1 text-xs text-bambu-gray">
-              {t('inventory.selectedPreset')}: <span className="font-mono text-bambu-green">{selectedPresetOption.code}</span>
-            </div>
-          )}
-          {errors?.slicer_filament && (
-            <p className="mt-1 text-xs text-red-700 dark:text-red-400">{errors.slicer_filament}</p>
-          )}
+        )}
+      </div>
+      {selectedPresetOption && (
+        <div className="mt-1 text-xs text-bambu-gray">
+          {t('inventory.selectedPreset')}: <span className="font-mono text-bambu-green">{selectedPresetOption.code}</span>
         </div>
       )}
+      {errors?.slicer_filament && (
+        <p {...presetPicker.error} className="mt-1 text-xs text-red-700 dark:text-red-400">{personal ? t('common.required') : errors.slicer_filament}</p>
+      )}
+    </div>
+  );
+
+  return (
+    <div className={personal ? 'ws-spool-editor-fields' : 'space-y-4'} data-quick={personal && quickAdd || undefined}>
+      {!personal && !quickAdd && cloudStatus}
+      {(!personal || detailsRequired) && preset}
 
       {/* Material */}
-      <div>
-        <label className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.material')} *</label>
-        <div className="relative" ref={materialRef}>
-          <input
+      <div className="ws-spool-editor-material">
+        <label {...materialPicker.label} className="block text-sm font-medium text-bambu-gray mb-1">
+          {t('inventory.material')}{(!personal || !formData.spoolman_filament_id) && ' *'}
+        </label>
+        <div className="relative" ref={materialRef} {...materialPicker.wrapper}>
+          <input {...materialPicker.input}
             type="text"
             className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm placeholder:text-bambu-gray/50 focus:outline-none focus:border-bambu-green"
             placeholder={t('inventory.selectMaterial')}
@@ -359,13 +434,13 @@ export function FilamentSection({
               setMaterialDropdownOpen(true);
             }}
             onFocus={() => {
-              setMaterialDropdownOpen(true);
+              setMaterialDropdownOpen(!personal || !errors?.material);
               setMaterialSearch('');
             }}
           />
           <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray/50 pointer-events-none" />
           {materialDropdownOpen && (
-            <div className="absolute z-50 w-full mt-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-lg max-h-48 overflow-y-auto">
+            <div {...materialPicker.list} className="absolute z-50 w-full mt-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-lg max-h-48 overflow-y-auto">
               {filteredMaterials.length === 0 ? (
                 <div className="px-3 py-2 text-sm text-bambu-gray">{t('inventory.noResults')}</div>
               ) : (
@@ -379,7 +454,7 @@ export function FilamentSection({
                   {materialGroups.rest.length > 0 && (
                     <>
                       {materialGroups.top.length > 0 && <GroupHeading label={t('inventory.allOptions')} />}
-                      {materialGroups.rest.map(renderMaterialOption)}
+                      {materialGroups.rest.map((value, index) => renderMaterialOption(value, index + materialGroups.top.length))}
                     </>
                   )}
                 </>
@@ -388,6 +463,7 @@ export function FilamentSection({
               {materialSearch && !filteredMaterials.includes(materialSearch) && (
                 <button
                   type="button"
+                  {...materialPicker.option(filteredMaterials.length, false)}
                   className="w-full px-3 py-2 text-left text-sm hover:bg-bambu-dark-tertiary text-bambu-green border-t border-bambu-dark-tertiary"
                   onClick={() => {
                     updateIdentityField('material', materialSearch);
@@ -402,17 +478,31 @@ export function FilamentSection({
           )}
         </div>
         {errors?.material && (
-          <p className="mt-1 text-xs text-red-700 dark:text-red-400">{errors.material}</p>
+          <p {...materialPicker.error} className="mt-1 text-xs text-red-700 dark:text-red-400">{personal ? t('common.required') : errors.material}</p>
+        )}
+        {personal && quickAdd && !formData.spoolman_filament_id && (
+          <div className="ws-spool-editor-materials" role="group" aria-label={t('inventory.material')}>
+            {MATERIALS.slice(0, 4).map(material => (
+              <button type="button" key={material} aria-pressed={formData.material === material}
+                onClick={() => {
+                  updateIdentityField('material', material);
+                  setMaterialDropdownOpen(false);
+                  setMaterialSearch('');
+                }}>
+                {material}
+              </button>
+            ))}
+          </div>
         )}
       </div>
 
       {/* Brand (dropdown with search) */}
       <div>
-        <label className="block text-sm font-medium text-bambu-gray mb-1">
+        <label {...brandPicker.label} className="block text-sm font-medium text-bambu-gray mb-1">
           {t('inventory.brand')}{detailsRequired && ' *'}
         </label>
-          <div className="relative" ref={brandRef}>
-            <input
+          <div className="relative" ref={brandRef} {...brandPicker.wrapper}>
+            <input {...brandPicker.input}
               type="text"
               className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm placeholder:text-bambu-gray/50 focus:outline-none focus:border-bambu-green"
               placeholder={t('inventory.searchBrand')}
@@ -422,13 +512,13 @@ export function FilamentSection({
                 setBrandDropdownOpen(true);
               }}
               onFocus={() => {
-                setBrandDropdownOpen(true);
+                setBrandDropdownOpen(!personal || !errors?.brand);
                 setBrandSearch('');
               }}
             />
             <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray/50 pointer-events-none" />
             {brandDropdownOpen && (
-              <div className="absolute z-50 w-full mt-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-lg max-h-48 overflow-y-auto">
+              <div {...brandPicker.list} className="absolute z-50 w-full mt-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-lg max-h-48 overflow-y-auto">
                 {filteredBrands.length === 0 ? (
                   <div className="px-3 py-2 text-sm text-bambu-gray">{t('inventory.noResults')}</div>
                 ) : (
@@ -442,7 +532,7 @@ export function FilamentSection({
                     {brandGroups.rest.length > 0 && (
                       <>
                         {brandGroups.top.length > 0 && <GroupHeading label={t('inventory.allOptions')} />}
-                        {brandGroups.rest.map(renderBrandOption)}
+                        {brandGroups.rest.map((value, index) => renderBrandOption(value, index + brandGroups.top.length))}
                       </>
                     )}
                   </>
@@ -451,6 +541,7 @@ export function FilamentSection({
                 {brandSearch && !filteredBrands.includes(brandSearch) && (
                   <button
                     type="button"
+                    {...brandPicker.option(filteredBrands.length, false)}
                     className="w-full px-3 py-2 text-left text-sm hover:bg-bambu-dark-tertiary text-bambu-green border-t border-bambu-dark-tertiary"
                     onClick={() => {
                       updateIdentityField('brand', brandSearch);
@@ -465,17 +556,17 @@ export function FilamentSection({
             )}
           </div>
           {errors?.brand && (
-            <p className="mt-1 text-xs text-red-700 dark:text-red-400">{errors.brand}</p>
+            <p {...brandPicker.error} className="mt-1 text-xs text-red-700 dark:text-red-400">{personal ? t('common.required') : errors.brand}</p>
           )}
       </div>
 
       {/* Variant / Subtype */}
       <div>
-        <label className="block text-sm font-medium text-bambu-gray mb-1">
+        <label {...subtypePicker.label} className="block text-sm font-medium text-bambu-gray mb-1">
           {t('inventory.subtype')}{detailsRequired && ' *'}
         </label>
-          <div className="relative" ref={subtypeRef}>
-            <input
+          <div className="relative" ref={subtypeRef} {...subtypePicker.wrapper}>
+            <input {...subtypePicker.input}
               type="text"
               value={subtypeDropdownOpen ? subtypeSearch : formData.subtype}
               onChange={(e) => {
@@ -483,7 +574,7 @@ export function FilamentSection({
                 setSubtypeDropdownOpen(true);
               }}
               onFocus={() => {
-                setSubtypeDropdownOpen(true);
+                setSubtypeDropdownOpen(!personal || !errors?.subtype);
                 setSubtypeSearch('');
               }}
               placeholder="Basic, Matte, Silk..."
@@ -491,13 +582,14 @@ export function FilamentSection({
             />
             <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray/50 pointer-events-none" />
             {subtypeDropdownOpen && (
-              <div className="absolute z-50 w-full mt-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-lg max-h-48 overflow-y-auto">
+              <div {...subtypePicker.list} className="absolute z-50 w-full mt-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-lg max-h-48 overflow-y-auto">
                 {filteredVariants.length === 0 ? (
                   <div className="px-3 py-2 text-sm text-bambu-gray">{t('inventory.noResults')}</div>
                 ) : (
-                  filteredVariants.map(variant => (
+                  filteredVariants.map((variant, index) => (
                     <button
                       key={variant}
+                      {...subtypePicker.option(index, formData.subtype === variant)}
                       type="button"
                       className={`w-full px-3 py-2 text-left text-sm hover:bg-bambu-dark-tertiary ${
                         formData.subtype === variant ? 'bg-bambu-green/10 text-bambu-green' : 'text-white'
@@ -515,6 +607,7 @@ export function FilamentSection({
                 {subtypeSearch && !KNOWN_VARIANTS.some(v => v.toLowerCase() === subtypeSearch.toLowerCase().trim()) && (
                   <button
                     type="button"
+                    {...subtypePicker.option(filteredVariants.length, false)}
                     className="w-full px-3 py-2 text-left text-sm hover:bg-bambu-dark-tertiary text-bambu-green border-t border-bambu-dark-tertiary"
                     onClick={() => {
                       updateIdentityField('subtype', subtypeSearch);
@@ -529,15 +622,15 @@ export function FilamentSection({
             )}
           </div>
           {errors?.subtype && (
-            <p className="mt-1 text-xs text-red-700 dark:text-red-400">{errors.subtype}</p>
+            <p {...subtypePicker.error} className="mt-1 text-xs text-red-700 dark:text-red-400">{personal ? t('common.required') : errors.subtype}</p>
           )}
       </div>
 
       {/* Label Weight */}
-      <div>
-        <label className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.labelWeight')}</label>
+      <div className="ws-spool-editor-weight">
+        <label htmlFor={personal ? fieldsId + '-labelWeight' : undefined} className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.labelWeight')}</label>
         <div className="relative">
-          <input
+          <input id={personal ? fieldsId + '-labelWeight' : undefined} inputMode={personal ? 'numeric' : undefined}
             type="number"
             className="w-full px-3 py-2 pr-7 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:outline-none focus:border-bambu-green"
             value={labelInput}
@@ -561,13 +654,16 @@ export function FilamentSection({
         </div>
       </div>
 
+      {children}
+      {personal && !detailsRequired && preset}
+
       {/* Nozzle temperature range (#3769). Optional; filled in from the chosen
           preset ("from preset") and saved only once the user has typed in it or
           picked that preset. Not offered in Quick Add, which has no preset, nor
           in Spoolman mode, where the temperature is one value on the filament
           that this dialog does not edit (the modal passes no range there). */}
       {!quickAdd && nozzleTemps && onNozzleTempsChange && (
-        <div>
+        <div className="ws-spool-editor-nozzle">
           <label className="block text-sm font-medium text-bambu-gray mb-1" htmlFor="spool-nozzle-temp-min">
             <span className="flex items-center gap-2">
               {t('inventory.nozzleTemp')}
@@ -582,8 +678,9 @@ export function FilamentSection({
                 id="spool-nozzle-temp-min"
                 type="number"
                 inputMode="numeric"
-                aria-label={t('inventory.nozzleTempMin')}
+                aria-label={personal ? t('inventory.nozzleTemp') + ' · ' + t('inventory.nozzleTempMin') : t('inventory.nozzleTempMin')}
                 aria-invalid={!!nozzleTempsError}
+                aria-describedby={personal ? fieldsId + '-nozzle-help' : undefined}
                 className="w-full px-3 py-2 pr-8 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm placeholder:text-bambu-gray/50 focus:outline-none focus:border-bambu-green"
                 placeholder={t('inventory.nozzleTempMin')}
                 value={nozzleTemps.min}
@@ -600,8 +697,9 @@ export function FilamentSection({
                 id="spool-nozzle-temp-max"
                 type="number"
                 inputMode="numeric"
-                aria-label={t('inventory.nozzleTempMax')}
+                aria-label={personal ? t('inventory.nozzleTemp') + ' · ' + t('inventory.nozzleTempMax') : t('inventory.nozzleTempMax')}
                 aria-invalid={!!nozzleTempsError}
+                aria-describedby={personal ? fieldsId + '-nozzle-help' : undefined}
                 className="w-full px-3 py-2 pr-8 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm placeholder:text-bambu-gray/50 focus:outline-none focus:border-bambu-green"
                 placeholder={t('inventory.nozzleTempMax')}
                 value={nozzleTemps.max}
@@ -614,18 +712,18 @@ export function FilamentSection({
             </div>
           </div>
           {nozzleTempsError ? (
-            <p className="text-xs text-red-400 mt-1" role="alert">{nozzleTempsError === 'nozzleTempIncomplete' ? t('inventory.nozzleTempIncomplete') : t('inventory.nozzleTempInvalid')}</p>
+            <p id={personal ? fieldsId + '-nozzle-help' : undefined} className="text-xs text-red-400 mt-1" role="alert">{nozzleTempsError === 'nozzleTempIncomplete' ? t('inventory.nozzleTempIncomplete') : t('inventory.nozzleTempInvalid')}</p>
           ) : (
-            <p className="text-xs text-bambu-gray mt-1">{t('inventory.nozzleTempHelp')}</p>
+            <p id={personal ? fieldsId + '-nozzle-help' : undefined} className="text-xs text-bambu-gray mt-1">{t('inventory.nozzleTempHelp')}</p>
           )}
         </div>
       )}
 
       {/* Quantity — quick-add mode and copy mode */}
       {showQuantity && (
-        <div>
-          <label className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.quantity')}</label>
-          <NumberInput
+        <div className="ws-spool-editor-quantity">
+          <label htmlFor={personal ? fieldsId + '-quantity' : undefined} className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.quantity')}</label>
+          <NumberInput id={personal ? fieldsId + '-quantity' : undefined} inputMode={personal ? 'numeric' : undefined}
             className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:outline-none focus:border-bambu-green"
             value={quantity}
             min={1}

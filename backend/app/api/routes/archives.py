@@ -19,6 +19,7 @@ from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from backend.app.api.model_preview import PreviewView, preview_response
 from backend.app.core import database
 from backend.app.core.auth import (
     ApiKeyActor,
@@ -4191,6 +4192,7 @@ async def cancel_timelapse_job(
 async def upload_photo(
     archive_id: int,
     file: UploadFile = File(...),
+    attempt_id: str | None = None,
     db: AsyncSession = Depends(get_db, scope="function"),
     auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
         require_ownership_permission(
@@ -4204,6 +4206,28 @@ async def upload_photo(
     user, can_modify_all = auth_result
     result = await db.execute(select(PrintArchive).where(PrintArchive.id == archive_id))
     archive = await _ensure_archive_visible(result.scalar_one_or_none(), user, can_modify_all, printer_scope)
+
+    run = None
+    if attempt_id is not None:
+        from backend.app.models.library import PreparedPrint
+        from backend.app.models.workshop import WorkshopAttempt
+
+        if not isinstance(user, User):
+            raise HTTPException(403, "Sign in to attach a workshop photo")
+        run = await db.scalar(
+            select(PrintLogEntry)
+            .join(WorkshopAttempt, WorkshopAttempt.run_id == PrintLogEntry.id)
+            .join(PreparedPrint, PreparedPrint.id == WorkshopAttempt.preparation_id)
+            .where(
+                WorkshopAttempt.id == attempt_id,
+                PreparedPrint.owner_id == user.id,
+                PrintLogEntry.archive_id == archive_id,
+                PrintLogEntry.printer_id == PreparedPrint.printer_id,
+            )
+        )
+        if not run:
+            raise HTTPException(404, "Print attempt not found")
+        printer_scope.ensure(run.printer_id)
 
     if not file.filename or not file.filename.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
         raise HTTPException(400, "File must be an image (.jpg, .jpeg, .png, .webp)")
@@ -4227,6 +4251,8 @@ async def upload_photo(
     # Update archive photos list (create new list to trigger SQLAlchemy change detection)
     photos = list(archive.photos or [])
     photos.append(photo_filename)
+    if run is not None:
+        run.photos = [*(run.photos or []), photo_filename]
     archive.photos = photos
 
     await db.commit()
@@ -5118,6 +5144,32 @@ async def upload_archives_bulk(
         "results": results,
         "errors": errors,
     }
+
+
+@router.get("/{archive_id}/model-preview")
+async def get_archive_model_preview(
+    archive_id: int,
+    view: PreviewView = "info",
+    plate: int | None = Query(None, ge=1),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
+        require_ownership_permission(
+            Permission.ARCHIVES_READ_ALL,
+            Permission.ARCHIVES_READ_OWN,
+        )
+    ),
+    printer_scope: PrinterScope = RequestPrinterScope,
+):
+    """Preview a local archive with the same ownership and printer scope as a download."""
+    user, can_read_all = auth_result
+    archive = await _ensure_archive_visible(
+        await ArchiveService(db).get_archive(archive_id), user, can_read_all, printer_scope
+    )
+    path = settings.base_dir / (archive.file_path or "")
+    source = settings.base_dir / archive.source_3mf_path if archive.source_3mf_path else None
+    # Give the connection back before waiting for the conversion worker.
+    await db.commit()
+    return await preview_response(path, plate, view, source)
 
 
 @router.get("/{archive_id}/plates")

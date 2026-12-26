@@ -1,0 +1,206 @@
+/* Fit the location switch into the existing inventory summary. On phones it
+   shares the summary's bottom edge with the overview disclosure. */
+.ws-main .ws-stock-summary > .ws-stock-scope {
+  display: flex;
+  align-items: center;
+  padding: 6px;
+}
+.ws-stock-scope > [role=group] {
+  display: grid;
+  grid-template-columns: minmax(0, .65fr) repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+  border-radius: 12px;
+  padding: 3px;
+  border: 1px solid var(--ws-line);
+}
+.ws-stock-scope > [role=group] button {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  align-items: center;
+  justify-content: center;
+  color: var(--ws-muted);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.25;
+  padding: 7px 8px;
+  border-radius: 9px;
+  min-width: 0;
+  transition: background-color .16s, color .16s;
+}
+.ws-stock-scope strong { color: var(--ws-text); font-size: 19px; font-weight: 650; }
+.ws-stock-scope > [role=group] button:enabled:hover { background: var(--ws-bg); color: var(--ws-text); }
+.ws-stock-scope > [role=group] button[aria-pressed=true] {
+  background: var(--ws-tint);
+  color: var(--ws-green);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ws-green) 30%, transparent);
+}
+.ws-stock-scope [aria-pressed=true] strong { color: inherit; }
+.ws-stock-scope :disabled { opacity: .6; }
+@media (min-width: 901px) {
+  .ws-main .ws-stock-summary[data-location-switch=true] {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(265px, 1.75fr);
+  }
+}
+@media (max-width: 900px) {
+  .ws-main .ws-stock-summary > .ws-stock-scope {
+    order: 2;
+    grid-column: 1 / -1;
+    padding: 4px 0 0;
+    border-top: 1px solid var(--ws-line);
+  }
+  .ws-stock-scope > [role=group] {
+    grid-template-columns: minmax(48px, .58fr) repeat(2, minmax(0, 1fr));
+    padding: 0;
+    border: 0;
+  }
+  .ws-stock-scope > [role=group] button {
+    flex-flow: row wrap;
+    gap: 2px 5px;
+    min-height: 40px;
+    padding: 5px 7px;
+  }
+  .ws-stock-scope strong { font-size: 13px; }
+  .ws-main .ws-stock-summary .ws-stock-scope .ws-overview-toggle {
+    min-width: 40px;
+    border-top: 0;
+    border-radius: 9px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws-stock-scope > [role=group] button { transition: none; }
+}
+
+/* Keep custom views scrollable. In the full table, shrink cell padding
+   before pushing the row actions off the right edge. */
+.ws-main .ws-stock-table :is(th,td).px-4 { padding-inline: clamp(6px, 2vw - 20px, 16px); }
+.ws-main .ws-stock-table th > button { min-width: 24px; min-height: 28px; margin-block: -6px; }
+.ws-main .ws-stock-consumed button {
+  display: grid; place-items: center; min-width: 36px; min-height: 36px; margin: -8px;
+}
+
+/* Each compact row keeps its checkbox separate from the disclosure. */
+.ws-stock-compact-table { table-layout: fixed; }
+.ws-stock-compact-table .ws-stock-section { width: auto; position: static; }
+.ws-stock-compact-table :is(td,th).w-10 { width: 40px; padding: 0; }
+.ws-stock-compact-table .ws-stock-check {
+  display: grid; place-items: center;
+  width: 40px; min-height: 44px;
+}
+.ws-stock-compact-table input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--ws-fill); }
+.ws-stock-compact-labels {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 13px; padding-right: 34px;
+}
+.ws-stock-compact-labels label {
+  display: flex; align-items: center; gap: 5px; min-width: 0;
+  position: relative; color: var(--ws-green); min-height: 42px;
+}
+.ws-stock-compact-labels label > svg { flex: none; }
+.ws-stock-compact-labels label > span { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.ws-stock-compact-labels label:focus-within { outline: 2px solid var(--ws-green); border-radius: 6px; }
+.ws-stock-compact-labels select {
+  position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0;
+  font-size: 16px; cursor: pointer;
+}
+.ws-stock-compact-labels > span { overflow-wrap: anywhere; max-width: 48%; text-align: end; }
+.ws-stock-compact-row {
+  display: grid; align-items: center; gap: 9px;
+  grid-template-columns: auto minmax(0,1fr) auto auto;
+  padding: 9px 10px 9px 0; width: 100%;
+  text-align: left; line-height: 1.4; font-size: 14px;
+}
+.ws-main .ws-stock-compact-row:focus-visible { outline-offset: -2px; border-radius: 8px; }
+.ws-stock-compact-row > svg { color: var(--ws-muted); }
+.ws-stock-compact-row[aria-expanded=true] > svg { transform: rotate(180deg); color: var(--ws-green); }
+.ws-stock-compact-name { display: block; min-width: 0; }
+.ws-stock-compact-name > span:first-child { display: flex; align-items: center; gap: 6px; }
+.ws-stock-compact-row strong { font-weight: 630; color: var(--ws-text); }
+.ws-stock-compact-name small {
+  background: var(--ws-tint); color: var(--ws-green); flex: none;
+  border-radius: 5px; font-size: 12px; font-weight: 650; padding: 1px 5px;
+}
+.ws-stock-compact-name > span:last-child {
+  display: flex; align-items: baseline; gap: 6px; font-size: 12px; color: var(--ws-muted); margin-top: 2px;
+}
+.ws-stock-compact-name > span:last-child > span:nth-child(2) { flex: none; font-variant-numeric: tabular-nums; }
+.ws-stock-compact-row[aria-expanded=false] :is(.ws-stock-compact-name strong,.ws-stock-compact-name > span:last-child > span:first-child) {
+  text-overflow: ellipsis; overflow: hidden; white-space: nowrap;
+}
+.ws-stock-compact-row[aria-expanded=true] .ws-stock-compact-name { overflow-wrap: anywhere; }
+.ws-stock-compact-weight {
+  display: grid; justify-items: end; gap: 4px; min-width: 68px; line-height: 1.25;
+}
+.ws-stock-compact-meter { height: 5px; width: 68px; background: var(--ws-track); }
+.ws-stock-compact-details td { padding: 10px; background: var(--ws-bg); }
+.ws-stock-compact-details td > div {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(83px, 1fr));
+  gap: 5px;
+}
+.ws-stock-compact-details td > div button {
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  min-height: 42px; height: 100%; padding-inline: 5px;
+  border: 1px solid var(--ws-line); border-radius: 9px;
+  background: var(--ws-card); color: var(--ws-text);
+  font-size: 13px; overflow-wrap: anywhere;
+}
+.ws-stock-compact-details td > div button svg { flex: none; }
+.ws-stock-compact-details td > div:first-child button:first-child { color: var(--ws-green); background: var(--ws-tint); }
+.ws-stock-compact-details td > div:last-child button:last-child svg { color: var(--color-red-500, #ef4444); }
+.ws-stock-compact-details dl {
+  display: grid; grid-template-columns: repeat(2, minmax(0,1fr));
+  gap: 10px; padding: 14px 5px; text-align: left; overflow-wrap: anywhere;
+}
+.ws-stock-compact-details dt { font-size: 12px; color: var(--ws-muted); }
+.ws-stock-compact-details dd { margin-top: 2px; }
+.ws-stock-compact-details dd > .truncate { white-space: normal; max-width: none; }
+.ws-stock-compact-details dd > div { justify-content: flex-start; }
+.ws-main .ws-stock-compact-details dd > .text-bambu-gray { color: var(--ws-text); }
+@media (min-width: 640px) {
+  .ws-stock-compact-table .ws-stock-compact-name {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+    align-items: baseline; gap: 12px;
+  }
+  .ws-stock-compact-name > span:last-child { font-size: 14px; }
+  .ws-stock-compact-weight {
+    grid-template-columns: 1fr auto; width: 128px; align-items: baseline;
+  }
+  .ws-stock-compact-weight strong { grid-column: 2; }
+  .ws-stock-compact-weight > span:first-of-type {
+    grid-area: 1 / 1; justify-self: start; color: var(--ws-muted); font-size: 13px;
+  }
+  .ws-stock-compact-meter { grid-column: 1 / -1; width: 100%; }
+  .ws-stock-compact-details dl { grid-template-columns: repeat(4, minmax(0,1fr)); }
+}
+@media (max-width: 767px) {
+  .ws-main .ws-stock-selection { padding: 6px 8px; background: var(--ws-tint); }
+  .ws-main .ws-stock-selection > div { flex-wrap: nowrap; gap: 5px; }
+  .ws-main .ws-stock-selection > div > button { min-height: 40px; min-width: 36px; }
+  .ws-main .ws-stock-selection .ws-tools-panel { max-width: calc(100vw - 100px); }
+  .ws-main .ws-stock-pagination {
+    display: grid; grid-template-columns: minmax(0,1fr) auto;
+    gap: 8px; font-size: 13px;
+  }
+  .ws-main .ws-stock-pagination > div { display: contents; }
+  .ws-main .ws-stock-pagination > div > span { display: none; }
+  .ws-main .ws-stock-pagination select { font-size: 16px; min-height: 40px; }
+  .ws-main .ws-stock-pagination > div > div { grid-column: 1 / -1; justify-content: center; gap: 2px; }
+  .ws-main .ws-stock-pagination > div > div[data-single=true] { display: none; }
+  .ws-main .ws-stock-pagination button { display: grid; place-items: center; width: 40px; height: 40px; }
+  .ws-main .ws-stock-pagination > div > div > span { white-space: normal; text-align: center; }
+}
+@media (max-width: 360px) {
+  .ws-main .ws-inventory-header h1 { font-size: 18px; }
+  .ws-main .ws-inventory-header [data-variant=primary] { padding-inline: 10px; }
+  .ws-main .ws-inventory-header [data-variant=primary] svg { display: none; }
+  .ws-stock-compact-row { gap: 6px; }
+  .ws-stock-compact-details td > div button { flex-direction: column; }
+  .ws-stock-compact-weight { min-width: 54px; }
+  .ws-stock-compact-meter { width: 54px; }
+  .ws-stock-scope > [role=group] button { padding-inline: 3px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ws-stock-compact-row > svg { transition: transform .16s ease-out; }
+}

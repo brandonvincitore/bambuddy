@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 
 from backend.app.api.routes.library_variants import normalize_model_name, resolve_variant_model
+from backend.app.api.routes.prepared_prints import consume_preparation
 from backend.app.core.auth import (
     ApiKeyActor,
     QueueReviewRequired,
@@ -1766,6 +1767,11 @@ async def add_to_queue(
                 all_types = existing_types | set(override_types)
                 required_filament_types = json.dumps(sorted(all_types))
 
+    # Claim only after read-only preflight. A failed queue transaction leaves
+    # the selected plate on Home, and two tabs cannot submit the same review.
+    if data.prepared_print_id is not None:
+        await consume_preparation(db, actor, data, library_file)
+
     # Validate quantity
     quantity = max(1, data.quantity)
 
@@ -2023,6 +2029,10 @@ async def add_to_queue(
             item.variants.extend(PrintQueueVariant(**values) for values in variant_values)
             item.print_time_seconds = min(estimates) if estimates else None
 
+    if data.prepared_print_id is not None:
+        from backend.app.services.workshop import track_submission
+
+        await track_submission(db, data.prepared_print_id, items[0])
     await db.commit()
 
     # Refresh the first item for the response

@@ -7,7 +7,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import * as THREE from 'three';
 import JSZip from 'jszip';
 
@@ -36,7 +36,7 @@ vi.mock('three', async (importOriginal) => {
   }
   class FakePMREMGenerator {
     fromScene() {
-      return { texture: { dispose() {} } };
+      return { texture: new actual.Texture(), dispose() {} };
     }
     dispose() {}
   }
@@ -60,6 +60,8 @@ vi.mock('three/examples/jsm/controls/OrbitControls.js', () => ({
       domElement.addEventListener('wheel', mocks.wheelSeen);
       mocks.controlsInstances.push(this);
     }
+    addEventListener() {}
+    removeEventListener() {}
     update() {}
     dispose() {
       this.domElement.removeEventListener('wheel', mocks.wheelSeen);
@@ -122,7 +124,7 @@ describe('ModelViewer controls', () => {
     const utils = render(<ModelViewer url="/api/v1/library/files/1/download" fileType="stl" />);
     const canvas = document.querySelector('canvas') as HTMLCanvasElement;
     // Loaded once the zoom / reset buttons replace the spinner.
-    await waitFor(() => expect(document.querySelector('.lucide-zoom-in')).not.toBeNull());
+    await screen.findByRole('button', { name: 'Zoom in' });
     return { ...utils, canvas, controls: mocks.controlsInstances[0] };
   }
 
@@ -151,7 +153,7 @@ describe('ModelViewer controls', () => {
     const data = await zip.generateAsync({ type: 'arraybuffer' });
     vi.stubGlobal('fetch', vi.fn(async () => new Response(data)));
     render(<ModelViewer url="/model.3mf" fileType="3mf" />);
-    await waitFor(() => expect(document.querySelector('.lucide-zoom-in')).not.toBeNull());
+    await screen.findByRole('button', { name: 'Zoom in' });
 
     const mesh = previewMesh();
     const pos = mesh.geometry.getAttribute('position');
@@ -177,7 +179,7 @@ describe('ModelViewer controls', () => {
     const buildVolume = { x: 200, y: 160, z: 200 };
     const props = { url: '/plates.3mf', fileType: '3mf', buildVolume };
     const view = render(<ModelViewer {...props} selectedPlateId={1} />);
-    await waitFor(() => expect(document.querySelector('.lucide-zoom-in')).not.toBeNull());
+    await screen.findByRole('button', { name: 'Zoom in' });
 
     function expectPlate(min: number[], max: number[]) {
       const mesh = previewMesh();

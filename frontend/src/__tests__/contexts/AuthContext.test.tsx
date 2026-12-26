@@ -39,6 +39,79 @@ function createWrapper() {
 }
 
 describe('AuthContext', () => {
+  describe('browser sessions', () => {
+    const marker = 'browser.opaque';
+    const status = { auth_enabled: true, requires_setup: false, browser_session: marker };
+    const user = { id: 7, username: 'jo', permissions: [], groups: [] };
+
+    beforeEach(() => {
+      setAuthToken(null);
+      server.use(
+        http.get('/api/v1/auth/status', ({ request }) =>
+          request.headers.get('X-Bambuddy-Session') === 'restore' && !request.headers.has('Authorization')
+            ? HttpResponse.json(status) : new HttpResponse(null, { status: 400 })),
+        http.get('/api/v1/auth/me', ({ request }) =>
+          request.headers.get('Authorization') === 'Bearer ' + marker
+            ? HttpResponse.json(user) : HttpResponse.json({ detail: 'Invalid browser session' }, { status: 401 })),
+      );
+    });
+    afterEach(() => setAuthToken(null));
+
+    it('restores a cookie before a stale JWT left in the tab and keeps only the marker in memory', async () => {
+      setAuthToken('old-jwt');
+      const { result } = renderHook(() => useAuth(), { wrapper: createWrapper() });
+      await waitFor(() => expect(result.current.user?.username).toBe('jo'));
+      expect(getAuthToken()).toBe(marker);
+      expect(sessionStorage.getItem('auth_token')).toBeNull();
+      expect(localStorage.setItem).not.toHaveBeenCalledWith('auth_token', marker);
+    });
+
+    it('recovers a cookie after the first status request fails without a stored bearer', async () => {
+      let online = false;
+      server.use(http.get('/api/v1/auth/status', () =>
+        online ? HttpResponse.json(status) : new HttpResponse(null, { status: 503 })));
+      const { result } = renderHook(() => useAuth(), { wrapper: createWrapper() });
+      await waitFor(() => expect(result.current.authUnconfirmed).toBe(true));
+      online = true;
+      act(() => { window.dispatchEvent(new Event('auth:recheck')); });
+      await waitFor(() => expect(result.current.user?.username).toBe('jo'));
+      expect(result.current.authUnconfirmed).toBe(false);
+    });
+
+    it('does not report success if a browser blocks its login cookie', async () => {
+      server.use(
+        http.get('/api/v1/auth/status', () => HttpResponse.json({ auth_enabled: true, requires_setup: false })),
+        http.post('/api/v1/auth/login', () => HttpResponse.json({ access_token: 'browser.blocked', user })),
+      );
+      const { result } = renderHook(() => useAuth(), { wrapper: createWrapper() });
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      await act(async () => {
+        await expect(result.current.login('jo', 'example')).rejects.toThrow(/Allow cookies/);
+      });
+      expect(result.current.user).toBeNull();
+      expect(getAuthToken()).toBeNull();
+    });
+
+    it('waits for a confirmed logout, sending the marker before clearing it', async () => {
+      let sent: string | null = null;
+      let reachable = false;
+      server.use(http.post('/api/v1/auth/logout', ({ request }) => {
+        sent = request.headers.get('Authorization');
+        return reachable ? HttpResponse.json({ message: 'OK' }) : new HttpResponse(null, { status: 503 });
+      }));
+      const { result } = renderHook(() => useAuth(), { wrapper: createWrapper() });
+      await waitFor(() => expect(result.current.user?.username).toBe('jo'));
+      await expect(result.current.logout()).rejects.toMatchObject({ status: 503 });
+      expect(getAuthToken()).toBe(marker);
+      expect(result.current.user).not.toBeNull();
+      reachable = true;
+      await act(async () => { await result.current.logout(); });
+      expect(sent).toBe('Bearer ' + marker);
+      expect(result.current.user).toBeNull();
+      expect(getAuthToken()).toBeNull();
+    });
+  });
+
   describe('streaming URL tokens', () => {
     beforeEach(() => {
       setAuthToken(null);

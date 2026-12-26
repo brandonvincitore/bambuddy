@@ -1,10 +1,15 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useId } from 'react';
+import { useOutletContext } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { X, Loader2, Save, Beaker, Palette, Zap, Tag, Link2, Unlink, Printer } from 'lucide-react';
+import { X, Loader2, Save, Beaker, Palette, Zap, Tag, Link2, Unlink, Printer, ChevronRight } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { InventorySpool, Supplier, SlicerSetting, SpoolCatalogEntry, LocalPreset, BuiltinFilament, SpoolmanBulkCreateResult, SpoolFilamentPresetInput, SpoolKProfileInput, SpoolmanFilamentEntry, ResolvedProfileDefault, ThreeDfpFilament } from '../api/client';
 import { Button } from './Button';
+import { FilamentSwatch } from './FilamentSwatch';
+import { WorkspaceTools } from './workspace/WorkspaceTools';
+import type { WorkspaceMode } from './workspace/WorkspaceNavigation';
+import './spool-form/workspace.css';
 import { useToast } from '../contexts/ToastContext';
 import type {
   CalibrationProfile,
@@ -78,6 +83,12 @@ export function SpoolFormModal({
   const queryClient = useQueryClient();
   const { showToast } = useToast();
   const { hasPermission } = useAuth();
+  const personal = !!useOutletContext<WorkspaceMode | null>()?.active;
+  const id = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const appearanceField = useRef<'remaining' | 'location' | null>(null);
+  const [invalidSubmit, setInvalidSubmit] = useState(0);
 
   const refreshSpoolQueries = () =>
     invalidateSpoolAndLocationQueries(queryClient, spoolsQueryKey);
@@ -835,7 +846,7 @@ export function SpoolFormModal({
       .getThreedfpSpoolLink(spoolmanMode ? 'spoolman' : 'inventory', spool.id)
       .then((link) => {
         // A lookup made before this answered is the user's choice.
-        if (!cancelled && !threedfpTouchedRef.current) setThreedfpFilamentId(link.filament_id);
+        if (!cancelled && !threedfpTouchedRef.current) setThreedfpFilamentId(link.filament_id ?? null);
       })
       .catch((err) => console.error('Failed to load the 3D Filament Profiles link:', err));
     return () => {
@@ -1535,18 +1546,61 @@ export function SpoolFormModal({
     }
   };
 
-  // Close on Escape key
+  useEffect(() => {
+    if (!isOpen || !personal) return;
+    const trigger = document.activeElement;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    dialogRef.current?.focus();
+    return () => {
+      document.body.style.overflow = overflow;
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, [isOpen, personal]);
+
+  useEffect(() => {
+    if (!personal || !contentRef.current) return;
+    contentRef.current.scrollTop = 0;
+    if (activeTab === 'appearance' && appearanceField.current) {
+      const field = appearanceField.current === 'remaining' ? '#spool-remaining-weight' : '#spool-storage-location';
+      const control = contentRef.current.querySelector<HTMLElement>(field);
+      control?.focus({ preventScroll: true });
+      control?.scrollIntoView({ block: 'center' });
+      appearanceField.current = null;
+    }
+  }, [activeTab, quickAdd, personal]);
+
+  // The field may not be mounted until a failed save switches tabs.
+  useEffect(() => {
+    if (!invalidSubmit) return;
+    const input = contentRef.current?.querySelector<HTMLInputElement>('input[aria-invalid=true]');
+    input?.focus({ preventScroll: true });
+    input?.scrollIntoView({ block: 'nearest' });
+  }, [invalidSubmit]);
+
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       // The nested AMS assignment dialog owns Escape while it is open. Both
       // listeners live on document, so propagation control in the child would
       // not prevent this editor handler from running for the same key press.
-      if (e.key === 'Escape' && !showAssignModal && !moveTarget) onClose();
+      if (showAssignModal || moveTarget || e.defaultPrevented) return;
+      if (e.key === 'Escape') onClose();
+      const dialog = dialogRef.current;
+      if (!personal || !dialog || e.key !== 'Tab') return;
+      const controls = [...dialog.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], summary')]
+        .filter(el => el.tabIndex >= 0 && !el.matches(':disabled, [type="hidden"], [hidden]'));
+      const first = controls[0];
+      const last = controls.at(-1);
+      const leaving = e.shiftKey ? document.activeElement === first : document.activeElement === last;
+      if (leaving || document.activeElement === dialog || !dialog.contains(document.activeElement)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first)?.focus();
+      }
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose, showAssignModal, moveTarget]);
+  }, [isOpen, onClose, showAssignModal, moveTarget, personal]);
 
   if (!isOpen) return null;
 
@@ -1554,6 +1608,7 @@ export function SpoolFormModal({
     const validation = validateForm(formData, quickAdd, spoolmanMode, mode);
     if (!validation.isValid) {
       setErrors(validation.errors);
+      if (personal) setInvalidSubmit(value => value + 1);
       if (validation.errors.slicer_filament || validation.errors.material || validation.errors.brand || validation.errors.subtype) {
         setActiveTab('filament');
       }
@@ -1567,6 +1622,7 @@ export function SpoolFormModal({
       const { error } = readNozzleTemps(nozzleTemps);
       if (error) {
         setNozzleTempsError(error);
+        if (personal) setInvalidSubmit(value => value + 1);
         // The field is on the Filament Info tab.
         setActiveTab('filament');
         return;
@@ -1642,6 +1698,49 @@ export function SpoolFormModal({
 
   const isPending = createMutation.isPending || bulkCreateMutation.isPending || updateMutation.isPending || deleteTagMutation.isPending || unassignMutation.isPending;
 
+  const filamentProfiles = (
+    <ThreeDfpSection
+      filamentId={threedfpFilamentId}
+      onApply={applyThreedfp}
+      onUnlink={() => linkThreedfp(null)}
+      personal={personal}
+    />
+  );
+  const tagActions = (
+    <>
+      {/* Either identifier counts as "tagged". A Bambu Lab spool is
+          linked by its 32-char tray UUID and carries no tag_uid at all
+          -- in Spoolman mode that is every Bambu spool, because
+          _map_spoolman_spool splits extra.tag by length -- so gating on
+          tag_uid alone left this permanently greyed out for them, while
+          the Tag ID column beside it showed the UUID and the payload
+          below already cleared both fields (#3109). */}
+      <Button
+        variant="secondary"
+        onClick={() => deleteTagMutation.mutate()}
+        disabled={isPending || movedTag || !(spool?.tag_uid || spool?.tray_uuid)}
+      >
+        <Tag className="w-4 h-4" />
+        {t('inventory.clearRfid', 'Clear RFID Tag')}
+      </Button>
+      {!spoolmanMode && settingsForForm?.spoolman_enabled === false && !movedTag && hasRfidTag(spool) &&
+        hasPermission('inventory:read') && hasPermission('inventory:update') && hasPermission('inventory:view_assignments') && (
+        <Button variant="secondary" onClick={() => setMoveTarget({ holder: spool, assignments: heldSlots })}
+          disabled={isPending || !assignmentsReady}>
+          <Tag className="w-4 h-4" />
+          {t('inventory.rfidLink.moveTagEllipsis')}
+        </Button>
+      )}
+    </>
+  );
+  const tabs = [
+    { key: 'filament', Icon: Beaker, label: t('inventory.filamentInfoTab') },
+    { key: 'appearance', Icon: Palette, label: t('inventory.colorAndCostTab') },
+    { key: 'printers', Icon: Zap, label: t('inventory.printersTab') },
+  ] as const;
+  const showTabs = personal && !quickAdd;
+  const title = isEditing ? t('inventory.editSpool') : isCopying ? t('inventory.copySpool') : t('inventory.addSpool');
+
   return (
     <>
     <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -1655,125 +1754,148 @@ export function SpoolFormModal({
           size grid, which needs room for both. Held constant across tabs
           rather than sized per tab -- a modal that resizes as you switch tabs
           reads as a layout bug. */}
-      <div className="relative w-full max-w-5xl mx-4 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl shadow-2xl max-h-[90vh] flex flex-col">
+      <div
+        ref={dialogRef}
+        role={personal ? 'dialog' : undefined}
+        aria-modal={personal || undefined}
+        aria-labelledby={personal ? id + '-title' : undefined}
+        tabIndex={personal ? -1 : undefined}
+        className="ws-spool-editor-dialog relative w-full max-w-5xl mx-4 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl shadow-2xl max-h-[90vh] flex flex-col"
+      >
         {/* Header */}
-        <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary flex-shrink-0">
-          <h2 className="text-lg font-semibold text-white flex items-baseline gap-2">
-            {isEditing ? t('inventory.editSpool') : isCopying ? t('inventory.copySpool') : t('inventory.addSpool')}
-            {isEditing && spool && (
-              <span className="text-sm font-mono text-bambu-gray">#{spool.id}</span>
-            )}
-          </h2>
-          <button
-            onClick={onClose}
-            className="p-1 text-bambu-gray hover:text-white rounded transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Quick Add toggle — only in create mode (not edit, not copy). Copy
-            has its own Quantity field instead, and names the count on the
-            submit button so N copies are never hidden behind the singular
-            "Copy Spool" title. The whole row is the switch: the label is far
-            from the knob on a wide dialog, and clicking it should work. */}
-        {mode === 'create' && (
-          <button
-            type="button"
-            role="switch"
-            aria-checked={quickAdd}
-            onClick={() => {
-              setQuickAdd(!quickAdd);
-              if (!quickAdd) setActiveTab('filament');
-            }}
-            className="flex w-full items-center justify-between px-4 py-2 border-b border-bambu-dark-tertiary flex-shrink-0 text-left hover:bg-bambu-dark-tertiary/40 transition-colors"
-          >
-            <span className="flex items-center gap-2">
-              <Zap className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-              <span className="text-sm text-white">{t('inventory.quickAdd')}</span>
-            </span>
-            <span
-              aria-hidden="true"
-              className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-                quickAdd ? 'bg-bambu-green' : 'bg-bambu-dark-tertiary'
-              }`}
-            >
-              <span
-                className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-                  quickAdd ? 'translate-x-4' : 'translate-x-0.5'
-                }`}
-              />
-            </span>
-          </button>
-        )}
-
-        {/* Print a label per new spool (#3612); only with a label printer set up
-            and the permission to print. */}
-        {!isEditing && canPrintLabels && (
-          <label className="flex items-center gap-2 px-4 py-2 border-b border-bambu-dark-tertiary flex-shrink-0 cursor-pointer">
-            <input
-              type="checkbox"
-              data-testid="auto-print-label"
-              checked={autoPrintLabel}
-              onChange={(e) => {
-                setAutoPrintLabel(e.target.checked);
-                saveAutoPrintLabel(e.target.checked);
-              }}
-              className="accent-bambu-green"
-            />
-            <Printer className="w-4 h-4 text-bambu-gray" />
-            <span className="text-sm text-white">{t('inventory.printLabelAfterSave', 'Print label after saving')}</span>
-          </label>
-        )}
-
-        {/* Tabs */}
-        <div className="flex border-b border-bambu-dark-tertiary flex-shrink-0">
-          <button
-            onClick={() => setActiveTab('filament')}
-            className={`flex-1 px-4 py-2.5 text-sm font-medium flex items-center justify-center gap-2 transition-colors ${
-              activeTab === 'filament'
-                ? 'text-bambu-green border-b-2 border-bambu-green'
-                : 'text-bambu-gray hover:text-white'
-            }`}
-          >
-            <Beaker className="w-4 h-4" />
-            {t('inventory.filamentInfoTab')}
-          </button>
-          {!quickAdd && (
-            <button
-              onClick={() => setActiveTab('appearance')}
-              className={`flex-1 px-4 py-2.5 text-sm font-medium flex items-center justify-center gap-2 transition-colors ${
-                activeTab === 'appearance'
-                  ? 'text-bambu-green border-b-2 border-bambu-green'
-                  : 'text-bambu-gray hover:text-white'
-              }`}
-            >
-              <Palette className="w-4 h-4" />
-              {t('inventory.colorAndCostTab')}
-            </button>
-          )}
-          {!quickAdd && (
-            <button
-              onClick={() => setActiveTab('printers')}
-              className={`flex-1 px-4 py-2.5 text-sm font-medium flex items-center justify-center gap-2 transition-colors ${
-                activeTab === 'printers'
-                  ? 'text-bambu-green border-b-2 border-bambu-green'
-                  : 'text-bambu-gray hover:text-white'
-              }`}
-            >
-              <Zap className="w-4 h-4" />
-              {t('inventory.printersTab')}
-              {selectedProfileCount > 0 && (
-                <span className="text-xs px-1.5 py-0.5 rounded-full bg-bambu-green/20 text-bambu-green">
-                  {selectedProfileCount}
-                </span>
+        <div className={personal ? 'ws-spool-editor-toolbar' : 'contents'}>
+          <div className="ws-spool-editor-heading flex items-center justify-between p-4 border-b border-bambu-dark-tertiary flex-shrink-0">
+            <h2 id={id + '-title'} className="text-lg font-semibold text-white flex items-baseline gap-2">
+              {personal && !isCreating && (
+                <FilamentSwatch className="ws-spool-editor-chip" rgba={formData.rgba} extraColors={formData.extra_colors}
+                  effectType={formData.effect_type} subtype={formData.subtype} effectSize="table" title={formData.color_name || undefined} />
               )}
+              {title}
+              {isEditing && spool && (
+                <span className="text-sm font-mono text-bambu-gray">#{spool.id}</span>
+              )}
+            </h2>
+            {personal && isEditing && !movedTag && (spool?.tag_uid || spool?.tray_uuid) && (
+              <WorkspaceTools>{tagActions}</WorkspaceTools>
+            )}
+            <button
+              aria-label={t('common.close')}
+              onClick={onClose}
+              className="p-1 text-bambu-gray hover:text-white rounded transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {/* Quick Add toggle — only in create mode (not edit, not copy). Copy
+              has its own Quantity field instead, and names the count on the
+              submit button so N copies are never hidden behind the singular
+              "Copy Spool" title. The whole row is the switch: the label is far
+              from the knob on a wide dialog, and clicking it should work. */}
+          {mode === 'create' && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={quickAdd}
+              onClick={() => {
+                setQuickAdd(!quickAdd);
+                if (personal) setErrors({});
+                if (!quickAdd) setActiveTab('filament');
+              }}
+              className="flex w-full items-center justify-between px-4 py-2 border-b border-bambu-dark-tertiary flex-shrink-0 text-left hover:bg-bambu-dark-tertiary/40 transition-colors"
+            >
+              <span className="flex items-center gap-2">
+                <Zap className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <span className="text-sm text-white">{t('inventory.quickAdd')}</span>
+              </span>
+              <span
+                aria-hidden="true"
+                className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                  quickAdd ? 'bg-bambu-green' : 'bg-bambu-dark-tertiary'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                    quickAdd ? 'translate-x-4' : 'translate-x-0.5'
+                  }`}
+                />
+              </span>
             </button>
           )}
+
+          {/* Print a label per new spool (#3612); only with a label printer set up
+              and the permission to print. */}
+          {!isEditing && canPrintLabels && (
+            <label className="flex items-center gap-2 px-4 py-2 border-b border-bambu-dark-tertiary flex-shrink-0 cursor-pointer">
+              <input
+                type="checkbox"
+                data-testid="auto-print-label"
+                checked={autoPrintLabel}
+                onChange={(e) => {
+                  setAutoPrintLabel(e.target.checked);
+                  saveAutoPrintLabel(e.target.checked);
+                }}
+                className="accent-bambu-green"
+              />
+              <Printer className="w-4 h-4 text-bambu-gray" />
+              <span className="text-sm text-white">{t('inventory.printLabelAfterSave', 'Print label after saving')}</span>
+            </label>
+          )}
         </div>
+
+        {/* The single quick-add pane needs no navigation in the workspace. */}
+        {(!personal || showTabs) && (
+          <div
+            className="ws-spool-editor-tabs flex border-b border-bambu-dark-tertiary flex-shrink-0"
+            role={showTabs ? 'tablist' : undefined}
+            aria-label={showTabs ? title : undefined}
+            onKeyDown={showTabs ? event => {
+              const index = tabs.findIndex(tab => tab.key === activeTab);
+              const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length
+                : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
+                : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : null;
+              if (next === null) return;
+              event.preventDefault();
+              setActiveTab(tabs[next].key);
+              event.currentTarget.querySelectorAll<HTMLButtonElement>('button')[next].focus();
+            } : undefined}
+          >
+            {tabs.map(({ key, Icon, label }) => (!quickAdd || key === 'filament') && (
+              <button
+                key={key}
+                id={showTabs ? id + key : undefined}
+                role={showTabs ? 'tab' : undefined}
+                aria-selected={showTabs ? activeTab === key : undefined}
+                aria-controls={showTabs ? id + '-panel' : undefined}
+                tabIndex={showTabs && activeTab !== key ? -1 : undefined}
+                onClick={() => setActiveTab(key)}
+                className={`flex-1 px-4 py-2.5 text-sm font-medium flex items-center justify-center gap-2 transition-colors ${
+                  activeTab === key
+                    ? 'text-bambu-green border-b-2 border-bambu-green'
+                    : 'text-bambu-gray hover:text-white'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                {label}
+                {key === 'printers' && selectedProfileCount > 0 && (
+                  <span className="text-xs px-1.5 py-0.5 rounded-full bg-bambu-green/20 text-bambu-green">
+                    {selectedProfileCount}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Content */}
-        <div className="p-4 overflow-y-auto flex-1" style={{ scrollbarGutter: 'stable' }}>
+        <div
+          ref={contentRef}
+          role={showTabs ? 'tabpanel' : undefined}
+          id={showTabs ? id + '-panel' : undefined}
+          aria-labelledby={showTabs ? id + activeTab : undefined}
+          className="ws-spool-editor-body p-4 overflow-y-auto flex-1"
+          style={{ scrollbarGutter: personal ? 'auto' : 'stable' }}
+        >
           {activeTab === 'filament' ? (
             <div className="space-y-6">
               {lastApplied !== null && isCreating && (
@@ -1783,7 +1905,7 @@ export function SpoolFormModal({
                   <button
                     type="button"
                     onClick={clearLastSpool}
-                    className="text-bambu-green hover:underline"
+                    className="ws-spool-editor-clear text-bambu-green hover:underline"
                   >
                     {t('inventory.lastUsed.clear')}
                   </button>
@@ -1805,18 +1927,14 @@ export function SpoolFormModal({
                 </div>
               )}
 
-              <ThreeDfpSection
-                filamentId={threedfpFilamentId}
-                onApply={applyThreedfp}
-                onUnlink={() => linkThreedfp(null)}
-              />
-
+              {!personal && filamentProfiles}
               {/* Filament Info Section */}
               <div>
-                <h3 className="text-sm font-semibold text-bambu-gray uppercase tracking-wide mb-3">
+                <h3 className={personal ? 'sr-only' : 'text-sm font-semibold text-bambu-gray uppercase tracking-wide mb-3'}>
                   {t('inventory.filamentInfo')}
                 </h3>
                 <FilamentSection
+                  personal={personal}
                   formData={formData}
                   updateField={updateField}
                   cloudAuthenticated={cloudAuthenticated}
@@ -1842,9 +1960,27 @@ export function SpoolFormModal({
                     setNozzleTemps({ min, max, source: 'typed' });
                     setNozzleTempsError(null);
                   }}
-                />
+                >
+                  {/* These fields live below the palette on Color & Cost. Keep a
+                      direct path to them without a second copy of the editors. */}
+                  {personal && isEditing && (
+                    <div className="ws-spool-editor-shortcuts">
+                      <button type="button" onClick={() => { appearanceField.current = 'remaining'; setActiveTab('appearance'); }}>
+                        <span>{t('inventory.currentWeight')}</span>
+                        <b>{Math.max(0, formData.label_weight - formData.weight_used)}g</b>
+                        <ChevronRight size={16} aria-hidden />
+                      </button>
+                      <button type="button" onClick={() => { appearanceField.current = 'location'; setActiveTab('appearance'); }}>
+                        <span>{t('inventory.storageLocation')}</span>
+                        <b>{storageLocations.find(location => location.id === formData.location_id)?.name
+                          ?? (formData.location_id == null ? t('inventory.storageLocationNone') : t('common.unavailable'))}</b>
+                        <ChevronRight size={16} aria-hidden />
+                      </button>
+                    </div>
+                  )}
+                </FilamentSection>
               </div>
-
+              {personal && filamentProfiles}
             </div>
           ) : activeTab === 'appearance' ? (
             <div className="space-y-6">
@@ -1854,6 +1990,7 @@ export function SpoolFormModal({
                   {t('inventory.color')}
                 </h3>
                 <ColorSection
+                  personal={personal}
                   formData={formData}
                   updateField={updateField}
                   recentColors={recentColors}
@@ -1868,6 +2005,7 @@ export function SpoolFormModal({
                   {t('inventory.additional')}
                 </h3>
                 <AdditionalSection
+                  personal={personal}
                   formData={formData}
                   updateField={updateField}
                   spoolCatalog={spoolCatalog}
@@ -1951,32 +2089,10 @@ export function SpoolFormModal({
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap gap-2 p-4 border-t border-bambu-dark-tertiary flex-shrink-0">
+        <div className="ws-spool-editor-footer flex flex-wrap gap-2 p-4 border-t border-bambu-dark-tertiary flex-shrink-0">
           {isEditing && (
             <div className="flex flex-wrap gap-2 mr-auto">
-              {/* Either identifier counts as "tagged". A Bambu Lab spool is
-                  linked by its 32-char tray UUID and carries no tag_uid at all
-                  -- in Spoolman mode that is every Bambu spool, because
-                  _map_spoolman_spool splits extra.tag by length -- so gating on
-                  tag_uid alone left this permanently greyed out for them, while
-                  the Tag ID column beside it showed the UUID and the payload
-                  below already cleared both fields (#3109). */}
-              <Button
-                variant="secondary"
-                onClick={() => deleteTagMutation.mutate()}
-                disabled={isPending || movedTag || !(spool?.tag_uid || spool?.tray_uuid)}
-              >
-                <Tag className="w-4 h-4" />
-                {t('inventory.clearRfid', 'Clear RFID Tag')}
-              </Button>
-              {!spoolmanMode && settingsForForm?.spoolman_enabled === false && !movedTag && hasRfidTag(spool) &&
-                hasPermission('inventory:read') && hasPermission('inventory:update') && hasPermission('inventory:view_assignments') && (
-                <Button variant="secondary" onClick={() => setMoveTarget({ holder: spool, assignments: heldSlots })}
-                  disabled={isPending || !assignmentsReady}>
-                  <Tag className="w-4 h-4" />
-                  {t('inventory.rfidLink.moveTagEllipsis')}
-                </Button>
-              )}
+              {!personal && tagActions}
               {spoolAssignment ? (
                 <Button
                   variant="secondary"
@@ -2018,7 +2134,9 @@ export function SpoolFormModal({
                   ? t('common.save')
                   : isCopying
                     ? (showQuantity && quantity > 1 ? t('inventory.createCopies', { count: quantity }) : t('inventory.copySpool'))
-                    : t('inventory.addSpool')}
+                    : personal && showQuantity && quantity > 1
+                      ? t('inventory.addSpool') + ' × ' + quantity
+                      : t('inventory.addSpool')}
               </>
             )}
           </Button>

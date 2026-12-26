@@ -1,6 +1,6 @@
-import { useState, useEffect, useRef } from 'react';
+import { useId, useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Calendar, Clock, Hand, Power, Layers, Code, ListOrdered, Tag } from 'lucide-react';
+import { Calendar, Clock, Hand, Power, Layers, Code, ListOrdered, Tag, ChevronDown, ChevronUp } from 'lucide-react';
 import type { ScheduleOptionsProps, ScheduleType } from './types';
 import {
   formatDateInput,
@@ -30,8 +30,15 @@ export function ScheduleOptionsPanel({
   printerCount = 0,
   hasGcodeSnippets = false,
   needsReview = false,
-}: ScheduleOptionsProps) {
+  inWorkspace = false,
+  pastDue = false,
+  materialIssue = false,
+}: ScheduleOptionsProps & { inWorkspace?: boolean; materialIssue?: boolean; pastDue?: boolean }) {
   const { t } = useTranslation();
+  const optionsId = useId();
+  const [expanded, setOptionsOpen] = useState(() =>
+    !!(options.label || options.requirePreviousSuccess || options.autoOffAfter)
+  );
   const [dateValue, setDateValue] = useState('');
   const [timeValue, setTimeValue] = useState('');
   const [isDateValid, setIsDateValid] = useState(true);
@@ -46,21 +53,14 @@ export function ScheduleOptionsPanel({
       return;
     }
 
-    // Initialize with default time (now + 1 hour) or from existing value
+    // Initialize once per visit. While typing, a temporarily empty value must
+    // stay empty rather than being replaced with another default.
     if (!isInitializedRef.current) {
       isInitializedRef.current = true;
-      let date: Date;
-
-      if (options.scheduledTime) {
-        date = new Date(options.scheduledTime);
-        if (isNaN(date.getTime())) {
-          date = new Date();
-          date.setHours(date.getHours() + 1, 0, 0, 0);
-        }
-      } else {
+      let date = new Date(options.scheduledTime);
+      if (!Number.isFinite(date.getTime())) {
         date = new Date();
         date.setHours(date.getHours() + 1, 0, 0, 0);
-        // Set initial value
         onChange({ ...options, scheduledTime: toDateTimeLocalValue(date) });
       }
 
@@ -83,17 +83,15 @@ export function ScheduleOptionsPanel({
   const updateScheduledTime = (newDateValue: string, newTimeValue: string) => {
     const parsedDate = parseDateInput(newDateValue, dateFormat as DateFormat);
     const parsedTime = parseTimeInput(newTimeValue);
-
-    setIsDateValid(!!parsedDate);
-    setIsTimeValid(!!parsedTime);
-
     if (parsedDate && parsedTime) {
       parsedDate.setHours(parsedTime.hours, parsedTime.minutes, 0, 0);
-      const now = new Date();
-      if (parsedDate > now) {
-        onChange({ ...options, scheduledTime: toDateTimeLocalValue(parsedDate) });
-      }
     }
+    // A skipped hour at the daylight-saving transition is not the time entered.
+    const validTime = !!parsedTime && (!parsedDate || (parsedDate.getHours() === parsedTime.hours &&
+      parsedDate.getMinutes() === parsedTime.minutes));
+    setIsDateValid(!!parsedDate);
+    setIsTimeValid(validTime);
+    onChange({ ...options, scheduledTime: parsedDate && validTime ? toDateTimeLocalValue(parsedDate) : '' });
   };
 
   const handleDateChange = (value: string) => {
@@ -106,31 +104,65 @@ export function ScheduleOptionsPanel({
     updateScheduledTime(dateValue, value);
   };
 
-  // Handle calendar picker selection
-  const handleCalendarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value;
-    if (value) {
-      const date = new Date(value);
-      if (!isNaN(date.getTime())) {
-        setDateValue(formatDateInput(date, dateFormat as DateFormat));
-        setTimeValue(formatTimeInput(date, timeFormat as TimeFormat));
-        setIsDateValid(true);
-        setIsTimeValid(true);
-        onChange({ ...options, scheduledTime: value });
-      }
-    }
+  const chooseTime = (value: string) => {
+    const date = new Date(value);
+    const valid = Number.isFinite(date.getTime()) && toDateTimeLocalValue(date) === value;
+    setDateValue(valid ? formatDateInput(date, dateFormat) : '');
+    setTimeValue(valid ? formatTimeInput(date, timeFormat) : '');
+    setIsDateValid(valid);
+    setIsTimeValid(valid);
+    onChange({ ...options, scheduledTime: valid ? value : '' });
   };
 
   const openCalendar = () => {
-    hiddenInputRef.current?.showPicker();
+    const picker = hiddenInputRef.current;
+    if (!picker) return;
+    if (picker.showPicker) picker.showPicker();
+    else picker.click();
   };
+  const errorId = !isDateValid || !isTimeValid || pastDue ? optionsId + '-schedule-error' : undefined;
+
+  // Keep enabled conditions visible even when the optional controls are folded away.
+  // Manual start, review, injected G-code and staggering always remain outside.
+  const activeOptions = [
+    options.label,
+    options.requirePreviousSuccess && t('queue.bulkEdit.requirePrevious'),
+    options.autoOffAfter && t('queue.bulkEdit.autoPowerOff'),
+  ].filter(Boolean);
+  const labelField = (
+    <div>
+      <label htmlFor="queueLabel" className="flex items-center gap-1 text-sm text-bambu-gray mb-1">
+        <Tag className="w-3.5 h-3.5" />
+        {t('printModal.label')}
+      </label>
+      <input
+        id="queueLabel"
+        type="text"
+        maxLength={100}
+        value={options.label ?? ''}
+        onChange={(e) => onChange({ ...options, label: e.target.value })}
+        placeholder={t('printModal.labelPlaceholder')}
+        className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:outline-none focus:ring-1 focus:ring-bambu-green"
+      />
+    </div>
+  );
+  const timingHelp = (
+    <p className="ws-print-help text-xs text-bambu-gray">
+      {options.scheduleType === 'asap'
+        ? t('printModal.helpAsap')
+        : options.scheduleType === 'scheduled'
+        ? t('printModal.helpSchedule')
+        : t('printModal.helpQueue')}
+    </p>
+  );
 
   return (
-    <div className="space-y-4">
+    <div className="ws-print-schedule space-y-4">
       {/* Schedule type */}
       <div>
         <label className="block text-sm text-bambu-gray mb-2">{t('printModal.whenToPrint')}</label>
-        <div className="flex gap-2">
+        <div className="ws-print-timing flex gap-2" role={inWorkspace ? 'group' : undefined}
+          aria-label={inWorkspace ? t('printModal.whenToPrint') : undefined}>
           <button
             type="button"
             className={`flex-1 px-2 py-2 rounded-lg border text-sm flex items-center justify-center gap-1.5 transition-colors ${
@@ -138,6 +170,7 @@ export function ScheduleOptionsPanel({
                 ? 'bg-bambu-green border-bambu-green text-white'
                 : 'bg-bambu-dark border-bambu-dark-tertiary text-bambu-gray hover:text-white'
             }`}
+            aria-pressed={options.scheduleType === 'asap'}
             onClick={() => handleScheduleTypeChange('asap')}
           >
             <Clock className="w-4 h-4" />
@@ -150,6 +183,7 @@ export function ScheduleOptionsPanel({
                 ? 'bg-bambu-green border-bambu-green text-white'
                 : 'bg-bambu-dark border-bambu-dark-tertiary text-bambu-gray hover:text-white'
             }`}
+            aria-pressed={options.scheduleType === 'queue'}
             onClick={() => handleScheduleTypeChange('queue')}
           >
             <ListOrdered className="w-4 h-4" />
@@ -162,6 +196,7 @@ export function ScheduleOptionsPanel({
                 ? 'bg-bambu-green border-bambu-green text-white'
                 : 'bg-bambu-dark border-bambu-dark-tertiary text-bambu-gray hover:text-white'
             }`}
+            aria-pressed={options.scheduleType === 'scheduled'}
             onClick={() => handleScheduleTypeChange('scheduled')}
           >
             <Calendar className="w-4 h-4" />
@@ -174,16 +209,19 @@ export function ScheduleOptionsPanel({
       {options.scheduleType === 'scheduled' && (
         <div>
           <label className="block text-sm text-bambu-gray mb-1">{t('printModal.dateTime')}</label>
-          <div className="flex gap-2">
+          <div className="ws-print-datetime flex gap-2">
             {/* Date input */}
             <div className="flex-1 relative">
               <input
                 type="text"
                 className={`w-full px-3 py-2 pr-10 bg-bambu-dark border rounded-lg text-white focus:outline-none ${
-                  isDateValid
+                  isDateValid && !pastDue
                     ? 'border-bambu-dark-tertiary focus:border-bambu-green'
                     : 'border-red-500'
                 }`}
+                aria-label={t('common.date')}
+                aria-invalid={!isDateValid || pastDue}
+                aria-describedby={errorId}
                 value={dateValue}
                 onChange={(e) => handleDateChange(e.target.value)}
                 placeholder={getDatePlaceholder(dateFormat as DateFormat)}
@@ -200,9 +238,10 @@ export function ScheduleOptionsPanel({
               <input
                 ref={hiddenInputRef}
                 type="datetime-local"
+                aria-label={t('printModal.dateTime')}
                 className="absolute top-0 left-0 w-0 h-0 opacity-0 pointer-events-none"
                 value={options.scheduledTime}
-                onChange={handleCalendarChange}
+                onChange={e => chooseTime(e.target.value)}
                 tabIndex={-1}
               />
             </div>
@@ -211,40 +250,34 @@ export function ScheduleOptionsPanel({
               <input
                 type="text"
                 className={`w-full px-3 py-2 bg-bambu-dark border rounded-lg text-white focus:outline-none ${
-                  isTimeValid
+                  isTimeValid && !pastDue
                     ? 'border-bambu-dark-tertiary focus:border-bambu-green'
                     : 'border-red-500'
                 }`}
+                aria-label={t('common.time')}
+                aria-invalid={!isTimeValid || pastDue}
+                aria-describedby={errorId}
                 value={timeValue}
                 onChange={(e) => handleTimeChange(e.target.value)}
                 placeholder={getTimePlaceholder(timeFormat as TimeFormat)}
               />
             </div>
           </div>
-          {(!isDateValid || !isTimeValid) && (
-            <p className="mt-1 text-xs text-red-700 dark:text-red-400">
-              {t('printModal.invalidDateTime')}
+          {errorId && (
+            <p id={errorId} role="status" className="mt-1 text-xs text-red-700 dark:text-red-400">
+              {t(pastDue ? 'printModal.chooseFutureTime' : 'printModal.invalidDateTime')}
             </p>
           )}
+          {inWorkspace && <div className="ws-schedule-shortcuts">
+            {[1, 3, 6].map(hours => <button key={hours} type="button"
+              onClick={() => chooseTime(toDateTimeLocalValue(new Date(Date.now() + hours * 3_600_000)))}>
+              {t('time.inHours', { count: hours })}
+            </button>)}
+          </div>}
         </div>
       )}
 
-      {/* The user's own label, such as an order number (#3847) */}
-      <div>
-        <label htmlFor="queueLabel" className="flex items-center gap-1 text-sm text-bambu-gray mb-1">
-          <Tag className="w-3.5 h-3.5" />
-          {t('printModal.label')}
-        </label>
-        <input
-          id="queueLabel"
-          type="text"
-          maxLength={100}
-          value={options.label ?? ''}
-          onChange={(e) => onChange({ ...options, label: e.target.value })}
-          placeholder={t('printModal.labelPlaceholder')}
-          className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:outline-none focus:ring-1 focus:ring-bambu-green"
-        />
-      </div>
+      {!inWorkspace && labelField}
 
       {/* Their jobs always wait, so the checkbox would only mislead (#1620) */}
       {needsReview && (
@@ -273,34 +306,51 @@ export function ScheduleOptionsPanel({
         </div>
       )}
 
-      {/* Require previous success */}
-      <div className="flex items-center gap-2">
-        <input
-          type="checkbox"
-          id="requirePrevious"
-          checked={options.requirePreviousSuccess}
-          onChange={(e) => onChange({ ...options, requirePreviousSuccess: e.target.checked })}
-          className="rounded border-bambu-dark-tertiary bg-bambu-dark text-bambu-green focus:ring-bambu-green"
-        />
-        <label htmlFor="requirePrevious" className="text-sm text-bambu-gray">
-          {t('printModal.requirePreviousSuccess')}
-        </label>
-      </div>
+      {inWorkspace && !needsReview && !options.requireManualStart && (!materialIssue || options.scheduleType === 'queue') && timingHelp}
 
-      {/* Auto power off */}
-      <div className="flex items-center gap-2">
-        <input
-          type="checkbox"
-          id="autoOffAfter"
-          checked={options.autoOffAfter}
-          onChange={(e) => onChange({ ...options, autoOffAfter: e.target.checked })}
-          disabled={!canControlPrinter}
-          className="rounded border-bambu-dark-tertiary bg-bambu-dark text-bambu-green focus:ring-bambu-green disabled:opacity-50"
-        />
-        <label htmlFor="autoOffAfter" className={`text-sm flex items-center gap-1 ${canControlPrinter ? 'text-bambu-gray' : 'text-bambu-gray/50'}`}>
-          <Power className="w-3.5 h-3.5" />
-          {t('printModal.autoOffAfter')}
-        </label>
+      {inWorkspace && (
+        <button className="ws-print-extra-toggle" type="button" aria-expanded={expanded}
+          aria-controls={optionsId} onClick={() => setOptionsOpen(!expanded)}>
+          <ListOrdered size={16} />
+          <span>
+            {t('queue.bulkEdit.queueOptions')}
+            {!expanded && activeOptions.length > 0 && <strong>{activeOptions.join(' · ')}</strong>}
+          </span>
+          {expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+        </button>
+      )}
+      <div id={optionsId} hidden={inWorkspace && !expanded} className="ws-print-extras space-y-4">
+        {inWorkspace && labelField}
+
+        {/* Require previous success */}
+        <div className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            id="requirePrevious"
+            checked={options.requirePreviousSuccess}
+            onChange={(e) => onChange({ ...options, requirePreviousSuccess: e.target.checked })}
+            className="rounded border-bambu-dark-tertiary bg-bambu-dark text-bambu-green focus:ring-bambu-green"
+          />
+          <label htmlFor="requirePrevious" className="text-sm text-bambu-gray">
+            {t('printModal.requirePreviousSuccess')}
+          </label>
+        </div>
+
+        {/* Auto power off */}
+        <div className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            id="autoOffAfter"
+            checked={options.autoOffAfter}
+            onChange={(e) => onChange({ ...options, autoOffAfter: e.target.checked })}
+            disabled={!canControlPrinter}
+            className="rounded border-bambu-dark-tertiary bg-bambu-dark text-bambu-green focus:ring-bambu-green disabled:opacity-50"
+          />
+          <label htmlFor="autoOffAfter" className={`text-sm flex items-center gap-1 ${canControlPrinter ? 'text-bambu-gray' : 'text-bambu-gray/50'}`}>
+            <Power className="w-3.5 h-3.5" />
+            {t('printModal.autoOffAfter')}
+          </label>
+        </div>
       </div>
 
       {/* G-code injection */}
@@ -389,14 +439,7 @@ export function ScheduleOptionsPanel({
         </div>
       )}
 
-      {/* Help text */}
-      <p className="text-xs text-bambu-gray">
-        {options.scheduleType === 'asap'
-          ? t('printModal.helpAsap')
-          : options.scheduleType === 'scheduled'
-          ? t('printModal.helpSchedule')
-          : t('printModal.helpQueue')}
-      </p>
+      {!inWorkspace && timingHelp}
     </div>
   );
 }

@@ -114,11 +114,13 @@ describe('ConfirmModal', () => {
 
     it('renders danger variant', () => {
       render(<ConfirmModal {...defaultProps} variant="danger" />);
+      expect(screen.getByRole('button', { name: 'Confirm' })).toHaveAttribute('data-variant', 'danger');
       expect(screen.getByText('Confirm Action')).toBeInTheDocument();
     });
 
     it('renders warning variant', () => {
       render(<ConfirmModal {...defaultProps} variant="warning" />);
+      expect(screen.getByRole('button', { name: 'Confirm' })).toHaveAttribute('data-variant', 'warning');
       expect(screen.getByText('Confirm Action')).toBeInTheDocument();
     });
   });

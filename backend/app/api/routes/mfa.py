@@ -43,16 +43,15 @@ from backend.app.api.routes.settings import get_setting, set_setting
 from backend.app.core.auth import (
     RequireAdminIfAuthEnabled,
     RequirePermissionIfAuthEnabled,
-    create_access_token,
     get_current_active_user,
     get_user_by_email,
     get_user_by_username,
     is_auth_enabled,
-    resolve_session_max_minutes,
     session_dated,
     token_outlived_its_session,
     verify_password,
 )
+from backend.app.core.browser_session import issue_login_token
 from backend.app.core.database import get_db
 from backend.app.core.permissions import Permission
 from backend.app.models.auth_ephemeral import AuthEphemeralToken, AuthRateLimitEvent, EventType, TokenType
@@ -1129,6 +1128,7 @@ async def send_email_otp(
 @router.post("/2fa/verify", response_model=TwoFAVerifyResponse)
 async def verify_2fa(
     request: Request,
+    response: Response,
     body: TwoFAVerifyRequest,
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> TwoFAVerifyResponse:
@@ -1238,10 +1238,7 @@ async def verify_2fa(
         await db.commit()
         await clear_failed_attempts(db, username)
 
-        access_token = create_access_token(
-            data={"sub": user.username},
-            expires_delta=timedelta(minutes=await resolve_session_max_minutes(db)),
-        )
+        access_token = await issue_login_token(db, request, response, user.username)
         result = await db.execute(select(User).where(User.id == user.id).options(selectinload(User.groups)))
         user = result.scalar_one()
         return TwoFAVerifyResponse(access_token=access_token, token_type="bearer", user=_user_to_response(user))
@@ -1254,10 +1251,7 @@ async def verify_2fa(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired pre-auth token")
     await clear_failed_attempts(db, username)
 
-    access_token = create_access_token(
-        data={"sub": user.username},
-        expires_delta=timedelta(minutes=await resolve_session_max_minutes(db)),
-    )
+    access_token = await issue_login_token(db, request, response, user.username)
 
     # Reload with groups for permission calculation
     result = await db.execute(select(User).where(User.id == user.id).options(selectinload(User.groups)))
@@ -2272,10 +2266,7 @@ async def oidc_exchange(
             user=_user_to_response(user),
         )
 
-    access_token = create_access_token(
-        data={"sub": user.username},
-        expires_delta=timedelta(minutes=await resolve_session_max_minutes(db)),
-    )
+    access_token = await issue_login_token(db, raw_request, response, user.username)
 
     return LoginResponse(
         access_token=access_token,

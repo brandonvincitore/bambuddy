@@ -1,3 +1,4 @@
+import { workshopPageSize, type AttemptFeedback, type MakeRequest, type RequestAction, type WorkshopModel } from './workshop';
 import type { KProfileWriteResult } from '../utils/kprofileWrite';
 import type { BambuCatalogColor } from '../utils/colors';
 import type { ArchivePlatesResponse, LibraryFilePlatesResponse, MixedFilament } from '../types/plates';
@@ -29,37 +30,51 @@ export class ApiError extends Error {
   }
 }
 
-// Auth token storage
-// By default tokens are stored in sessionStorage (tab-scoped, cleared on close).
-// When the token originates from the ?token= URL param (kiosk bootstrap), it is
-// additionally persisted in localStorage so the kiosk survives page reloads.
-// 'persistent' also writes to localStorage so the token survives tab close
-// (used by Remember Me and the ?token= kiosk bootstrap).
-let authToken: string | null =
-  sessionStorage.getItem('auth_token') ?? localStorage.getItem('auth_token');
+// Browser logins use an HttpOnly cookie. Only the per-login CSRF marker
+// travels in Authorization and it lives in memory. Older servers and
+// SpoolBuddy kiosk API keys still use the existing bearer storage.
+function storedToken(storage: 'sessionStorage' | 'localStorage'): string | null {
+  try {
+    return window[storage].getItem('auth_token');
+  } catch {
+    return null; // Storage can be disabled independently of cookies.
+  }
+}
+
+let authToken: string | null = storedToken('sessionStorage') ?? storedToken('localStorage');
 
 export type TokenPersistence = 'session' | 'persistent';
 
+export function isBrowserSession(token: string | null): boolean {
+  return token?.startsWith('browser.') ?? false;
+}
+
 export function setAuthToken(token: string | null, persistence: TokenPersistence = 'session') {
+  const previous = authToken;
   authToken = token;
+  const browser = isBrowserSession(token);
   try {
-    if (token) {
+    if (token && !browser) {
       sessionStorage.setItem('auth_token', token);
     } else {
       sessionStorage.removeItem('auth_token');
     }
   } catch (err) {
-    // Storage unavailable (quota exceeded, private mode): in-memory token still works for this tab.
-    console.warn('setAuthToken: sessionStorage unavailable, token kept in-memory only', err);
+    console.warn('setAuthToken: sessionStorage unavailable', err);
   }
   try {
-    if (!token) {
+    if (browser) {
+      // Retire any earlier remembered bearer when switching to cookies.
       localStorage.removeItem('auth_token');
+    } else if (!token) {
+      // A response from an old tab must not remove a newer saved login.
+      const saved = localStorage.getItem('auth_token');
+      if (!saved || saved === previous) localStorage.removeItem('auth_token');
     } else if (persistence === 'persistent') {
       localStorage.setItem('auth_token', token);
     }
   } catch (err) {
-    console.warn('setAuthToken: localStorage operation failed', err);
+    console.warn('setAuthToken: localStorage unavailable', err);
   }
 }
 
@@ -169,9 +184,11 @@ async function request<T>(
     ...options.headers as Record<string, string>,
   };
 
-  // Add auth token if available
-  if (authToken) {
-    headers['Authorization'] = `Bearer ${authToken}`;
+  // A login or restore must work even when an old tab's marker no longer
+  // matches the cookie. Never let a late response expire a replacement login.
+  const sentToken = headers['X-Bambuddy-Session'] ? null : authToken;
+  if (sentToken) {
+    headers['Authorization'] = `Bearer ${sentToken}`;
   }
 
   const response = await fetch(`${API_BASE}${endpoint}`, {
@@ -213,10 +230,13 @@ async function request<T>(
 
     // Handle 401 Unauthorized - only clear token if it's actually invalid
     // Don't clear on "Authentication required" which might be a timing issue
-    if (response.status === 401) {
+    if (response.status === 401 && sentToken && sentToken === authToken) {
       const invalidTokenMessages = [
         'Could not validate credentials',
         'Token has expired',
+        'Token has been revoked',
+        'Token no longer valid',
+        'Invalid browser session',
         'User not found or inactive',
         'Invalid API key',
         'API key has expired',
@@ -1711,7 +1731,7 @@ export interface AppSettings {
   pipeline_max_copies: number;
   // Dark mode theme settings
   dark_style: 'classic' | 'glow' | 'vibrant';
-  dark_background: 'neutral' | 'warm' | 'cool' | 'oled' | 'slate' | 'forest';
+  dark_background: 'graphite' | 'neutral' | 'warm' | 'cool' | 'oled' | 'slate' | 'forest';
   dark_accent: 'green' | 'teal' | 'blue' | 'orange' | 'purple' | 'red';
   // Light mode theme settings
   light_style: 'classic' | 'glow' | 'vibrant';
@@ -3392,7 +3412,31 @@ export interface PrintBatch {
   plates: PrintBatchPlateProgress[];
 }
 
+/** A reviewed library plate. It has no queue position or scheduled start. */
+export interface PreparedPrint {
+  id: string;
+  created_at: string;
+  job_key: string;
+  title: string;
+  file_id: number;
+  file_hash: string;
+  plate_id: number;
+  printer_id: number;
+  revision: string;
+  source: string | null;
+  source_file_id: number | null;
+  summary: string | null;
+  warnings: string[];
+  filament: string | null;
+  grams: number | null;
+  seconds: number | null;
+  thread_id: string | null;
+  environment_id: string | null;
+  preview: 'model' | 'image' | 'unknown';
+}
+
 export interface PrintQueueItemCreate {
+  prepared_print_id?: string;
   printer_id?: number | null;  // null = unassigned
   target_model?: string | null;  // Target printer model (mutually exclusive with printer_id)
   target_location?: string | null;  // Target location filter (only used with target_model)
@@ -5591,6 +5635,7 @@ export interface TestSMTPResponse {
 
 export interface AdvancedAuthStatus {
   advanced_auth_enabled: boolean;
+  session_max_hours?: number;
   smtp_configured: boolean;
   // #1589: false hides the username/password form on the LoginPage; the env
   // var BAMBUDDY_LOCAL_LOGIN=true on the server flips this back to true so
@@ -5650,6 +5695,7 @@ export interface SetupResponse {
 }
 
 export interface AuthStatus {
+  browser_session?: string;
   auth_enabled: boolean;
   requires_setup: boolean;
 }
@@ -5774,7 +5820,24 @@ const foldersByArchiveBatch = batched(
   async (ids) => byId(await request<Record<string, LibraryFolder[]>>(`/bulk/archive-folders?${idsParam(ids)}`)),
 );
 
+export type PreviewSource = 'library' | 'archive';
+export interface PreviewPlate {
+  index: number;
+  gcode: boolean;
+  angle: boolean;
+  top: boolean;
+}
+
+function previewPath(source: PreviewSource, id: number) {
+  return `/${source === 'library' ? 'library/files' : 'archives'}/${id}/model-preview`;
+}
+
 export const api = {
+  getModelPreviewInfo: (source: PreviewSource, id: number, signal: AbortSignal) =>
+    request<{ plates: PreviewPlate[] }>(previewPath(source, id), { signal }),
+  getModelPreviewUrl: (source: PreviewSource, id: number, plate: number, view: 'model' | 'angle' | 'top') =>
+    `${API_BASE}${previewPath(source, id)}?plate=${plate}&view=${view}`,
+
   // Overlay branding
   getOverlayLogo: async (token: string | null, signal?: AbortSignal): Promise<Blob | null> => {
     const endpoint = token ? `/overlay-branding/logo?token=${encodeURIComponent(token)}` : '/settings/overlay-logo';
@@ -5803,20 +5866,24 @@ export const api = {
   deleteOverlayLogo: () => request<{ status: string }>('/settings/overlay-logo', { method: 'DELETE' }),
 
   // Authentication
-  getAuthStatus: () => request<AuthStatus>('/auth/status'),
+  getAuthStatus: () => request<AuthStatus>('/auth/status', {
+    headers: { 'X-Bambuddy-Session': 'restore' },
+  }),
   setupAuth: (data: SetupRequest) =>
     request<SetupResponse>('/auth/setup', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  login: (data: LoginRequest) =>
+  login: (data: LoginRequest, persistence: TokenPersistence = 'session') =>
     request<LoginResponse>('/auth/login', {
       method: 'POST',
+      headers: { 'X-Bambuddy-Session': persistence },
       body: JSON.stringify(data),
     }),
   logout: () =>
     request<{ message: string }>('/auth/logout', {
       method: 'POST',
+      keepalive: true,
     }),
   getCurrentUser: () => request<UserResponse>('/auth/me'),
   disableAuth: () =>
@@ -5923,9 +5990,10 @@ export const api = {
     }),
 
   // 2FA - verify (completes login)
-  verify2FA: (data: TwoFAVerifyRequest) =>
+  verify2FA: (data: TwoFAVerifyRequest, persistence: TokenPersistence = 'session') =>
     request<LoginResponse>('/auth/2fa/verify', {
       method: 'POST',
+      headers: { 'X-Bambuddy-Session': persistence },
       body: JSON.stringify(data),
     }),
 
@@ -5972,9 +6040,10 @@ export const api = {
     request<{ auth_url: string }>(`/auth/oidc/authorize/${providerId}`),
 
   // OIDC exchange token for JWT
-  exchangeOIDCToken: (oidcToken: string) =>
+  exchangeOIDCToken: (oidcToken: string, persistence: TokenPersistence = 'session') =>
     request<LoginResponse>('/auth/oidc/exchange', {
       method: 'POST',
+      headers: { 'X-Bambuddy-Session': persistence },
       body: JSON.stringify({ oidc_token: oidcToken }),
     }),
 
@@ -6868,14 +6937,15 @@ export const api = {
   // Photos
   getArchivePhotoUrl: (archiveId: number, filename: string) =>
     withMediaToken(`${API_BASE}/archives/${archiveId}/photos/${encodeURIComponent(filename)}`),
-  uploadArchivePhoto: async (archiveId: number, file: File): Promise<{ status: string; filename: string; photos: string[] }> => {
+  uploadArchivePhoto: async (archiveId: number, file: File, attemptId?: string): Promise<{ status: string; filename: string; photos: string[] }> => {
     const formData = new FormData();
     formData.append('file', file);
     const headers: Record<string, string> = {};
     if (authToken) {
       headers['Authorization'] = `Bearer ${authToken}`;
     }
-    const response = await fetch(`${API_BASE}/archives/${archiveId}/photos`, {
+    const scope = attemptId ? '?attempt_id=' + encodeURIComponent(attemptId) : '';
+    const response = await fetch(`${API_BASE}/archives/${archiveId}/photos${scope}`, {
       headers,
       method: 'POST',
       body: formData,
@@ -8526,8 +8596,9 @@ export const api = {
     }),
 
   // Camera
+  // A hung shared token request must not trap every subsequent camera reconnect.
   getCameraStreamToken: () =>
-    request<{ token: string }>('/printers/camera/stream-token', { method: 'POST' }),
+    request<{ token: string }>('/printers/camera/stream-token', { method: 'POST', signal: AbortSignal.timeout?.(12_000) }),
 
   // Media token (#3025) — the credential for thumbnails, plate previews,
   // timelapses, cover images and link icons. Minted behind plain auth rather
@@ -8984,6 +9055,28 @@ export const api = {
     request<void>(`/library/variant-groups/${groupId}/members/${fileId}`, { method: 'DELETE' }),
 
   getLibraryFile: (id: number) => request<LibraryFile>(`/library/files/${id}`),
+  getWorkshopHistory: (printer: number, offset = 0, job?: string) =>
+    request<WorkshopModel[]>(`/library/workshop/history?printer_id=${printer}&limit=${workshopPageSize}&offset=${offset}` +
+      (job == null ? '' : '&job_key=' + encodeURIComponent(job))),
+  getMakeRequests: (printer: number, offset = 0) =>
+    request<MakeRequest[]>(`/library/workshop/requests?printer_id=${printer}&limit=${workshopPageSize}&offset=${offset}`),
+  createMakeRequest: (input: { printer_id: number; prompt: string; source_url?: string }) =>
+    request<MakeRequest>('/library/workshop/requests', { method: 'POST', body: JSON.stringify(input) }),
+  updateMakeRequest: ({ id, event_id }: MakeRequest, change: RequestAction) =>
+    request<MakeRequest>(`/library/workshop/requests/${encodeURIComponent(id)}/${change.action}`, {
+      method: 'POST',
+      body: JSON.stringify(change.action === 'reply' ? { event_id, answer: change.answer } : { event_id }),
+    }),
+  saveAttemptFeedback: (id: string, input: Pick<AttemptFeedback, 'rating' | 'notes'>) =>
+    request<AttemptFeedback>(`/library/workshop/attempts/${encodeURIComponent(id)}/feedback`, {
+      method: 'PUT', body: JSON.stringify(input),
+    }),
+
+  getPreparedPrints: () => request<PreparedPrint[]>('/library/prepared-prints'),
+  getPreparedPrint: (id: string) =>
+    request<PreparedPrint>(`/library/prepared-prints/${encodeURIComponent(id)}`),
+  dismissPreparedPrint: (id: string) =>
+    request<void>(`/library/prepared-prints/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   uploadLibraryFile: async (
     file: File,
     folderId?: number | null,

@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { api } from '../api/client';
 import { ConfirmModal } from './ConfirmModal';
-import { useRfidDialog } from '../hooks/useRfidDialog';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 import { Card } from './Card';
 import { Button } from './Button';
 import { SpoolLinkPicker } from './SpoolLinkPicker';
@@ -54,7 +54,7 @@ export function UnknownSpoolModal({ prompt, isPending, canLink = false, canAdd =
     [spools, prompt],
   );
 
-  const dialog = useRfidDialog(!!prompt && linkable, isPending, onCancel);
+  const dialog = useDialogFocus(!!prompt && linkable, isPending, onCancel);
   const chosen = !isError && choices.some(({ spool }) => spool.id === selectedId) ? selectedId : null;
   if (!prompt) return null;
 

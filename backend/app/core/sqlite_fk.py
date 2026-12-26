@@ -40,6 +40,16 @@ logger = logging.getLogger(__name__)
 # (child table, child column) whose ON DELETE rule is applied on SQLite.
 APPLIED: frozenset[tuple[str, str]] = frozenset(
     {
+        # Workshop links must not follow reused row ids.
+        ("prepared_prints", "file_id"),
+        ("prepared_prints", "printer_id"),
+        ("prepared_prints", "owner_id"),
+        ("workshop_requests", "owner_id"),
+        ("workshop_requests", "printer_id"),
+        ("workshop_requests", "prepared_id"),
+        ("workshop_attempts", "queue_id"),
+        ("workshop_attempts", "run_id"),
+        ("workshop_attempts", "preparation_id"),
         # print_archives
         ("active_print_spoolman", "archive_id"),
         ("archive_aliases", "archive_id"),

@@ -1,4 +1,5 @@
 
+import type { ReactNode } from 'react';
 import type { Printer, SpoolKProfile } from '../../api/client';
 
 // Which operation the spool form is performing. Lives here (rather than in
@@ -192,12 +193,15 @@ export interface ColorPreset {
 
 // Section props base
 export interface SectionProps {
+  personal?: boolean;
   formData: SpoolFormData;
   updateField: <K extends keyof SpoolFormData>(key: K, value: SpoolFormData[K]) => void;
 }
 
 // Filament section props
 export interface FilamentSectionProps extends SectionProps {
+  /** Shortcuts below a spool’s label weight, before optional slicer details. */
+  children?: ReactNode;
   cloudAuthenticated: boolean;
   loadingCloudPresets: boolean;
   presetInputValue: string;

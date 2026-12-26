@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { ReactNode, MouseEvent, HTMLAttributes } from 'react';
+import type { ReactNode, MouseEvent, HTMLAttributes, Ref } from 'react';
 
 type CardDensity = 'normal' | 'dense';
 
@@ -10,6 +10,7 @@ export function CardDensityProvider({ density, children }: { density: CardDensit
 }
 
 interface CardProps extends HTMLAttributes<HTMLDivElement> {
+  ref?: Ref<HTMLDivElement>;
   children: ReactNode;
   className?: string;
   onClick?: (e: MouseEvent) => void;
@@ -40,7 +41,7 @@ export function CardHeader({ children, className = '', dense }: CardSectionProps
   const isDense = dense ?? ctxDense;
   const padding = isDense ? 'px-4 py-2.5' : 'px-6 py-4';
   return (
-    <div className={`${padding} border-b border-bambu-dark-tertiary ${className}`}>
+    <div className={`app-card-header ${padding} border-b border-bambu-dark-tertiary ${className}`}>
       {children}
     </div>
   );
@@ -50,5 +51,5 @@ export function CardContent({ children, className = '', dense }: CardSectionProp
   const ctxDense = useContext(CardDensityContext) === 'dense';
   const isDense = dense ?? ctxDense;
   const padding = isDense ? 'p-4' : 'p-6';
-  return <div className={`${padding} ${className}`}>{children}</div>;
+  return <div className={`app-card-content ${padding} ${className}`}>{children}</div>;
 }

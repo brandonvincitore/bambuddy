@@ -1,5 +1,6 @@
 import type { LibraryFileListItem } from '../../api/client';
 import { parseUTCDate } from '../../utils/date';
+import { isSlicedLibraryFile } from '../../utils/libraryFiles';
 
 export type SortField = 'name' | 'date' | 'size' | 'type' | 'prints';
 export type SortDirection = 'asc' | 'desc';
@@ -8,6 +9,8 @@ export interface FileFilterOptions {
   query?: string;
   filterType: string;
   filterUsername: string;
+  printedOnly?: boolean;
+  slicedOnly?: boolean;
 }
 
 export interface FileSortOptions {
@@ -42,6 +45,9 @@ export function filterFiles(files: LibraryFileListItem[], opts: FileFilterOption
   if (opts.filterType !== 'all') {
     result = result.filter((f) => f.file_type === opts.filterType);
   }
+
+  if (opts.printedOnly) result = result.filter((f) => f.print_count > 0);
+  if (opts.slicedOnly) result = result.filter(isSlicedLibraryFile);
 
   const userQuery = opts.filterUsername.trim().toLowerCase();
   if (userQuery) {

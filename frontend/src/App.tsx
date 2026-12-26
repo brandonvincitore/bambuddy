@@ -169,6 +169,17 @@ export function PermissionRoute({ permission, children }: { permission: string |
   return <>{children}</>;
 }
 
+// Standalone media mounts can make one-shot requests as soon as they render.
+// Let a scoped overlay link work independently of the browser session.
+function MediaRoute({ children, overlay }: { children: ReactNode; overlay?: boolean }) {
+  const { loading, authUnconfirmed } = useAuth();
+  const { search } = useLocation();
+  if (overlay && new URLSearchParams(search).get('token')) return <>{children}</>;
+  if (loading) return <PageLoading fullScreen />;
+  if (authUnconfirmed) return <AuthRetrying />;
+  return <>{children}</>;
+}
+
 function SetupRoute({ children }: { children: React.ReactNode }) {
   const { authEnabled, loading } = useAuth();
   const { t } = useTranslation();
@@ -219,10 +230,10 @@ function App() {
                 <Route path="/connect/authorize" element={<ProtectedRoute><ConnectAuthorizePage /></ProtectedRoute>} />
 
                 {/* Camera page - standalone, no layout, no WebSocket (doesn't need real-time updates) */}
-                <Route path="/camera/:printerId" element={<CameraPage />} />
+                <Route path="/camera/:printerId" element={<MediaRoute><CameraPage /></MediaRoute>} />
 
                 {/* Stream overlay page - standalone for OBS/streaming embeds, no auth required */}
-                <Route path="/overlay/:printerId" element={<StreamOverlayPage />} />
+                <Route path="/overlay/:printerId" element={<MediaRoute overlay><StreamOverlayPage /></MediaRoute>} />
 
                 {/* Cam Wall on its own URL (#2531). Outside ProtectedRoute because a
                     ?token= kiosk has no session to protect; the page itself sends a

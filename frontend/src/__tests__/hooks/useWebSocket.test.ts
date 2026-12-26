@@ -334,11 +334,12 @@ describe('useWebSocket hook', () => {
 
       // Advance timers to trigger debounced invalidation (3000ms delay + 500ms between each)
       await act(async () => {
-        vi.advanceTimersByTime(4000);
+        vi.advanceTimersByTime(4500);
       });
 
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['archives'] });
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['archiveStats'] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['archivesSlim'] });
 
       vi.useRealTimers();
       vi.unstubAllGlobals();
@@ -410,6 +411,7 @@ describe('useWebSocket hook', () => {
 
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['archives'] });
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['archiveStats'] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['archivesSlim'] });
 
       vi.useRealTimers();
       vi.unstubAllGlobals();
@@ -632,6 +634,7 @@ describe('useWebSocket hook', () => {
 
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['inventory-spools'] });
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['spool-assignments'] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['printer-inventory-remain'] });
 
       vi.useRealTimers();
       vi.unstubAllGlobals();

@@ -6,6 +6,7 @@ import { formatDate } from '../../utils/date';
 import { formatFileSize } from '../../utils/file';
 import type { GroupRow } from '../../pages/fileManager/variantGroups';
 import { VariantGroupActionStrip } from './VariantGroupActionStrip';
+import { ModelThumbnail } from '../ModelThumbnail';
 import { VariantMemberLine } from './VariantMemberLine';
 import { VariantSelectionBox } from './VariantSelectionBox';
 import { groupSelection } from '../../pages/fileManager/variantSelection';
@@ -39,6 +40,7 @@ export function VariantGroupListRow({
   const panelId = useId();
 
   const first = row.thumbnailFile;
+  const preview = memberActions.previewItem(first);
   const { count: selectedCount, total: selectableCount } = groupSelection(row, selectedIds);
   const highlighted = highlightedFileId !== null && row.members.some((m) => m.id === highlightedFileId);
   const version = thumbnailVersions[first.id];
@@ -73,7 +75,12 @@ export function VariantGroupListRow({
           onToggle={() => onToggleSelect(row)}
         />
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded bg-bambu-dark flex-shrink-0 overflow-hidden flex items-center justify-center">
+          <ModelThumbnail
+            name={first.print_name || first.filename}
+            label={preview?.label}
+            onPreview={preview?.disabled ? undefined : preview?.onClick}
+            className="w-10 h-10 rounded bg-bambu-dark flex-shrink-0 overflow-hidden flex items-center justify-center"
+          >
             {first.thumbnail_path ? (
               <img
                 src={`${thumbUrl}${version ? (thumbUrl.includes('?') ? '&' : '?') + `v=${version}` : ''}`}
@@ -84,7 +91,7 @@ export function VariantGroupListRow({
             ) : (
               <Layers className="w-5 h-5 text-bambu-gray/50" />
             )}
-          </div>
+          </ModelThumbnail>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 min-w-0">
               <button

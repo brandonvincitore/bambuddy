@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { ProjectListItem, ProjectCreate, ProjectUpdate, ProjectImport, Permission } from '../api/client';
+import { WorkspaceTools } from '../components/workspace/WorkspaceTools';
 import { LabelTemplatePickerModal, type ProjectForLabel } from '../components/LabelTemplatePickerModal';
 import { Button } from '../components/Button';
 import { ConfirmModal } from '../components/ConfirmModal';
@@ -1281,24 +1282,6 @@ export function ProjectsPage() {
         </div>
         <div className="flex gap-2">
           <Button
-            variant="secondary"
-            onClick={handleImportClick}
-            disabled={!hasPermission('projects:create')}
-            title={!hasPermission('projects:create') ? t('projects.noImportPermission') : t('projects.importProject')}
-          >
-            <Upload className="w-4 h-4 mr-2" />
-            {t('projects.import')}
-          </Button>
-          <Button
-            variant="secondary"
-            onClick={handleExportAll}
-            disabled={!hasPermission('projects:read')}
-            title={!hasPermission('projects:read') ? t('projects.noExportPermission') : t('projects.exportAll')}
-          >
-            <Download className="w-4 h-4 mr-2" />
-            {t('projects.export')}
-          </Button>
-          <Button
             onClick={() => setShowModal(true)}
             className="sm:w-auto w-full"
             disabled={!hasPermission('projects:create')}
@@ -1307,12 +1290,32 @@ export function ProjectsPage() {
             <Plus className="w-4 h-4 mr-2" />
             {t('projects.newProject')}
           </Button>
+          <WorkspaceTools>
+            <Button
+              variant="secondary"
+              onClick={handleImportClick}
+              disabled={!hasPermission('projects:create')}
+              title={!hasPermission('projects:create') ? t('projects.noImportPermission') : t('projects.importProject')}
+            >
+              <Upload className="w-4 h-4 mr-2" />
+              {t('projects.import')}
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={handleExportAll}
+              disabled={!hasPermission('projects:read')}
+              title={!hasPermission('projects:read') ? t('projects.noExportPermission') : t('projects.exportAll')}
+            >
+              <Download className="w-4 h-4 mr-2" />
+              {t('projects.export')}
+            </Button>
+          </WorkspaceTools>
         </div>
       </div>
 
       {/* Filter tabs */}
       <div className="flex flex-wrap items-center gap-3">
-        <div className="flex gap-1 p-1 bg-bambu-dark rounded-xl w-fit">
+        <div className="ws-project-tabs flex gap-1 p-1 bg-bambu-dark rounded-xl w-fit max-w-full overflow-x-auto">
           {[
             { key: 'active', label: t('projects.statusActive'), icon: Clock },
             { key: 'completed', label: t('projects.statusCompleted'), icon: CheckCircle2 },
@@ -1321,6 +1324,7 @@ export function ProjectsPage() {
           ].map(({ key, label, icon: Icon }) => (
             <button
               key={key}
+              aria-pressed={statusFilter === key}
               onClick={() => setStatusFilter(key)}
               className={`flex items-center gap-2 px-4 py-2 text-sm rounded-lg transition-all ${
                 statusFilter === key

@@ -15,11 +15,13 @@ from collections.abc import AsyncGenerator
 from typing import Annotated
 
 import anyio.lowlevel
+import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.types import Send
 
 from backend.app.core import database
 from backend.app.core.auth import (
@@ -36,6 +38,7 @@ from backend.app.core.permissions import Permission
 from backend.app.models.api_key import APIKey
 from backend.app.models.printer import Printer
 from backend.app.models.user import User
+from backend.app.services import camera_webrtc
 from backend.app.services.camera import (
     capture_camera_frame,
     close_tls_proxy,
@@ -46,6 +49,7 @@ from backend.app.services.camera import (
     is_chamber_image_model,
     read_next_chamber_frame,
     rtsp_socket_timeout_flag,
+    supports_rtsp,
     test_camera_connection,
 )
 from backend.app.services.camera_fanout import (
@@ -695,8 +699,7 @@ async def generate_rtsp_mjpeg_stream(
         str(profile.probesize),
         "-analyzeduration",
         str(profile.analyzeduration),
-        "-fflags",
-        "nobuffer",  # Reduce internal buffering
+        *camera_webrtc.probe_flags(printer_id, model),
         "-flags",
         "low_delay",  # Minimize decode latency
         *profile.extra_ffmpeg_input_args,
@@ -710,6 +713,7 @@ async def generate_rtsp_mjpeg_stream(
         str(fps),
         "-an",  # No audio
         "-",  # Output to stdout
+        *camera_webrtc.relay_output(printer_id),
     ]
 
     # Register disconnect event so stop endpoint can signal us
@@ -1217,6 +1221,225 @@ async def _external_upstream(
         logger.info("External camera stream ended for printer %s", printer_id)
 
 
+async def _subscribe_internal(printer: Printer, fps: int) -> tuple[MjpegBroadcaster, asyncio.Queue[bytes]]:
+    """One source and snapshot buffer across workspace, wall, and legacy viewers."""
+    printer_id = printer.id
+    # Validate FPS - A1/P1 models max out at ~5 FPS
+    if is_chamber_image_model(printer.model):
+        fps = min(max(fps, 1), 5)
+    else:
+        fps = min(max(fps, 1), 30)
+
+    # Choose the appropriate stream generator based on model
+    if is_chamber_image_model(printer.model):
+        stream_generator = generate_chamber_mjpeg_stream
+        logger.info("Using chamber image protocol for %s", printer.model)
+    else:
+        stream_generator = generate_rtsp_mjpeg_stream
+        logger.info("Using RTSP protocol for %s", printer.model)
+
+    # Track stream start time. Set only if absent so the value reflects when
+    # the SHARED upstream first started streaming, not when each new viewer
+    # attached — otherwise /camera/status would report stream_uptime jumping
+    # backward whenever a second viewer joins. The upstream generator's
+    # finally clears this entry when the upstream actually ends.
+    _stream_start_times.setdefault(printer_id, time.time())
+
+    # Fan-out broadcaster (#1089): one upstream connection per printer, shared
+    # across all viewers. Most Bambu printers only allow a single concurrent
+    # camera connection, so opening the same printer in two tabs would
+    # otherwise kick the first viewer off. The broadcaster owns the single
+    # upstream and the per-viewer disconnect handling.
+    #
+    # Note: the upstream's fps is fixed by the first viewer who creates the
+    # broadcaster. Concurrent viewers share that rate; new viewers after
+    # teardown create a fresh broadcaster at their requested fps.
+    fanout_key = f"printer-{printer_id}"
+    upstream_stream_id = _new_fanout_stream_id(printer_id)
+
+    def _factory(disconnect_event: asyncio.Event):
+        # Re-bind locals into the closure so the async generator below sees
+        # them — disconnect_event is owned by the broadcaster and signalled
+        # when the last subscriber leaves (after the grace window).
+        return stream_generator(
+            ip_address=printer.ip_address,
+            access_code=printer.access_code,
+            model=printer.model,
+            fps=fps,
+            stream_id=upstream_stream_id,
+            disconnect_event=disconnect_event,
+            printer_id=printer_id,
+        )
+
+    # Subscribe with a one-shot retry to close a tiny race: the grace-window
+    # teardown can flip the broadcaster to `stopped=True` between the registry
+    # lookup and our subscribe call. The retry forces the registry to mint a
+    # fresh broadcaster (since the now-stopped one is replaced), and the second
+    # subscribe is guaranteed to land on it before any teardown can fire.
+    broadcaster: MjpegBroadcaster = await get_or_create_broadcaster(fanout_key, _factory)
+    try:
+        queue = await broadcaster.subscribe()
+    except RuntimeError:
+        broadcaster = await get_or_create_broadcaster(fanout_key, _factory)
+        queue = await broadcaster.subscribe()
+    logger.info(
+        "Camera viewer attached to %s (subscribers=%d)",
+        fanout_key,
+        broadcaster.subscriber_count,
+    )
+
+    return broadcaster, queue
+
+
+async def _relay_printer(printer_id: int) -> Printer:
+    if not camera_webrtc.enabled():
+        raise HTTPException(status_code=404, detail="Camera relay not enabled")
+    async with database.async_session() as db:
+        printer = await get_printer_or_404(printer_id, db)
+    if printer.external_camera_enabled or not supports_rtsp(printer.model):
+        raise HTTPException(status_code=409, detail="Use the standard camera stream")
+    return printer
+
+
+async def _subscribe_relay(
+    printer: Printer, stack: contextlib.AsyncExitStack
+) -> tuple[MjpegBroadcaster, asyncio.Queue[bytes]]:
+    broadcaster, queue = await _subscribe_internal(printer, 8)
+    stack.push_async_callback(broadcaster.unsubscribe, queue)
+    await stack.enter_async_context(camera_light(printer, wait=False))
+    return broadcaster, queue
+
+
+@router.post("/{printer_id}/camera/webrtc")
+async def open_webrtc(
+    printer_id: int,
+    offer: camera_webrtc.Offer,
+    profile: camera_webrtc.Profile = "high",
+    opener: StreamOpener = RequireCameraStreamTokenIfAuthEnabled,
+):
+    printer = await _relay_printer(printer_id)
+
+    async with contextlib.AsyncExitStack() as stack:
+        client = await stack.enter_async_context(httpx.AsyncClient(trust_env=False, timeout=1.5))
+        peer = camera_webrtc.Peer(printer_id, opener, client)
+        broadcaster, queue = await _subscribe_relay(printer, stack)
+        try:
+            answer = await peer.negotiate(profile, offer, queue)
+        except (httpx.HTTPError, TimeoutError, KeyError, ValueError):
+            raise HTTPException(status_code=503, detail="Camera relay unavailable") from None
+
+        if broadcaster.stopped:
+            await peer.disconnect(broadcaster)
+            raise HTTPException(status_code=503, detail="Camera source closed")
+        peer.watch(stack.pop_all(), broadcaster, queue)
+        return {"id": str(peer.id), "sdp": answer, "profile": profile}
+
+
+@router.delete("/{printer_id}/camera/webrtc/{peer_id}", status_code=204)
+async def close_webrtc(
+    printer_id: int,
+    peer_id: uuid.UUID,
+    opener: StreamOpener = RequireCameraStreamTokenIfAuthEnabled,
+):
+    await camera_webrtc.stop(printer_id, peer_id, opener)
+    return Response(status_code=204)
+
+
+async def _fragmented_video(
+    printer: Printer, profile: camera_webrtc.Profile, ffmpeg: str
+) -> AsyncGenerator[bytes, None]:
+    """Hold one shared camera subscription and copy the local relay's H.264 stream."""
+    stack = contextlib.AsyncExitStack()
+    source = read = None
+    try:
+        broadcaster, queue = await _subscribe_relay(printer, stack)
+        async with asyncio.timeout(9), httpx.AsyncClient(trust_env=False, timeout=1.5) as client:
+            await camera_webrtc.wait_for_source(printer.id, client, queue)
+        if broadcaster.stopped:
+            return
+
+        source = asyncio.create_task(camera_webrtc.watch_source(broadcaster, queue))
+        # A disconnect during process creation must not strand a subprocess
+        # before its handle is available to the cleanup stack.
+        with anyio.CancelScope(shield=True):
+            process = await asyncio.create_subprocess_exec(
+                ffmpeg,
+                "-nostdin",
+                "-hide_banner",
+                "-nostats",
+                *FFMPEG_RTSP_LOGLEVEL,
+                *camera_webrtc.video_args(printer.id, profile, rtsp_socket_timeout_flag()),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            tail = _FfmpegStderrTail(process)
+            stack.push_async_callback(tail.aclose)
+            stack.push_async_callback(_terminate_ffmpeg, process)
+
+        assert process.stdout is not None
+        while not broadcaster.stopped:
+            read = asyncio.create_task(process.stdout.read(65536))
+            await asyncio.wait((source, read), timeout=8, return_when=asyncio.FIRST_COMPLETED)
+            if not read.done() or source.done() or broadcaster.stopped:
+                return
+            chunk = read.result()
+            if not chunk:
+                return
+            if tail.input_state is None and not await tail.wait_input_open(_FFMPEG_INPUT_OPEN_WAIT):
+                return
+            if tail.input_state != "open" or source.done() or broadcaster.stopped:
+                return
+            yield chunk
+    except (httpx.HTTPError, TimeoutError, OSError, ValueError):
+        logger.warning("Camera video relay unavailable for printer %s", printer.id)
+    finally:
+        with anyio.CancelScope(shield=True):
+            tasks = [task for task in (source, read) if task is not None]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await stack.aclose()
+
+
+class _VideoResponse(StreamingResponse):
+    """Delay HTTP 200 until FFmpeg produces data. Close even on a failed ASGI send."""
+
+    def __init__(self, chunks: AsyncGenerator[bytes, None]) -> None:
+        self.chunks = chunks
+        super().__init__(
+            chunks,
+            media_type="video/mp4",
+            headers={"Cache-Control": "private, no-store, no-transform", "X-Accel-Buffering": "no"},
+        )
+
+    async def stream_response(self, send: Send) -> None:
+        try:
+            chunk = await anext(self.chunks, None)
+            status = 200 if chunk is not None else 503
+            await send({"type": "http.response.start", "status": status, "headers": self.raw_headers})
+            while chunk is not None:
+                await send({"type": "http.response.body", "body": chunk, "more_body": True})
+                chunk = await anext(self.chunks, None)
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.chunks.aclose()
+
+
+@router.post("/{printer_id}/camera/video", response_class=StreamingResponse)
+async def open_video(
+    printer_id: int,
+    profile: camera_webrtc.Profile = "high",
+    opener: StreamOpener = RequireCameraStreamTokenIfAuthEnabled,
+):
+    """Serve a fragmented MP4 over the authenticated HTTP connection when ICE is unavailable."""
+    printer = await _relay_printer(printer_id)
+    ffmpeg = get_ffmpeg_path()
+    if not ffmpeg:
+        raise HTTPException(status_code=503, detail="Camera relay unavailable")
+    return _VideoResponse(_while_allowed(_fragmented_video(printer, profile, ffmpeg), opener, printer_id))
+
+
 @router.get("/{printer_id}/camera/stream")
 async def camera_stream(
     printer_id: int,
@@ -1360,69 +1583,8 @@ async def camera_stream(
             },
         )
 
-    # Validate FPS - A1/P1 models max out at ~5 FPS
-    if is_chamber_image_model(printer.model):
-        fps = min(max(fps, 1), 5)
-    else:
-        fps = min(max(fps, 1), 30)
-
-    # Choose the appropriate stream generator based on model
-    if is_chamber_image_model(printer.model):
-        stream_generator = generate_chamber_mjpeg_stream
-        logger.info("Using chamber image protocol for %s", printer.model)
-    else:
-        stream_generator = generate_rtsp_mjpeg_stream
-        logger.info("Using RTSP protocol for %s", printer.model)
-
-    # Track stream start time. Set only if absent so the value reflects when
-    # the SHARED upstream first started streaming, not when each new viewer
-    # attached — otherwise /camera/status would report stream_uptime jumping
-    # backward whenever a second viewer joins. The upstream generator's
-    # finally clears this entry when the upstream actually ends.
-    _stream_start_times.setdefault(printer_id, time.time())
-
-    # Fan-out broadcaster (#1089): one upstream connection per printer, shared
-    # across all viewers. Most Bambu printers only allow a single concurrent
-    # camera connection, so opening the same printer in two tabs would
-    # otherwise kick the first viewer off. The broadcaster owns the single
-    # upstream and the per-viewer disconnect handling.
-    #
-    # Note: the upstream's fps is fixed by the first viewer who creates the
-    # broadcaster. Concurrent viewers share that rate; new viewers after
-    # teardown create a fresh broadcaster at their requested fps.
-    fanout_key = f"printer-{printer_id}"
-    upstream_stream_id = _new_fanout_stream_id(printer_id)
-
-    def _factory(disconnect_event: asyncio.Event):
-        # Re-bind locals into the closure so the async generator below sees
-        # them — disconnect_event is owned by the broadcaster and signalled
-        # when the last subscriber leaves (after the grace window).
-        return stream_generator(
-            ip_address=printer.ip_address,
-            access_code=printer.access_code,
-            model=printer.model,
-            fps=fps,
-            stream_id=upstream_stream_id,
-            disconnect_event=disconnect_event,
-            printer_id=printer_id,
-        )
-
-    # Subscribe with a one-shot retry to close a tiny race: the grace-window
-    # teardown can flip the broadcaster to `stopped=True` between the registry
-    # lookup and our subscribe call. The retry forces the registry to mint a
-    # fresh broadcaster (since the now-stopped one is replaced), and the second
-    # subscribe is guaranteed to land on it before any teardown can fire.
-    broadcaster: MjpegBroadcaster = await get_or_create_broadcaster(fanout_key, _factory)
-    try:
-        queue = await broadcaster.subscribe()
-    except RuntimeError:
-        broadcaster = await get_or_create_broadcaster(fanout_key, _factory)
-        queue = await broadcaster.subscribe()
-    logger.info(
-        "Camera viewer attached to %s (subscribers=%d)",
-        fanout_key,
-        broadcaster.subscriber_count,
-    )
+    broadcaster, queue = await _subscribe_internal(printer, fps)
+    fanout_key = broadcaster.key
 
     async def _is_disconnected() -> bool:
         try:
@@ -1503,6 +1665,7 @@ async def forget_printer(printer_id: int) -> None:
     reuses it) would otherwise join the old printer's feed, and snapshots read
     its last frame.
     """
+    await camera_webrtc.forget_printer(printer_id)
     await _stop_printer_streams(printer_id)
     # External MJPEG and snapshot streams run no process the stop finds; they end
     # at their next frame once told to.

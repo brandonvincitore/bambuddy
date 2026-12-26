@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { useDialogFocus } from '../hooks/useDialogFocus';
+import { ScrollableModalOverlay } from './ScrollableModalOverlay';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { ThumbsUp, ThumbsDown, X, RotateCcw, ImageOff } from 'lucide-react';
@@ -80,6 +82,17 @@ export function ConfirmOutcomeDialog({ archiveId, runId, change = false, onClose
   // from nowhere (#1898).
   const sourceKey = verdictSourceKey(archive?.user_verdict_source);
 
+  const titleId = useId();
+  const reasonId = useId();
+  const dialog = useDialogFocus(!(showReprint && archive), verdictMutation.isPending, onClose);
+  const reject = useRef<HTMLButtonElement>(null);
+  const previouslyRejecting = useRef(false);
+  useEffect(() => {
+    if (rejecting) dialog.current?.querySelector('select')?.focus();
+    else if (previouslyRejecting.current) reject.current?.focus();
+    previouslyRejecting.current = rejecting;
+  }, [rejecting, dialog]);
+
   const handleGood = () => verdictMutation.mutate({ user_verdict: 'good' });
   const handleRejectSave = (reprint: boolean) => {
     verdictMutation.mutate(
@@ -109,22 +122,23 @@ export function ConfirmOutcomeDialog({ archiveId, runId, change = false, onClose
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" data-testid="confirm-outcome-dialog">
-      <div className="bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary w-full max-w-md overflow-hidden">
+    <ScrollableModalOverlay className="bg-black/60" data-testid="confirm-outcome-dialog">
+      <div ref={dialog} role="dialog" aria-labelledby={titleId} aria-modal="true" tabIndex={-1}
+        className="print-outcome bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary w-full max-w-md overflow-hidden outline-none">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-bambu-dark-tertiary">
-          <h3 className="text-white font-semibold">{change ? t('archivePage.changeOutcome') : t('confirmOutcome.title')}</h3>
-          <button onClick={onClose} className="text-bambu-gray hover:text-white transition-colors" title={t('common.close')}>
+          <h3 id={titleId} className="text-white font-semibold">{change ? t('archivePage.changeOutcome') : t('confirmOutcome.title')}</h3>
+          <button onClick={onClose} className="min-h-10 min-w-10 grid place-items-center rounded-lg text-bambu-gray hover:text-white transition-colors" title={t('common.close')}>
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Photo */}
-        <div className="bg-bambu-dark aspect-video flex items-center justify-center overflow-hidden">
+        <div className={`bg-bambu-dark flex items-center justify-center overflow-hidden ${photoUrl ? 'aspect-video max-h-[36dvh]' : 'py-5'}`}>
           {photoUrl ? (
             <img src={photoUrl} alt={name} className="w-full h-full object-contain" />
           ) : (
-            <div className="flex flex-col items-center gap-2 text-bambu-gray/60">
+            <div className="flex flex-col items-center gap-2 text-bambu-gray">
               <ImageOff className="w-10 h-10" />
               <span className="text-xs">{t('confirmOutcome.noPhoto')}</span>
             </div>
@@ -142,19 +156,20 @@ export function ConfirmOutcomeDialog({ archiveId, runId, change = false, onClose
                   : t('confirmOutcome.alreadyRejected')}
               </p>
               {sourceKey && (
-                <p className="text-xs text-bambu-gray/70 text-center mt-1" data-testid="verdict-source-hint">
+                <p className="text-xs text-bambu-gray text-center mt-1" data-testid="verdict-source-hint">
                   {t(sourceKey)}
                 </p>
               )}
             </>
           ) : !rejecting ? (
-            <div className="flex items-center justify-center gap-6 mt-3">
+            <div className="grid grid-cols-2 gap-3 mt-3">
               <button
                 type="button"
+                ref={reject}
                 onClick={() => setRejecting(true)}
                 disabled={verdictMutation.isPending}
                 aria-pressed={change ? verdict === 'reject' : undefined}
-                className={`flex flex-col items-center gap-1.5 px-6 py-3 rounded-xl border border-red-500/40 text-red-500 hover:bg-red-500/10 transition-colors ${change && verdict === 'reject' ? 'bg-red-500/10 ring-2 ring-red-500/60' : ''}`}
+                className={`flex flex-col items-center gap-1.5 px-2 py-3 rounded-xl border border-red-500/40 text-red-700 dark:text-red-400 hover:bg-red-500/10 transition-colors ${change && verdict === 'reject' ? 'bg-red-500/10 ring-2 ring-red-500/60' : ''}`}
               >
                 <ThumbsDown className="w-7 h-7" />
                 <span className="text-xs">{t('confirmOutcome.reject')}</span>
@@ -164,7 +179,7 @@ export function ConfirmOutcomeDialog({ archiveId, runId, change = false, onClose
                 onClick={handleGood}
                 disabled={verdictMutation.isPending}
                 aria-pressed={change ? verdict === 'good' : undefined}
-                className={`flex flex-col items-center gap-1.5 px-6 py-3 rounded-xl border border-bambu-green/50 text-bambu-green hover:bg-bambu-green/10 transition-colors ${change && verdict === 'good' ? 'bg-bambu-green/10 ring-2 ring-bambu-green/60' : ''}`}
+                className={`flex flex-col items-center gap-1.5 px-2 py-3 rounded-xl border border-bambu-green/50 text-green-800 dark:text-green-400 hover:bg-bambu-green/10 transition-colors ${change && verdict === 'good' ? 'bg-bambu-green/10 ring-2 ring-bambu-green/60' : ''}`}
               >
                 <ThumbsUp className="w-7 h-7" />
                 <span className="text-xs">{t('confirmOutcome.good')}</span>
@@ -172,8 +187,9 @@ export function ConfirmOutcomeDialog({ archiveId, runId, change = false, onClose
             </div>
           ) : (
             <div className="mt-3">
-              <label className="block text-xs text-bambu-gray mb-1">{t('confirmOutcome.rejectReason')}</label>
+              <label htmlFor={reasonId} className="block text-xs text-bambu-gray mb-1">{t('confirmOutcome.rejectReason')}</label>
               <select
+                id={reasonId}
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}
                 className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:outline-none focus:border-bambu-green"
@@ -188,7 +204,7 @@ export function ConfirmOutcomeDialog({ archiveId, runId, change = false, onClose
                   type="button"
                   onClick={() => handleRejectSave(false)}
                   disabled={verdictMutation.isPending}
-                  className="flex-1 px-3 py-2 rounded-lg bg-red-500/80 hover:bg-red-500 text-white text-sm transition-colors"
+                  className="flex-1 min-h-11 px-3 py-2 rounded-lg bg-red-700 hover:bg-red-800 text-white text-sm transition-colors"
                 >
                   {t('confirmOutcome.saveReject')}
                 </button>
@@ -205,7 +221,7 @@ export function ConfirmOutcomeDialog({ archiveId, runId, change = false, onClose
               <button
                 type="button"
                 onClick={() => setRejecting(false)}
-                className="w-full mt-2 text-xs text-bambu-gray hover:text-white transition-colors"
+                className="w-full mt-2 min-h-10 text-sm text-bambu-gray hover:text-white transition-colors"
               >
                 {t('common.back')}
               </button>
@@ -216,13 +232,13 @@ export function ConfirmOutcomeDialog({ archiveId, runId, change = false, onClose
             <button
               type="button"
               onClick={onClose}
-              className="w-full mt-4 text-xs text-bambu-gray hover:text-white transition-colors"
+              className="w-full mt-2 min-h-10 text-sm text-bambu-gray hover:text-white transition-colors"
             >
               {change ? t('common.cancel') : t('confirmOutcome.later')}
             </button>
           )}
         </div>
       </div>
-    </div>
+    </ScrollableModalOverlay>
   );
 }

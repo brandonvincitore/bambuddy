@@ -123,6 +123,7 @@ describe('location sensor readings — shared cache across pages', () => {
       defaultOptions: { queries: { retry: false, staleTime: 1000 * 60 }, mutations: { retry: false } },
     });
     server.use(
+      http.get('/api/v1/settings/spoolman', () => HttpResponse.json({ spoolman_enabled: 'false' })),
       http.get('/api/v1/inventory/spools', () => HttpResponse.json([mockSpool])),
       http.get('/api/v1/location-ha-sensors/', () => HttpResponse.json([mockSensor])),
       http.get('/api/v1/inventory/locations', () =>

@@ -22,12 +22,14 @@ import {
   filterFilamentsByNozzle,
 } from '../../utils/amsHelpers';
 import type { PrinterSelectorProps, AssignmentMode } from './types';
+import type { PrintSnapshot } from './usePrintSnapshots';
 import type { PrinterMappingResult, PerPrinterConfig } from '../../hooks/useMultiPrinterFilamentMapping';
 import type { FilamentRequirement, LoadedFilament } from '../../hooks/useFilamentMapping';
 
 interface PrinterSelectorWithMappingProps extends PrinterSelectorProps {
   /** Per-printer mapping results (only used when multiple printers selected) */
   printerMappingResults?: PrinterMappingResult[];
+  snapshots?: PrintSnapshot[];
   /** Filament requirements for the print */
   filamentReqs?: { filaments: FilamentRequirement[] };
   /** Callback to auto-configure a printer */
@@ -58,10 +60,12 @@ const AVAILABLE_STATES = new Set(['IDLE', 'FINISH', 'FAILED']);
  */
 function InlineMappingEditor({
   printerResult,
+  snapshot,
   filamentReqs,
   onUpdateConfig,
 }: {
   printerResult: PrinterMappingResult;
+  snapshot?: PrintSnapshot;
   filamentReqs: FilamentRequirement[];
   onUpdateConfig: (config: Partial<PerPrinterConfig>) => void;
 }) {
@@ -92,6 +96,7 @@ function InlineMappingEditor({
   const handleRefresh = async () => {
     setIsRefreshing(true);
     try {
+      if (snapshot) return await snapshot.refresh();
       await api.refreshPrinterStatus(printerResult.printerId);
       await new Promise((r) => setTimeout(r, 500));
       await queryClient.refetchQueries({ queryKey: ['printer-status', printerResult.printerId] });
@@ -148,7 +153,7 @@ function InlineMappingEditor({
           type="button"
           onClick={handleRefresh}
           className="flex items-center gap-1 px-2 py-0.5 text-xs rounded border border-bambu-gray/30 hover:border-bambu-gray hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray hover:text-white"
-          disabled={isRefreshing}
+          disabled={isRefreshing || snapshot?.isLoading}
         >
           <RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />
           <span>{t('printModal.reRead')}</span>
@@ -226,6 +231,7 @@ export function PrinterSelector({
   showInactive = false,
   disableBusy = false,
   printerMappingResults,
+  snapshots,
   filamentReqs,
   onAutoConfigurePrinter,
   onUpdatePrinterConfig,
@@ -400,12 +406,13 @@ export function PrinterSelector({
   };
 
   return (
-    <div className="space-y-2 mb-6">
+    <div className="ws-print-printers space-y-2 mb-6">
       {/* Assignment mode toggle (model vs specific printer) */}
       {modelAssignmentAvailable && (
-        <div className="flex gap-2 mb-4">
+        <div className="ws-print-assignment flex gap-2 mb-4">
           <button
             type="button"
+            aria-pressed={assignmentMode === 'printer'}
             onClick={() => {
               onAssignmentModeChange!('printer');
               onTargetModelChange!(null);
@@ -421,6 +428,7 @@ export function PrinterSelector({
           </button>
           <button
             type="button"
+            aria-pressed={assignmentMode === 'model'}
             onClick={() => {
               onAssignmentModeChange!('model');
               onMultiSelect([]);
@@ -587,9 +595,10 @@ export function PrinterSelector({
             {/* Printer selection button */}
             <button
               type="button"
+              aria-pressed={selected}
               onClick={() => handlePrinterClick(printer.id)}
               disabled={disabled}
-              className={`w-full flex items-center gap-3 p-3 rounded-lg border transition-colors ${
+              className={`ws-print-printer w-full flex items-center gap-3 p-3 rounded-lg border transition-colors ${
                 disabled
                   ? 'border-bambu-dark-tertiary bg-bambu-dark opacity-50 cursor-not-allowed'
                   : selected
@@ -614,7 +623,7 @@ export function PrinterSelector({
                   {!printer.is_active && <span className="text-bambu-gray text-xs ml-2">{t('printModal.printerSelector.inactive')}</span>}
                 </p>
                 <p className="text-xs text-bambu-gray">
-                  {printer.model || t('printModal.variants.unknownModel')} • {printer.ip_address}
+                  {printer.model || t('printModal.variants.unknownModel')}{printer.ip_address && ` • ${printer.ip_address}`}
                   {incompatible && (
                     <span className="text-red-600 dark:text-red-400">
                       {t('printModal.printerSelector.incompatibleGcodeSuffix', { model: slicedForModel })}
@@ -623,7 +632,7 @@ export function PrinterSelector({
                 </p>
               </div>
               {stateLabel && (
-                <span className={`text-xs px-2 py-0.5 rounded-full ${
+                <span data-busy={busy} className={`ws-print-state text-xs px-2 py-0.5 rounded-full ${
                   busy
                     ? 'bg-yellow-100 dark:bg-yellow-500/20 text-yellow-700 dark:text-yellow-400'
                     : 'bg-bambu-green/20 text-bambu-green'
@@ -647,7 +656,7 @@ export function PrinterSelector({
             </button>
 
             {/* Per-printer override checkbox + mapping (only when selected and multi-printer) */}
-            {selected && showMappingOptions && mappingResult && (
+            {selected && showMappingOptions && mappingResult && (!snapshots || mappingResult.status) && (
               <div className="ml-4 mt-2 mb-3">
                 {/* Override checkbox row */}
                 <div className="flex items-center gap-2">
@@ -700,6 +709,7 @@ export function PrinterSelector({
                 {hasOverride && (
                   <InlineMappingEditor
                     printerResult={mappingResult}
+                    snapshot={snapshots?.find(snapshot => snapshot.printerId === printer.id)}
                     filamentReqs={filamentReqs!.filaments}
                     onUpdateConfig={(config) => onUpdatePrinterConfig!(printer.id, config)}
                   />

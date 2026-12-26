@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import { screen, waitFor, fireEvent, within } from '@testing-library/react';
+import { screen, fireEvent, within } from '@testing-library/react';
 import { render } from '../utils';
 import InventoryPageRouter from '../../pages/InventoryPage';
 import { http, HttpResponse } from 'msw';
@@ -159,9 +159,7 @@ describe('InventoryPage — Print labels button (#2980)', () => {
 
   it('starts from the ticked spools', async () => {
     render(<InventoryPageRouter />);
-    await waitFor(() => expect(screen.getAllByText('PLA').length).toBeGreaterThan(0));
-
-    const rows = screen.getAllByRole('checkbox', { name: 'Select row' });
+    const rows = await screen.findAllByRole('checkbox', { name: 'Select row' });
     fireEvent.click(rows[1]);
 
     const panel = await openPickerFromToolbar();
@@ -170,7 +168,7 @@ describe('InventoryPage — Print labels button (#2980)', () => {
 
   it('starts from every shown spool when none is ticked', async () => {
     render(<InventoryPageRouter />);
-    await waitFor(() => expect(screen.getAllByText('PLA').length).toBeGreaterThan(0));
+    await screen.findAllByRole('checkbox', { name: 'Select row' });
 
     const panel = await openPickerFromToolbar();
     expect(within(panel).getByText(/2 selected/)).toBeInTheDocument();

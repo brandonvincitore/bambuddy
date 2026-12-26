@@ -481,6 +481,7 @@ export const handlers = [
   // Library
   // ========================================================================
 
+  http.get('/api/v1/library/prepared-prints', () => HttpResponse.json([])),
   http.get('/api/v1/library/stats', () => {
     return HttpResponse.json({
       total_files: 0,

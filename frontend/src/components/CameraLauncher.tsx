@@ -8,14 +8,15 @@ import { useAuth } from '../contexts/AuthContext';
 import { useEmbeddedCameras } from '../contexts/EmbeddedCameraContext';
 
 interface CameraLauncherProps {
-  /** Where the printer list opens: beside the Printers row of the sidebar, or down from the compact header. */
-  placement: 'side' | 'down';
+  /** The personal drawer has room to expand inline. Fleet uses a popover. */
+  placement: 'side' | 'down' | 'inline';
   /** Smaller on the sidebar's Printers row (xs in the collapsed sidebar); on that row's green when it is the current page. */
   size?: 'md' | 'sm' | 'xs';
   onAccent?: boolean;
   /** Controlled by the layout's keyboard shortcut when given. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  onCameraOpen?: () => void;
   className?: string;
 }
 
@@ -48,6 +49,7 @@ export function CameraLauncher({
   onAccent = false,
   open: openProp,
   onOpenChange,
+  onCameraOpen,
   className = '',
 }: CameraLauncherProps) {
   const { t } = useTranslation();
@@ -76,7 +78,7 @@ export function CameraLauncher({
   });
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open || placement === 'inline') return;
     const place = () => {
       if (buttonRef.current) setPosition(menuPosition(buttonRef.current.getBoundingClientRect(), placement));
     };
@@ -120,6 +122,57 @@ export function CameraLauncher({
 
   const openIds = new Set(openCameras.map(c => c.id));
 
+  const inline = placement === 'inline';
+  const menu = open && (
+    <div
+      ref={menuRef}
+      onBlur={onMenuBlur}
+      role="region"
+      aria-label={t('cameraLauncher.title')}
+      style={inline ? undefined : position}
+      className={inline ? 'ws-camera-choices' : 'fixed w-64 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl shadow-xl z-50'}
+    >
+      <div className="px-4 py-3 border-b border-bambu-dark-tertiary">
+        <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+          <Camera className="w-4 h-4 text-bambu-green" />
+          {t('cameraLauncher.title')}
+        </h3>
+      </div>
+      <div className="p-2 max-h-80 overflow-y-auto">
+        {isLoading ? (
+          <div className="flex items-center justify-center py-6">
+            <Loader2 className="w-5 h-5 text-bambu-gray animate-spin" />
+          </div>
+        ) : !printers || printers.length === 0 ? (
+          <p className="text-sm text-bambu-gray text-center py-4 px-2">{t('cameraLauncher.noPrinters')}</p>
+        ) : (
+          printers.map(printer => {
+            const isOpen = openIds.has(printer.id);
+            return (
+              <button
+                key={printer.id}
+                aria-pressed={isOpen}
+                onClick={() => {
+                  if (isOpen) {
+                    closeEmbeddedCamera(printer.id);
+                  } else {
+                    openEmbeddedCamera(printer.id, printer.name, 'app');
+                    setOpen(false);
+                    onCameraOpen?.();
+                  }
+                }}
+                className="w-full flex items-center justify-between gap-2 py-2 px-3 text-left text-sm text-white hover:bg-bambu-dark-tertiary rounded-lg transition-colors"
+                title={isOpen ? t('cameraLauncher.close') : t('cameraLauncher.open')}
+              >
+                <span className="truncate">{printer.name}</span>
+                {isOpen && <Check className="w-4 h-4 text-bambu-green flex-shrink-0" />}
+              </button>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
   return (
     <div ref={rootRef} className="relative">
       <button
@@ -136,56 +189,7 @@ export function CameraLauncher({
       >
         <Camera className={{ md: 'w-5 h-5', sm: 'w-4 h-4', xs: 'w-3 h-3' }[size]} />
       </button>
-      {open && createPortal(
-        <div
-          ref={menuRef}
-          onBlur={onMenuBlur}
-          role="region"
-          aria-label={t('cameraLauncher.title')}
-          style={position}
-          className="fixed w-64 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl shadow-xl z-50"
-        >
-          <div className="px-4 py-3 border-b border-bambu-dark-tertiary">
-            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-              <Camera className="w-4 h-4 text-bambu-green" />
-              {t('cameraLauncher.title')}
-            </h3>
-          </div>
-          <div className="p-2 max-h-80 overflow-y-auto">
-            {isLoading ? (
-              <div className="flex items-center justify-center py-6">
-                <Loader2 className="w-5 h-5 text-bambu-gray animate-spin" />
-              </div>
-            ) : !printers || printers.length === 0 ? (
-              <p className="text-sm text-bambu-gray text-center py-4 px-2">{t('cameraLauncher.noPrinters')}</p>
-            ) : (
-              printers.map(printer => {
-                const isOpen = openIds.has(printer.id);
-                return (
-                  <button
-                    key={printer.id}
-                    aria-pressed={isOpen}
-                    onClick={() => {
-                      if (isOpen) {
-                        closeEmbeddedCamera(printer.id);
-                      } else {
-                        openEmbeddedCamera(printer.id, printer.name, 'app');
-                        setOpen(false);
-                      }
-                    }}
-                    className="w-full flex items-center justify-between gap-2 py-2 px-3 text-left text-sm text-white hover:bg-bambu-dark-tertiary rounded-lg transition-colors"
-                    title={isOpen ? t('cameraLauncher.close') : t('cameraLauncher.open')}
-                  >
-                    <span className="truncate">{printer.name}</span>
-                    {isOpen && <Check className="w-4 h-4 text-bambu-green flex-shrink-0" />}
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>,
-        document.body,
-      )}
+      {inline ? menu : menu && createPortal(menu, document.body)}
     </div>
   );
 }

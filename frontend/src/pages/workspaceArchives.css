@@ -1,0 +1,174 @@
+/* The archive picker, calendar and log share a view switch even when no models remain. */
+.ws-main .ws-archive-header { flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+.ws-main .ws-archive-title { align-items: center; flex-wrap: wrap; gap: 10px 20px; }
+.ws-main .ws-archive-title p { font-size: 14px; line-height: 1.4; }
+.ws-main .ws-archive-views { margin: 0; padding: 3px; border-radius: 12px; background: var(--ws-card); }
+.ws-main .ws-archive-views button {
+  display: grid; place-items: center; width: 36px; min-height: 32px; padding: 0;
+  border-radius: 8px; color: var(--ws-muted); background: transparent;
+}
+.ws-main .ws-archive-views button:hover { background: var(--ws-bg); color: var(--ws-text); }
+.ws-main .ws-archive-views [aria-pressed=true] { background: var(--ws-tint); color: var(--ws-green); }
+.ws-main .ws-archive-views [aria-pressed=true] svg { stroke-width: 2.5; }
+.ws-main .ws-archive-actions { gap: 8px; }
+.ws-main .ws-archive-export > div { right: auto; left: 0; }
+.ws-main .ws-archive-filters { margin-bottom: 14px; border: 0; background: transparent; box-shadow: none; }
+.ws-main .ws-archive-filters > .app-card-content { padding: 0; }
+.ws-main .ws-archive-fields { flex-flow: row wrap; align-items: center; gap: 8px; font-size: 14px; }
+.ws-main .ws-archive-search { flex: 1 1 170px; min-width: 0; }
+.ws-main .ws-archive-search input { padding-block: 7px; padding-right: 34px; min-height: 38px; border-radius: 10px; }
+.ws-main .ws-archive-search button {
+  display: grid; place-items: center; position: absolute; inset: 0 0 0 auto; width: 38px; color: var(--ws-muted);
+}
+.ws-main .ws-archive-fields > button:not([data-variant]) {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 38px; max-width: 100%;
+  padding: 6px 12px; border: 1px solid var(--ws-line); border-radius: 10px;
+  color: var(--ws-text); background: var(--ws-card); font-weight: 550;
+}
+.ws-main .ws-archive-fields > button:is([aria-expanded=true],[aria-pressed=true],.ws-archive-refine:has(strong),:hover):not([data-variant]) {
+  color: var(--ws-green); background: var(--ws-tint);
+}
+.ws-main .ws-archive-fields strong {
+  display: grid; place-items: center; font-size: 12px; line-height: 1.3; border-radius: 10px;
+  background: var(--ws-fill); color: white; min-width: 18px; min-height: 18px; padding-inline: 4px;
+}
+.ws-main .ws-archive-options[hidden] { display: none; }
+.ws-main .ws-archive-options:not([hidden]) {
+  flex: 1 1 100%; flex-wrap: wrap; gap: 8px; order: 2; overflow: visible;
+  margin: 0; padding: 10px; border-radius: 12px; border: 1px solid var(--ws-line); background: var(--ws-card);
+}
+.ws-main .ws-archive-options > * { min-width: 0; max-width: 100%; margin: 0; }
+.ws-main .ws-archive-options > div > svg { display: none; }
+.ws-main .ws-archive-options :is(select,button) { padding: 6px 10px; min-height: 36px; border-radius: 9px; }
+.ws-main .ws-archive-options select { min-width: 0; max-width: 100%; color: var(--ws-text); background: var(--ws-bg); }
+.ws-main .ws-archive-options button span { display: inline; }
+.ws-main .ws-archive-colors { flex-wrap: wrap; gap: 8px; margin-top: 10px; padding: 0 6px; border: 0; }
+.ws-main .ws-archive-colors button { min-width: 30px; min-height: 30px; }
+.ws-main .ws-archive-colors button[aria-pressed=true] { outline: 2px solid var(--ws-green); outline-offset: 1px; }
+.ws-main .ws-archive-empty {
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  padding: clamp(38px, 8vw, 84px) 20px; text-align: center;
+}
+.ws-main .ws-archive-empty > svg { color: var(--ws-green); background: var(--ws-tint); width: 56px; height: 56px; padding: 14px; border-radius: 18px; }
+.ws-main .ws-archive-empty h2 { font-size: 19px; font-weight: 650; }
+.ws-main .ws-archive-empty p { color: var(--ws-muted); max-width: 42ch; line-height: 1.5; }
+.ws-main .ws-archive-empty a { padding: 9px; color: var(--ws-green); font-weight: 550; }
+.ws-main .ws-archive-empty a:hover { text-decoration: underline; }
+
+/* Look at the complete model, including its edges. Delete stays in the More menu. */
+.ws-main .ws-archive-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 265px), 1fr)); gap: 16px; }
+.ws-main .ws-archive-grid > [data-archive-id] { min-width: 0; }
+.ws-main .ws-archive-grid .app-card-content { padding: 12px 14px 14px; overflow-wrap: anywhere; }
+.ws-main .ws-archive-grid .ws-archive-cover { object-fit: contain; }
+.ws-main .ws-archive-grid .ws-archive-more { opacity: 1; }
+.ws-main .ws-archive-grid :is(.ws-archive-more,.ws-archive-star) {
+  display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px;
+}
+.ws-main .ws-archive-grid [data-archive-id]:has(> button[aria-pressed]) .ws-archive-more {
+  top: auto; bottom: 8px; left: 8px;
+}
+.ws-main .ws-archive-grid h3 { font-weight: 650; }
+.ws-main .ws-archive-name {
+  display: block; min-height: 28px; line-height: 28px; overflow: hidden; text-overflow: ellipsis;
+}
+.ws-main .ws-archive-name:focus-visible { outline-offset: -2px; }
+.ws-main .ws-archive-verdict {
+  min-height: 32px; font-size: 12px; font-weight: 600; padding-inline: 9px; border-radius: 8px;
+}
+.ws-main .ws-archive-grid .ws-archive-verdict { left: 50px; max-width: calc(100% - 100px); overflow-wrap: anywhere; }
+.ws-main .ws-archive-card-actions { gap: 6px; }
+.ws-main .ws-archive-card-actions [data-variant] { min-width: 36px; }
+.ws-main .ws-archive-card-actions svg { width: 15px; height: 15px; }
+.ws-main .ws-archive-card-actions [data-variant=primary] span,
+.ws-main .ws-archive-print-label { display: inline; }
+.ws-main .ws-archive-menu-action,
+.ws-main .ws-archive-source:disabled { display: none; }
+
+/* The fixed twelve-column fleet table cannot accommodate eight action buttons.
+   Keep print, slicer and media here. The existing More menu carries the rest. */
+.ws-main .ws-archive-list > div > :is(:first-child,[data-archive-id]) {
+  grid-template-columns: 76px minmax(0,1fr) 14% 116px 70px 218px; gap: 12px;
+}
+.ws-main .ws-archive-list > div > :is(:first-child,[data-archive-id]) > div { min-width: 0; grid-column: auto; overflow-wrap: anywhere; }
+.ws-main .ws-archive-list [data-archive-id] > div:first-child img { object-fit: contain; }
+.ws-main .ws-archive-list [data-archive-id] > div:nth-child(2) > div { flex-wrap: wrap; gap: 4px 7px; }
+.ws-main .ws-archive-list [data-archive-id] a { font-weight: 620; }
+.ws-main .ws-archive-row-actions > button { min-width: 36px; padding: 6px; }
+.ws-main .ws-archive-row-actions button:has(.ws-archive-print-label) {
+  padding-inline: 10px; border-radius: 9px; color: var(--ws-green); background: var(--ws-tint);
+}
+.ws-main .ws-archive-paging { flex-wrap: wrap; gap: 6px; }
+.ws-main .ws-archive-paging > div { flex-wrap: wrap; gap: 5px; }
+.ws-main .ws-archive-paging button { min-width: 32px; min-height: 36px; display: grid; place-items: center; }
+/* Reserve enough scroll space to reach the last row behind the batch controls. */
+.ws-main .ws-archives:has(> .ws-archive-selection) { padding-bottom: 120px; }
+.ws-main .ws-archive-selection {
+  width: max-content; max-width: calc(100% - 24px); gap: 8px; flex-wrap: wrap;
+  justify-content: center; border-radius: 14px; background: var(--ws-card);
+}
+.ws-main .ws-archive-selection > div { display: none; }
+.ws-main .ws-archive-selection > span { padding-inline: 8px; text-align: center; }
+@media (max-width: 1130px) {
+  .ws-main .ws-archive-list > div > :first-child { display: none; }
+  .ws-main .ws-archive-list > div > [data-archive-id] {
+    grid-template-columns: auto minmax(0,1fr) auto auto;
+    grid-template-areas: "cover name name actions" "cover printer date size";
+    gap: 5px 12px; padding: 12px;
+  }
+  .ws-main .ws-archive-list > div > [data-archive-id] > div:first-child { grid-area: cover; }
+  .ws-main .ws-archive-list > div > [data-archive-id] > div:nth-child(2) { grid-area: name; }
+  .ws-main .ws-archive-list > div > [data-archive-id] > div:nth-child(3) { grid-area: printer; }
+  .ws-main .ws-archive-list > div > [data-archive-id] > div:nth-child(4) { grid-area: date; }
+  .ws-main .ws-archive-list > div > [data-archive-id] > div:nth-child(5) { grid-area: size; }
+  .ws-main .ws-archive-list > div > [data-archive-id] > .ws-archive-row-actions { grid-area: actions; }
+  .ws-main .ws-archive-list [data-archive-id] > div:nth-child(n+3) { font-size: 13px; line-height: 1.4; }
+}
+@media (max-width: 760px) {
+  .ws-main .ws-archive-verdict { min-height: 38px; }
+  .ws-main .ws-archive-title { justify-content: space-between; gap: 8px; }
+  .ws-main .ws-archives:has(> .ws-archive-selection) { padding-bottom: 205px; }
+  .ws-main .ws-archive-selection {
+    display: grid; grid-template-columns: repeat(4,minmax(0,1fr));
+    width: min(490px,calc(100% - 20px)); max-height: 45dvh; overflow-y: auto; padding: 8px; gap: 5px;
+  }
+  .ws-main .ws-archive-selection > span { grid-column: span 2; font-size: 14px; }
+  .ws-main .ws-archive-selection > button {
+    flex-direction: column; padding: 5px 3px; font-size: 12px; line-height: 1.3;
+    min-height: 44px; height: 100%; gap: 3px; overflow-wrap: anywhere;
+  }
+  .ws-main .ws-archive-title > div:first-child { max-width: 100%; overflow-wrap: anywhere; }
+  .ws-main .ws-archive-views button { width: 41px; min-height: 38px; }
+  .ws-main .ws-archive-search { flex-basis: 102px; }
+  .ws-main .ws-archive-fields > button[aria-pressed] > svg { display: none; }
+  .ws-main .ws-archive-fields > button[aria-pressed] > span { display: inline; font-size: 13px; }
+  .ws-main .ws-archive-fields > button[aria-pressed] { overflow-wrap: anywhere; }
+  .ws-main .ws-archive-search input { min-height: 44px; font-size: 16px; padding-right: 12px; text-overflow: ellipsis; }
+  .ws-main .ws-archive-search:has(button) input { padding-right: 38px; }
+  .ws-main .ws-archive-fields > button:not([data-variant]) { min-height: 44px; padding-inline: 10px; }
+  .ws-main .ws-archive-options:not([hidden]) { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .ws-main .ws-archive-options :is(button,select) { min-height: 44px; padding-inline: 7px; text-align: start; }
+  .ws-main .ws-archive-options select { flex: 1; }
+  .ws-main .ws-archive-options button { gap: 6px; }
+  .ws-main .ws-archive-options button > svg { flex: none; }
+  .ws-main .ws-archive-card-actions [data-variant], .ws-main .ws-archive-row-actions [data-variant],
+  .ws-main .ws-archive-paging button { min-width: 42px; min-height: 44px; }
+  .ws-main .ws-archive-paging > div { justify-content: center; width: 100%; }
+  .ws-main .ws-archive-paging > span { flex: 1; text-align: center; }
+  .ws-main .ws-archive-grid > [data-archive-id] > button[aria-pressed],
+  .ws-main .ws-archive-list [data-archive-id] > div:first-child button { min-width: 36px; min-height: 40px; display: grid; place-items: center; }
+}
+@media (max-width: 590px) {
+  .ws-main .ws-archive-list > div > [data-archive-id] {
+    grid-template-areas: "cover name name name" "cover printer printer size" "date date actions actions";
+    gap: 5px 8px; padding: 10px 12px;
+  }
+  .ws-main .ws-archive-list [data-archive-id] > div:first-child { flex-direction: column; gap: 3px; }
+  .ws-main .ws-archive-list [data-archive-id] > div:first-child img { width: 50px; height: 50px; }
+}
+@media (max-width: 374px) {
+  .ws-main .ws-archive-views button { width: 35px; }
+  .ws-main .ws-archive-export > button > svg:not(.animate-spin) { display: none; }
+  .ws-main .ws-archive-fields .ws-archive-search { flex: 1 1 100%; }
+  .ws-main .ws-archive-print-label { display: none; }
+  .ws-main .ws-archive-options button span { overflow-wrap: anywhere; }
+}

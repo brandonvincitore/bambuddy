@@ -104,6 +104,7 @@ from backend.app.api.routes.maintenance import (
     maintenance_alert_values,
 )
 from backend.app.api.routes.support import init_debug_logging
+from backend.app.core.browser_session import bind_browser_session
 from backend.app.core.config import APP_VERSION, settings as app_settings
 from backend.app.core.database import async_session, engine, init_db
 from backend.app.core.static_assets import AssetStaticFiles
@@ -14229,6 +14230,10 @@ async def auth_middleware(request, call_next):
     # Only apply to API routes
     if not path.startswith("/api/"):
         return await call_next(request)
+
+    browser_error = bind_browser_session(request)
+    if browser_error is not None:
+        return browser_error
 
     # Allow public routes
     if path in PUBLIC_API_ROUTES:

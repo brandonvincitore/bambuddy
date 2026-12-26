@@ -1,0 +1,49 @@
+# Private relay for the optional workspace player. Run in Bambuddy's network
+# namespace. Set MTX_WEBRTCADDITIONALHOSTS to the host's reachable private IP.
+# Only ICE (8189) is published. All signaling goes through camera permissions.
+logLevel: warn
+udpMaxPayloadSize: 1200
+rtmp: false
+hls: false
+srt: false
+moq: false
+rtspAddress: 127.0.0.1:18554
+rtspTransports: [tcp]
+api: true
+apiAddress: 127.0.0.1:19997
+webrtcAddress: 127.0.0.1:18889
+webrtcLocalUDPAddress: :8189
+webrtcLocalTCPAddress: :8189
+webrtcIPsFromInterfaces: false
+webrtcICEServers2: []
+authInternalUsers:
+  - user: any
+    ips: ["127.0.0.1"]
+    permissions:
+      - action: api
+      - action: publish
+      - action: read
+pathDefaults:
+  overridePublisher: false
+  runOnDemandStartTimeout: 6s
+  runOnDemandCloseAfter: 2s
+paths:
+  "~^bb-([0-9]+)-high$": {}
+  "~^bb-([0-9]+)-balanced$":
+    runOnDemand: >-
+      ffmpeg -nostdin -hide_banner -loglevel error -rtsp_transport tcp
+      -analyzeduration 0 -probesize 32768 -threads 2
+      -i rtsp://127.0.0.1:18554/bb-$G1-high -an
+      -vf fps=15,scale=960:-2 -c:v libx264 -threads 2 -pix_fmt yuv420p
+      -preset veryfast -tune zerolatency -profile:v baseline
+      -g 15 -b:v 800k -maxrate 900k -bufsize 450k
+      -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:18554/$MTX_PATH
+  "~^bb-([0-9]+)-saver$":
+    runOnDemand: >-
+      ffmpeg -nostdin -hide_banner -loglevel error -rtsp_transport tcp
+      -analyzeduration 0 -probesize 32768 -threads 2
+      -i rtsp://127.0.0.1:18554/bb-$G1-high -an
+      -vf fps=10,scale=640:-2 -c:v libx264 -threads 2 -pix_fmt yuv420p
+      -preset veryfast -tune zerolatency -profile:v baseline
+      -g 10 -b:v 280k -maxrate 350k -bufsize 180k
+      -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:18554/$MTX_PATH

@@ -49,6 +49,21 @@ describe('FileUploadModal', () => {
       expect(screen.getByText('Upload Files')).toBeInTheDocument();
     });
 
+    it('keeps Close and Upload outside the scrolling options and long file list', async () => {
+      const files = ['kit.zip', 'Part.3mf', ...Array.from({ length: 10 }, (_, i) => `Part-${i}.stl`)];
+      render(<FileUploadModal {...defaultProps} initialFiles={files.map(name => new File(['part'], name))} />);
+      const dialog = screen.getByRole('dialog', { name: 'Upload Files' });
+      const upload = await screen.findByRole('button', { name: 'Upload (12)' });
+      expect(dialog).toHaveClass('flex', 'flex-col', 'max-h-full');
+      expect(screen.getByRole('button', { name: 'Close' }).parentElement).toHaveClass('shrink-0');
+      expect(upload.parentElement).toHaveClass('shrink-0');
+      const body = dialog.querySelector('.overflow-y-auto');
+      expect(body).toHaveClass('min-h-0');
+      expect(body).toContainElement(screen.getByText(/Preserve folder structure/));
+      expect(body).toContainElement(screen.getByRole('button', { name: 'Remove Part-9.stl' }));
+      expect(body).not.toContainElement(upload);
+    });
+
     it('renders drag and drop zone', () => {
       render(<FileUploadModal {...defaultProps} />);
       expect(screen.getByText(/Drag & drop/)).toBeInTheDocument();
@@ -310,7 +325,7 @@ describe('FileUploadModal', () => {
       });
     });
 
-    it('calls onFileUploaded with response data for each file', async () => {
+    it('calls onFileUploaded with response data for a single file', async () => {
       const onFileUploaded = vi.fn();
       const user = userEvent.setup();
       render(<FileUploadModal {...defaultProps} onFileUploaded={onFileUploaded} />);
@@ -364,6 +379,7 @@ describe('FileUploadModal', () => {
         expect(screen.getByText('Uploading...')).toBeInTheDocument();
         expect(document.querySelector('.animate-spin')).toBeInTheDocument();
       });
+      await waitFor(() => expect(defaultProps.onClose).toHaveBeenCalled());
     });
 
     it('shows error state on upload failure', async () => {
@@ -383,9 +399,62 @@ describe('FileUploadModal', () => {
       const uploadButton = screen.getByRole('button', { name: /Upload \(1\)/i });
       await user.click(uploadButton);
 
-      await waitFor(() => {
-        expect(defaultProps.onUploadComplete).toHaveBeenCalled();
-      });
+      expect(await screen.findByText('File too large')).toBeVisible();
+      expect(defaultProps.onUploadComplete).toHaveBeenCalled();
+      expect(defaultProps.onClose).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { action: 'Cancel', count: 1 },
+      { action: 'navigate', count: 1 },
+      { action: 'Cancel', count: 3 },
+      { action: 'Close', count: 3 },
+      { action: 'navigate', count: 3 },
+    ])('refreshes only the started upload when leaving a $count-file selection via $action', async ({ action, count }) => {
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const started = vi.fn();
+      server.use(http.post('/api/v1/library/files', async () => {
+        started();
+        await gate;
+        return HttpResponse.json({ id: 42, filename: 'Part.gcode.3mf', file_type: 'gcode.3mf' });
+      }));
+      const user = userEvent.setup();
+      const onFileUploaded = vi.fn();
+      const onBatchUploaded = vi.fn();
+      const files = Array.from({ length: count }, (_, i) => new File(['part'], `Part-${i}.gcode.3mf`));
+      const { unmount } = render(
+        <FileUploadModal {...defaultProps} onFileUploaded={onFileUploaded} onBatchUploaded={onBatchUploaded} initialFiles={files} />
+      );
+      await user.click(await screen.findByRole('button', { name: `Upload (${count})` }));
+      await waitFor(() => expect(started).toHaveBeenCalledTimes(1));
+      if (action === 'navigate') unmount();
+      else await user.click(screen.getByRole('button', { name: action }));
+      release();
+      await waitFor(() => expect(defaultProps.onUploadComplete).toHaveBeenCalledTimes(1));
+      expect(started).toHaveBeenCalledTimes(1);
+      expect(onFileUploaded).not.toHaveBeenCalled();
+      expect(onBatchUploaded).not.toHaveBeenCalled();
+      expect(defaultProps.onClose).toHaveBeenCalledTimes(action === 'navigate' ? 0 : 1);
+    });
+
+    it('keeps a partial batch open when only the first upload succeeded', async () => {
+      let index = 0;
+      server.use(http.post('/api/v1/library/files', () => {
+        if (index++ === 0) return HttpResponse.json({ id: 42, filename: 'Part.gcode.3mf', file_type: 'gcode.3mf' });
+        return HttpResponse.json({ detail: 'File too large' }, { status: 413 });
+      }));
+      const user = userEvent.setup();
+      const files = ['Part.gcode.3mf', 'Other.gcode.3mf'].map(name => new File(['part'], name));
+      const onFileUploaded = vi.fn();
+      const onBatchUploaded = vi.fn();
+      render(<FileUploadModal {...defaultProps} onFileUploaded={onFileUploaded} onBatchUploaded={onBatchUploaded} initialFiles={files} />);
+      await user.click(await screen.findByRole('button', { name: 'Upload (2)' }));
+      expect(await screen.findByText('File too large')).toBeVisible();
+      expect(defaultProps.onUploadComplete).toHaveBeenCalled();
+      expect(onFileUploaded).not.toHaveBeenCalled();
+      expect(onBatchUploaded).not.toHaveBeenCalled();
+      expect(defaultProps.onClose).not.toHaveBeenCalled();
     });
 
     it('closes modal after manual upload completes', async () => {

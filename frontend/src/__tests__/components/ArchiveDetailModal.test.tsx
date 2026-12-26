@@ -9,6 +9,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { Outlet, Route, Routes } from 'react-router-dom';
 import { http, HttpResponse } from 'msw';
 import { render } from '../utils';
 import { server } from '../mocks/server';
@@ -18,6 +19,10 @@ const NOFILE = 'No 3MF file available — the file could not be downloaded from 
 
 const navigate = vi.fn();
 const onClose = vi.fn();
+vi.mock('../../components/FinishedModelPreview', () => ({
+  FinishedModelPreview: ({ plateId, onClose }: { plateId: number; onClose: () => void }) =>
+    <button type="button" onClick={onClose}>Close preview of plate {plateId}</button>,
+}));
 let routeId = '5';
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual<typeof import('react-router-dom')>('react-router-dom');
@@ -103,6 +108,16 @@ const openRow = (id: number) => {
   fireEvent.click(within(row).getByRole('button', { expanded: false }));
   return row;
 };
+
+function renderPersonalArchive() {
+  return render(
+    <Routes>
+      <Route element={<Outlet context={{ active: true }} />}>
+        <Route path="*" element={<ArchiveDetailModal archiveId={5} onClose={onClose} />} />
+      </Route>
+    </Routes>,
+  );
+}
 
 const runs = [
   run({ id: 12, plate_id: 2, printer_name: 'B', status: 'failed', failure_reason: 'spaghetti', started_at: '2026-10-20T09:00:00Z', timelapse_path: 'archives/p/b.mp4', photos: ['finish_b.jpg'] }),
@@ -359,6 +374,18 @@ describe('ArchiveDetailModal', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it('opens the saved plate or a specific card and keeps Escape inside the preview', async () => {
+    render(<ArchiveDetailModal archiveId={5} onClose={onClose} />);
+    fireEvent.click(await screen.findByRole('button', { name: '3D Preview Planter' }));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Close preview of plate 2' }));
+    fireEvent.click(await screen.findByRole('button', { name: '3D Preview Plate 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close preview of plate 1' }));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('shows a larger cover on hover', async () => {
     server.use(http.get('/api/v1/archives/:id', () => HttpResponse.json({ ...archive, thumbnail_path: 'archives/p/thumb.png' })));
     const matchMedia = window.matchMedia;
@@ -537,6 +564,75 @@ describe('ArchiveDetailModal', () => {
     // and opens its details
     expect(within(item).getByText('brim lifted')).toBeInTheDocument();
     window.history.pushState({}, '', '/');
+  });
+
+  it('focuses the linked print in the workspace and honors reduced motion for it and plate shortcuts', async () => {
+    window.history.pushState({}, '', '/archives/5?run=11');
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
+    const original = window.matchMedia;
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({
+      ...original(query), matches: query === '(prefers-reduced-motion: reduce)',
+    }));
+    try {
+      renderPersonalArchive();
+      const linked = await screen.findByTestId('archive-run-11');
+      await waitFor(() => expect(within(linked).getByRole('button', { expanded: true })).toHaveFocus());
+      expect(scroll.mock.contexts.at(-1)).toBe(linked);
+      expect(scroll).toHaveBeenLastCalledWith({ behavior: 'instant', block: 'start' });
+      const plate = await screen.findByTestId('archive-plate-2');
+      fireEvent.click(within(plate).getByRole('button', { name: 'Show its prints' }));
+      const history = screen.getByRole('region', { name: 'Print history' });
+      expect(history).toHaveFocus();
+      expect(scroll.mock.contexts.at(-1)).toBe(history);
+      expect(scroll).toHaveBeenLastCalledWith({ behavior: 'instant', block: 'start' });
+      expect(screen.queryByTestId('archive-run-11')).toBeNull();
+      expect(screen.getByTestId('archive-run-12')).toBeInTheDocument();
+    } finally {
+      scroll.mockRestore();
+      media.mockRestore();
+      window.history.pushState({}, '', '/');
+    }
+  });
+
+  it('keeps file facts, print history, the return shortcut and close accessible in the workspace', async () => {
+    renderPersonalArchive();
+    const dialog = await screen.findByRole('dialog', { name: 'Planter' });
+    expect(dialog).toHaveFocus();
+    expect(within(dialog).getByText('planter.gcode.3mf')).toBeInTheDocument();
+    expect(within(dialog).getByText('Textured PEI Plate')).toBeInTheDocument();
+    expect(within(dialog).getByText('Two plates')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Print history' }));
+    expect(within(dialog).getByRole('region', { name: 'Print history' })).toHaveFocus();
+    dialog.scrollTo = vi.fn();
+    fireEvent.scroll(dialog, { target: { scrollTop: 220 } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'File · Planter' }));
+    expect(dialog.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
+    expect(dialog).toHaveFocus();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('explains missing files without hover and keeps outcome confirmation separate in the workspace', async () => {
+    server.use(
+      http.get('/api/v1/archives/:id', () => HttpResponse.json({ ...archive, file_path: null })),
+      http.get('/api/v1/archives/5/runs', () => HttpResponse.json({
+        items: [run({ id: 21, plate_id: 1, confirm_requested: true, filament_color: 'FF9900FF' })],
+        total: 1,
+      })),
+    );
+    renderPersonalArchive();
+    const row = await screen.findByTestId('archive-run-21');
+    expect(within(row).getByTitle('FF9900FF').style.backgroundColor).toBe('rgb(255, 153, 0)');
+    expect(screen.getByText(NOFILE)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Print' })).toBeDisabled();
+    openRow(21);
+    expect(screen.queryByTestId('confirm-outcome-dialog')).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: 'Set outcome' }));
+    const question = await screen.findByTestId('confirm-outcome-dialog');
+    fireEvent.click(within(question).getByRole('button', { name: 'Ask me later' }));
+    expect(screen.queryByTestId('confirm-outcome-dialog')).toBeNull();
+    expect(within(row).getByRole('button', { name: 'outcome?' })).toBeVisible();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('offers to try again when the archive could not be loaded', async () => {

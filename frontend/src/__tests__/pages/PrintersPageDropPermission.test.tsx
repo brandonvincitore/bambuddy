@@ -10,8 +10,8 @@
  * behind.
  */
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, waitFor, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
 
@@ -91,6 +91,48 @@ async function card(): Promise<HTMLElement> {
 }
 
 const gcode = () => new File(['G28\n'], 'part.gcode', { type: 'text/plain' });
+
+describe('PrintersPage — uploading a batch from a printer', () => {
+  beforeEach(() => {
+    window.history.replaceState(null, '', '/printers');
+    permissions.granted = ['library:upload', 'queue:create', 'library:read_own'];
+    uploads.length = 0;
+  });
+
+  afterEach(() => window.history.replaceState(null, '', '/'));
+
+  const chooseFiles = async (files: File[]) => {
+    fireEvent.click(within(await card()).getByRole('button', { name: 'Print' }));
+    await screen.findByText('Upload Files');
+    fireEvent.change(document.querySelector('input[type="file"][multiple]')!, { target: { files } });
+  };
+
+  it.each(['picker', 'drop'])('stores every file from a %s and opens Files without choosing one for print', async source => {
+    renderPage();
+    const files = [gcode(), new File(['PK'], 'another.3mf')];
+    if (source === 'picker') await chooseFiles(files);
+    else fireEvent.drop(await card(), { dataTransfer: { files } });
+    await waitFor(() => expect(window.location.pathname).toBe('/files'));
+    expect(uploads).toHaveLength(2);
+    expect(screen.queryByText('Print Job')).toBeNull();
+  });
+
+  it('acknowledges a batch without navigating users who cannot browse Files', async () => {
+    permissions.granted = ['library:upload', 'queue:create'];
+    renderPage();
+    fireEvent.drop(await card(), { dataTransfer: { files: [gcode(), gcode()] } });
+    expect(await screen.findByText('2 files uploaded')).toBeVisible();
+    expect(window.location.pathname).toBe('/printers');
+    expect(screen.queryByText('Print Job')).toBeNull();
+  });
+
+  it('still opens Print Job for a single file picked for this printer', async () => {
+    renderPage();
+    await chooseFiles([gcode()]);
+    expect(await screen.findByText('Print Job')).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/printers');
+  });
+});
 
 describe('PrintersPage — drop zone permissions (#2849)', () => {
   beforeEach(() => {

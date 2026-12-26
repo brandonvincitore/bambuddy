@@ -23,6 +23,8 @@ from sqlalchemy import delete, distinct, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from backend.app.api.model_preview import PreviewView, preview_response
+from backend.app.api.routes import workshop_history, workshop_make
 from backend.app.api.routes.cloud import resolve_api_key_cloud_owner
 from backend.app.api.routes.library_variants import (
     changeable_group_ids,
@@ -31,6 +33,7 @@ from backend.app.api.routes.library_variants import (
     resolve_variant_model,
     visible_members_query,
 )
+from backend.app.api.routes.prepared_prints import router as prepared_prints_router
 from backend.app.api.routes.print_queue import (
     _extract_filament_types_from_3mf,
     printed_plate_of_multi_plate_file,
@@ -186,6 +189,10 @@ from backend.app.utils.threemf_tools import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/library", tags=["library"])
+router.include_router(prepared_prints_router)
+router.include_router(workshop_history.router)
+router.include_router(workshop_make.router)
+router.include_router(workshop_make.relay)
 
 # Path of the embedded slicer config inside a BambuStudio/OrcaSlicer 3MF.
 _PROJECT_SETTINGS_PATH = "Metadata/project_settings.config"
@@ -3630,6 +3637,31 @@ async def add_files_to_queue(
     await announce_queue_jobs_added(db, [a.queue_item_id for a in added])
 
     return AddToQueueResponse(added=added, errors=errors)
+
+
+@router.get("/files/{file_id}/model-preview")
+async def get_library_file_model_preview(
+    file_id: int,
+    view: PreviewView = "info",
+    plate: int | None = Query(None, ge=1),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
+        require_ownership_permission(
+            Permission.LIBRARY_READ_ALL,
+            Permission.LIBRARY_READ_OWN,
+        )
+    ),
+):
+    """Preview an authorized library file without sending its G-code to the browser."""
+    user, can_read_all = auth_result
+    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
+    file = _ensure_library_file_visible(result.scalar_one_or_none(), user, can_read_all)
+    path = _resolve_source_disk_path(file)
+    if not path or not file.filename.lower().endswith(".3mf"):
+        raise HTTPException(404, "File not found")
+    # Give the connection back before waiting for the conversion worker.
+    await db.commit()
+    return await preview_response(path, plate, view)
 
 
 @router.get("/files/{file_id}/plates")

@@ -28,9 +28,12 @@ interface UploadFile {
 interface FileUploadModalProps {
   folderId: number | null;
   onClose: () => void;
+  /** Refresh the library even when a batch partially failed or was dismissed. */
   onUploadComplete: () => void;
-  /** Called after each file is successfully uploaded with its response data. Return a string to show an error and prevent modal from closing. */
+  /** Called for a single non-ZIP upload. Return an error to keep the dialog open. */
   onFileUploaded?: (file: LibraryFileUploadResponse) => string | void;
+  /** Called once when the whole multi-file selection succeeds. */
+  onBatchUploaded?: (count: number) => void;
   /** When true, automatically uploads the file as soon as it's added and closes the modal */
   autoUpload?: boolean;
   /** Validate files before adding. Return a string to reject with an error message. */
@@ -41,7 +44,7 @@ interface FileUploadModalProps {
   initialFiles?: File[];
 }
 
-export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUploaded, autoUpload, validateFile, accept, initialFiles }: FileUploadModalProps) {
+export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUploaded, onBatchUploaded, autoUpload, validateFile, accept, initialFiles }: FileUploadModalProps) {
   const { t } = useTranslation();
   const { hasPermission } = useAuth();
   // Marking files as clearing their plate needs the permission that confirms a cleared plate (#3576).
@@ -55,6 +58,18 @@ export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUpl
   const [clearsPlate, setClearsPlate] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const dismissed = useRef(false);
+  // A long upload can outlive its route. Refresh the library when it finishes
+  // without navigating away from whatever the user opened in the meantime.
+  useEffect(() => {
+    dismissed.current = false;
+    return () => { dismissed.current = true; };
+  }, []);
+
+  const dismiss = () => {
+    dismissed.current = true;
+    onClose();
+  };
 
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -84,8 +99,11 @@ export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUpl
 
   const uploadFiles = async (filesToUpload: UploadFile[]) => {
     setIsUploading(true);
+    let failed = filesToUpload.some(uf => uf.status === 'error');
 
     for (const uf of filesToUpload) {
+      // Let the current request finish, then refresh without sending the rest.
+      if (dismissed.current) break;
       if (uf.status !== 'pending') continue;
 
       updateFileStatus(uf.file, { status: 'uploading' });
@@ -93,14 +111,17 @@ export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUpl
       try {
         if (uf.isZip) {
           const result = await api.extractZipFile(uf.file, folderId, preserveZipStructure, createFolderFromZip, generateStlThumbnails, clearsPlate);
+          const rejected = result.errors.length > 0 && result.extracted === 0;
+          if (rejected) failed = true;
           updateFileStatus(uf.file, {
-            status: result.errors.length > 0 && result.extracted === 0 ? 'error' : 'success',
+            status: rejected ? 'error' : 'success',
             extractedCount: result.extracted,
             error: result.errors.length > 0 ? t('fileManager.zipFilesFailed', '{{count}} files failed', { count: result.errors.length }) : undefined,
           });
         } else {
           const result = await api.uploadLibraryFile(uf.file, folderId, generateStlThumbnails, clearsPlate);
           updateFileStatus(uf.file, { status: 'success' });
+          if (dismissed.current || filesToUpload.length !== 1) continue;
           const error = onFileUploaded?.(result);
           if (error) {
             setUploadError(error);
@@ -110,6 +131,7 @@ export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUpl
           }
         }
       } catch (err) {
+        failed = true;
         updateFileStatus(uf.file, {
           status: 'error',
           error: err instanceof Error ? err.message : t('fileManager.uploadFailed', 'Upload failed'),
@@ -123,16 +145,13 @@ export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUpl
     // needs to see the rejection message (e.g. "raw .gcode upload"), not
     // have the modal vanish before they can read it. Closing happens via
     // the X / Close button instead, after the user has seen what failed.
-    setFiles((prev) => {
-      const anyFailed = prev.some((f) => f.status === 'error');
-      if (!anyFailed) {
-        onClose();
-      }
-      return prev;
-    });
+    if (failed || dismissed.current) return;
+    if (filesToUpload.length > 1) onBatchUploaded?.(filesToUpload.length);
+    onClose();
   };
 
   const addFiles = (newFiles: File[]) => {
+    if (isUploading) return;
     setUploadError(null);
     if (validateFile) {
       for (const file of newFiles) {
@@ -179,23 +198,28 @@ export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUpl
   const allDone = files.length > 0 && pendingCount === 0 && !isUploading;
 
   return (
-    <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
-      <div className="bg-bambu-dark-secondary rounded-lg w-full max-w-lg border border-bambu-dark-tertiary">
-        <div className="p-4 border-b border-bambu-dark-tertiary flex items-center justify-between">
+    <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('fileManager.uploadFiles')}
+        className="flex flex-col max-h-full overflow-hidden bg-bambu-dark-secondary rounded-lg w-full max-w-lg border border-bambu-dark-tertiary"
+      >
+        <div className="shrink-0 pl-4 pr-2 py-2 border-b border-bambu-dark-tertiary flex items-center justify-between">
           <h2 className="text-lg font-semibold text-white">{t('fileManager.uploadFiles')}</h2>
-          <button onClick={onClose} className="p-1 hover:bg-bambu-dark rounded">
+          <button onClick={dismiss} aria-label={t('common.close')} className="grid place-items-center size-11 shrink-0 hover:bg-bambu-dark rounded-lg">
             <X className="w-5 h-5 text-bambu-gray" />
           </button>
         </div>
 
-        <div className="p-4 space-y-4">
+        <div className="min-h-0 overflow-y-auto overscroll-contain p-4 space-y-4">
           {/* Drop Zone */}
           <div
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
             onClick={() => fileInputRef.current?.click()}
-            className={`border-2 border-dashed rounded-lg p-8 text-center cursor-pointer transition-colors ${
+            className={`border-2 border-dashed rounded-lg p-4 sm:p-6 text-center cursor-pointer transition-colors ${
               isDragging
                 ? 'border-bambu-green bg-bambu-green/10'
                 : 'border-bambu-dark-tertiary hover:border-bambu-green/50'
@@ -212,6 +236,7 @@ export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUpl
           <input
             ref={fileInputRef}
             type="file"
+            disabled={isUploading}
             multiple
             accept={accept}
             className="hidden"
@@ -312,7 +337,7 @@ export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUpl
 
           {/* File List */}
           {files.length > 0 && (
-            <div className="max-h-48 overflow-y-auto space-y-2">
+            <div className="space-y-2">
               {files.map((uploadFile, index) => (
                 <div
                   key={index}
@@ -342,10 +367,11 @@ export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUpl
                       <p className="text-xs text-red-700 dark:text-red-400 mt-1 break-words">{uploadFile.error}</p>
                     )}
                   </div>
-                  {uploadFile.status === 'pending' && (
+                  {uploadFile.status === 'pending' && !isUploading && (
                     <button
                       onClick={() => removeFile(index)}
-                      className="p-1 hover:bg-bambu-dark-tertiary rounded"
+                      aria-label={`${t('common.remove')} ${uploadFile.file.name}`}
+                      className="grid place-items-center size-11 shrink-0 -my-1 -mr-1 hover:bg-bambu-dark-tertiary rounded-lg"
                     >
                       <X className="w-4 h-4 text-bambu-gray" />
                     </button>
@@ -377,23 +403,24 @@ export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUpl
           )}
         </div>
 
-        <div className="p-4 border-t border-bambu-dark-tertiary flex justify-end gap-2">
-          <Button variant="secondary" onClick={onClose}>
+        <div className="shrink-0 px-4 py-3 border-t border-bambu-dark-tertiary flex justify-end gap-2">
+          <Button className="!min-h-11" variant="secondary" onClick={dismiss}>
             {t('common.cancel')}
           </Button>
           {!allDone && (
             <Button
+              className="!min-h-11"
               onClick={() => uploadFiles(files)}
               disabled={pendingCount === 0 || isUploading}
             >
               {isUploading ? (
                 <>
-                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  <Loader2 className="w-4 h-4 animate-spin" />
                   {t('fileManager.uploading')}
                 </>
               ) : (
                 <>
-                  <Upload className="w-4 h-4 mr-2" />
+                  <Upload className="w-4 h-4" />
                   {t('common.upload')} {pendingCount > 0 ? `(${pendingCount})` : ''}
                 </>
               )}

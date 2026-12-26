@@ -4,8 +4,12 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
-import { useTheme } from '../contexts/ThemeContext';
-import { X, Mail, Shield, Smartphone, Key } from 'lucide-react';
+import { checkPasswordComplexity, passwordIssueLabels } from '../utils/password';
+import { useDialogFocus } from '../hooks/useDialogFocus';
+import { LoginArt } from '../components/workspace/LoginArt';
+import { WorkspaceMark } from '../components/workspace/WorkspaceMark';
+import '../components/workspace/entry.css';
+import { X, Mail, Shield, Smartphone, Key, Eye, EyeOff } from 'lucide-react';
 import { api, type LoginResponse, type OIDCProviderPublic, type TokenPersistence } from '../api/client';
 import { Card, CardHeader, CardContent } from '../components/Card';
 import { Button } from '../components/Button';
@@ -44,7 +48,16 @@ function sanitizeRedirectTarget(target: string | null | undefined): string | nul
   return target;
 }
 
-function stashPostLoginRedirect(target: string): void {
+// Keep shared drafts in the fragment, including over an OIDC round-trip.
+// No other fragment (in particular a login token) belongs in a return URL.
+function returnPath(state: { from?: { pathname?: string; search?: string; hash?: string } } | null) {
+  const from = state?.from;
+  if (!from?.pathname) return null;
+  const share = from.pathname === '/' && from.hash?.startsWith('#make=') ? from.hash : '';
+  return sanitizeRedirectTarget(from.pathname + (from.search ?? '') + share);
+}
+
+function stashPostLoginRedirect(target: string | null): void {
   const safe = sanitizeRedirectTarget(target);
   if (!safe) return;
   try {
@@ -108,34 +121,40 @@ function OIDCProviderButton({
   );
 }
 
+function SignInPanel({ children }: { children: React.ReactNode }) {
+  return (
+    <main className="ws-entry">
+      <div className="ws-entry-card">
+        <div className="ws-entry-scene"><LoginArt /></div>
+        <div className="ws-entry-body">{children}</div>
+      </div>
+    </main>
+  );
+}
+
 export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
-  const { t } = useTranslation();
-  const { login, loginWithToken, user, loading } = useAuth();
+  const { t, i18n } = useTranslation();
+  const { login, loginWithToken, user, loading, authUnconfirmed } = useAuth();
   const { showToast } = useToast();
-  const { mode } = useTheme();
 
   // Resolve the post-login destination, preferring router state (set by
   // ProtectedRoute when it redirects an unauthed visit) over the sessionStorage
   // stash (used to survive the OIDC provider round-trip, which kills React
   // state). Falls back to `/` and rejects unsafe targets via sanitize.
   function resolvePostLoginRedirect(): string {
-    const fromState = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from;
-    if (fromState?.pathname) {
-      const target = `${fromState.pathname}${fromState.search ?? ''}`;
-      const safe = sanitizeRedirectTarget(target);
-      if (safe) return safe;
-    }
-    return consumePostLoginRedirect() ?? '/';
+    return returnPath(location.state) ?? consumePostLoginRedirect() ?? '/';
   }
 
   // Credentials step state
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [revealPassword, setRevealPassword] = useState(false);
   const [showForgotPassword, setShowForgotPassword] = useState(false);
   const [forgotEmail, setForgotEmail] = useState('');
+  const recoveryRef = useDialogFocus(showForgotPassword, false, () => setShowForgotPassword(false));
 
   // 2FA step state
   const [step, setStep] = useState<LoginStep>('credentials');
@@ -184,39 +203,43 @@ export function LoginPage() {
   // which navigate themselves after loginWithToken. Send to '/' rather than
   // resolvePostLoginRedirect() to avoid consuming the OIDC redirect stash: an
   // already-authed direct visit has no pending redirect to honour.
+  // During a new sign-in AuthContext can publish the user before the login
+  // mutation navigates. Let that mutation own the return to the original URL.
+  const signingIn = useRef(false);
   useEffect(() => {
-    if (!loading && user && step === 'credentials') {
+    if (!loading && user && step === 'credentials' && !signingIn.current) {
       navigate('/', { replace: true });
     }
   }, [loading, user, step, navigate]);
 
   const autologinAttemptedRef = useRef(false);
+  const providerId = advancedAuthStatus?.autologin_provider_id;
+  const canAutologin = !loading && !authUnconfirmed && !user && step === 'credentials';
   useEffect(() => {
-    if (autologinAttemptedRef.current) return;
+    // A saved browser session may still be loading or retrying after an outage.
+    // Only start SSO once the server has confirmed that a login is needed.
+    if (!canAutologin || !providerId || signingIn.current || autologinAttemptedRef.current) return;
     const fallbackQuery = searchParams.get('fallback');
     if (fallbackQuery === 'local') return;
-    if (!advancedAuthStatus || !advancedAuthStatus.autologin_provider_id) return;
-    // Don't redirect mid-OIDC-exchange (we're already coming back from the IdP).
     const hash = window.location.hash;
-    if (hash.startsWith('#oidc_token=') || searchParams.get('oidc_error')) return;
+    if (hash.startsWith('#oidc_token=') || hash.startsWith('#reset_token=') || searchParams.get('oidc_error')) return;
     autologinAttemptedRef.current = true;
 
-    const providerId = advancedAuthStatus.autologin_provider_id;
+    let cancelled = false;
     const timeoutPromise = new Promise<never>((_resolve, reject) =>
       setTimeout(() => reject(new Error('autologin timeout')), 5000),
     );
     Promise.race([api.getOIDCAuthorizeUrl(providerId), timeoutPromise])
       .then((result) => {
-        const fromState = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from;
-        if (fromState?.pathname) {
-          stashPostLoginRedirect(`${fromState.pathname}${fromState.search ?? ''}`);
-        }
+        if (cancelled || signingIn.current) return;
+        stashPostLoginRedirect(returnPath(location.state));
         window.location.href = (result as { auth_url: string }).auth_url;
       })
       .catch(() => {
-        setAutologinFailed(true);
+        if (!cancelled) setAutologinFailed(true);
       });
-  }, [advancedAuthStatus, searchParams, location.state]);
+    return () => { cancelled = true; };
+  }, [canAutologin, providerId, searchParams, location.state]);
 
   const localLoginEnabled = advancedAuthStatus?.local_login_enabled !== false;
   const showAutologinBanner = autologinFailed && advancedAuthStatus?.autologin_provider_id != null;
@@ -238,12 +261,16 @@ export function LoginPage() {
   // Handle OIDC callback: if #oidc_token=... is present in the fragment, exchange it.
   // H-4: Read from the URL fragment (#) — fragments are never sent to the server
   // so the exchange token stays out of access logs and Referer headers.
+  const callbackHandled = useRef(false);
   useEffect(() => {
     const hash = window.location.hash;
     const oidcToken = hash.startsWith('#oidc_token=') ? hash.slice('#oidc_token='.length) : null;
     const oidcError = searchParams.get('oidc_error');
 
-    if (!oidcToken && !oidcError) return;
+    // Both the exchange code and the stored Remember Me choice are single-use.
+    // A repeated effect must not launch a second, session-only exchange.
+    if (callbackHandled.current || (!oidcToken && !oidcError)) return;
+    callbackHandled.current = true;
 
     // The provider callback is already a sign-in attempt for this visit.
     // Clearing its query or fragment must not start another authorization.
@@ -282,7 +309,8 @@ export function LoginPage() {
     }
 
     if (oidcToken) {
-      api.exchangeOIDCToken(oidcToken).then((resp: LoginResponse) => {
+      signingIn.current = true;
+      api.exchangeOIDCToken(oidcToken, toPersistence(savedRememberMe)).then(async (resp: LoginResponse) => {
         if (resp.requires_2fa && resp.pre_auth_token) {
           // OIDC user has 2FA enabled — redirect to 2FA step
           setRememberMe(savedRememberMe);
@@ -296,7 +324,7 @@ export function LoginPage() {
           // Remove oidc_token from URL so page refresh doesn't re-trigger exchange
           navigate('/login', { replace: true });
         } else if (resp.access_token && resp.user) {
-          loginWithToken(resp.access_token, resp.user, toPersistence(savedRememberMe));
+          await loginWithToken(resp.access_token, resp.user, toPersistence(savedRememberMe));
           showToast(t('login.loginSuccess'));
           navigate(resolvePostLoginRedirect(), { replace: true });
         } else {
@@ -305,7 +333,8 @@ export function LoginPage() {
         }
       }).catch((err: unknown) => {
         console.error('OIDC token exchange failed', err);
-        showToast(t('login.oidcLoginFailed'), 'error');
+        showToast(err instanceof Error && err.message === t('login.cookiesRequired')
+          ? err.message : t('login.oidcLoginFailed'), 'error');
         navigate('/login', { replace: true });
       });
     }
@@ -313,7 +342,10 @@ export function LoginPage() {
 
   // --- Step 1: Credentials login ---
   const loginMutation = useMutation({
-    mutationFn: () => login(username, password, toPersistence(rememberMe)),
+    mutationFn: () => {
+      signingIn.current = true;
+      return login(username, password, toPersistence(rememberMe));
+    },
     onSuccess: (resp: LoginResponse) => {
       if (resp.requires_2fa && resp.pre_auth_token) {
         // 2FA required — switch to verification step
@@ -331,6 +363,7 @@ export function LoginPage() {
       }
     },
     onError: (error: Error) => {
+      signingIn.current = false;
       showToast(error.message || t('login.loginFailed'), 'error');
     },
   });
@@ -378,10 +411,10 @@ export function LoginPage() {
 
   const verify2FAMutation = useMutation({
     mutationFn: () =>
-      api.verify2FA({ pre_auth_token: preAuthToken, code: twoFACode, method: twoFAMethod }),
-    onSuccess: (resp: LoginResponse) => {
+      api.verify2FA({ pre_auth_token: preAuthToken, code: twoFACode, method: twoFAMethod }, toPersistence(rememberMe)),
+    onSuccess: async (resp: LoginResponse) => {
       if (resp.access_token && resp.user) {
-        loginWithToken(resp.access_token, resp.user, toPersistence(rememberMe));
+        await loginWithToken(resp.access_token, resp.user, toPersistence(rememberMe));
         showToast(t('login.loginSuccess'));
         navigate(resolvePostLoginRedirect(), { replace: true });
       } else {
@@ -411,10 +444,7 @@ export function LoginPage() {
       // Stash the post-login destination from router state so it survives the
       // provider round-trip (window.location.href kills React state). If the
       // user landed on /login directly, fromState is absent and we don't stash.
-      const fromState = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from;
-      if (fromState?.pathname) {
-        stashPostLoginRedirect(`${fromState.pathname}${fromState.search ?? ''}`);
-      }
+      stashPostLoginRedirect(returnPath(location.state));
       window.location.href = data.auth_url;
     },
     onError: (error: Error) => {
@@ -428,6 +458,7 @@ export function LoginPage() {
       showToast(t('login.enterCredentials'), 'error');
       return;
     }
+    setRevealPassword(false);
     loginMutation.mutate();
   };
 
@@ -465,16 +496,16 @@ export function LoginPage() {
         showToast(t('login.resetPassword.passwordsDoNotMatch'), 'error');
         return;
       }
-      if (newPassword.length < 8) {
-        showToast(t('login.resetPassword.passwordTooShort'), 'error');
+      const issue = checkPasswordComplexity(newPassword);
+      if (issue) {
+        showToast(t(passwordIssueLabels[issue]), 'error');
         return;
       }
       resetPasswordMutation.mutate();
     };
 
     return (
-      <div className="min-h-screen flex items-center justify-center bg-bambu-dark p-4">
-        <div className="max-w-md w-full space-y-8 p-8 bg-gradient-to-br from-bambu-card to-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary shadow-lg">
+      <SignInPanel>
           <div className="text-center">
             <div className="flex items-center justify-center mb-4">
               <div className="w-14 h-14 rounded-full bg-bambu-green/20 flex items-center justify-center">
@@ -492,6 +523,7 @@ export function LoginPage() {
               </label>
               <input
                 id="new-password"
+                aria-describedby="reset-rules"
                 type="password"
                 required
                 value={newPassword}
@@ -502,6 +534,7 @@ export function LoginPage() {
                 autoComplete="new-password"
                 minLength={8}
               />
+              <p id="reset-rules" className="text-bambu-gray text-xs mt-2">{t('settings.passwordRequirements')}</p>
             </div>
 
             <div>
@@ -543,16 +576,14 @@ export function LoginPage() {
               {t('login.resetPassword.backToLogin')}
             </button>
           </div>
-        </div>
-      </div>
+      </SignInPanel>
     );
   }
 
   // ---- Render: 2FA step ----
   if (step === '2fa') {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-bambu-dark p-4">
-        <div className="max-w-md w-full space-y-8 p-8 bg-gradient-to-br from-bambu-card to-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary shadow-lg">
+      <SignInPanel>
           <div className="text-center">
             <div className="flex items-center justify-center mb-4">
               <div className="w-14 h-14 rounded-full bg-bambu-green/20 flex items-center justify-center">
@@ -704,23 +735,35 @@ export function LoginPage() {
               {t('login.twoFA.backToLogin')}
             </button>
           </div>
-        </div>
-      </div>
+      </SignInPanel>
     );
   }
 
   // ---- Render: credentials step ----
+  const hours = advancedAuthStatus?.session_max_hours;
+  const duration = hours === 24 ? t('settings.sessionPolicy.preset24h')
+    : hours === 168 ? t('settings.sessionPolicy.preset7d')
+    : hours === 720 ? t('settings.sessionPolicy.preset30d')
+    : hours?.toLocaleString(i18n.language, { style: 'unit', unit: 'hour', unitDisplay: 'long' });
+  const rememberMeControl = (
+    <div className="flex items-center gap-2">
+      <input
+        id="remember-me"
+        type="checkbox"
+        checked={rememberMe}
+        onChange={(e) => setRememberMe(e.target.checked)}
+        className="h-4 w-4 rounded border-bambu-dark-tertiary bg-bambu-dark-secondary text-bambu-green focus:ring-bambu-green/50 cursor-pointer"
+      />
+      <label htmlFor="remember-me" className="text-sm text-bambu-gray cursor-pointer">
+        {t('login.rememberMe')}{duration && ` (${duration})`}
+      </label>
+    </div>
+  );
   return (
-    <div className="min-h-screen flex items-center justify-center bg-bambu-dark p-4">
-      <div className="max-w-md w-full space-y-8 p-8 bg-gradient-to-br from-bambu-card to-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary shadow-lg">
-        <div className="text-center">
-          <div className="flex items-center justify-center mb-6">
-            <img
-              src={mode === 'dark' ? '/img/bambuddy_logo_dark_transparent.png' : '/img/bambuddy_logo_light.png'}
-              alt="Bambuddy"
-              className="h-16"
-            />
-          </div>
+    <>
+      <SignInPanel>
+        <div>
+          <div className="ws-entry-mark"><WorkspaceMark /></div>
           <h2 className="text-3xl font-bold text-white">
             {t('login.title')}
           </h2>
@@ -768,31 +811,26 @@ export function LoginPage() {
               <label htmlFor="password" className="block text-sm font-medium text-white mb-2">
                 {t('login.password') || 'Password'}
               </label>
-              <input
-                id="password"
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="block w-full px-4 py-3 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:outline-none focus:ring-2 focus:ring-bambu-green/50 focus:border-bambu-green transition-colors"
-                placeholder={t('login.passwordPlaceholder')}
-                autoComplete="current-password"
-              />
+              <div className="ws-password">
+                <input
+                  id="password"
+                  type={revealPassword ? 'text' : 'password'}
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="block w-full px-4 py-3 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:outline-none focus:ring-2 focus:ring-bambu-green/50 focus:border-bambu-green transition-colors"
+                  placeholder={t('login.passwordPlaceholder')}
+                  autoComplete="current-password"
+                />
+                <button type="button" title={t(revealPassword ? 'workspace.hide' : 'workspace.show', { name: t('login.password') })}
+                  onClick={() => setRevealPassword(visible => !visible)}>
+                  {revealPassword ? <EyeOff size={19} /> : <Eye size={19} />}
+                </button>
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <input
-              id="remember-me"
-              type="checkbox"
-              checked={rememberMe}
-              onChange={(e) => setRememberMe(e.target.checked)}
-              className="h-4 w-4 rounded border-bambu-dark-tertiary bg-bambu-dark-secondary text-bambu-green focus:ring-bambu-green/50 cursor-pointer"
-            />
-            <label htmlFor="remember-me" className="text-sm text-bambu-gray cursor-pointer">
-              {t('login.rememberMe')}
-            </label>
-          </div>
+          {rememberMeControl}
 
           <div>
             <button
@@ -804,11 +842,11 @@ export function LoginPage() {
             </button>
           </div>
 
-          <div className="text-center">
+          <div className="ws-recovery-link">
             <button
               type="button"
-              onClick={() => setShowForgotPassword(true)}
-              className="text-sm text-bambu-gray hover:text-bambu-green transition-colors"
+              onClick={() => { setRevealPassword(false); setShowForgotPassword(true); }}
+              className="ws-forgot"
             >
               {t('login.forgotPassword')}
             </button>
@@ -830,20 +868,7 @@ export function LoginPage() {
               </div>
             )}
 
-            {!localLoginEnabled && (
-              <div className="flex items-center gap-2">
-                <input
-                  id="remember-me"
-                  type="checkbox"
-                  checked={rememberMe}
-                  onChange={(e) => setRememberMe(e.target.checked)}
-                  className="h-4 w-4 rounded border-bambu-dark-tertiary bg-bambu-dark-secondary text-bambu-green focus:ring-bambu-green/50 cursor-pointer"
-                />
-                <label htmlFor="remember-me" className="text-sm text-bambu-gray cursor-pointer">
-                  {t('login.rememberMe')}
-                </label>
-              </div>
-            )}
+            {!localLoginEnabled && rememberMeControl}
 
             <div className="space-y-2">
               {oidcProviders.map((provider) => (
@@ -857,12 +882,13 @@ export function LoginPage() {
             </div>
           </div>
         )}
-      </div>
+      </SignInPanel>
 
       {/* Forgot Password Modal */}
       {showForgotPassword && (
         <div
-          className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4"
+          ref={recoveryRef} role="dialog" aria-modal="true" tabIndex={-1} aria-label={t('login.forgotPasswordTitle')}
+          className="ws-entry-recovery fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4"
           onClick={() => setShowForgotPassword(false)}
         >
           <Card
@@ -878,6 +904,7 @@ export function LoginPage() {
                 <Button
                   variant="ghost"
                   size="sm"
+                  aria-label={t('common.close')}
                   onClick={() => {
                     setShowForgotPassword(false);
                     setForgotEmail('');
@@ -961,6 +988,6 @@ export function LoginPage() {
           </Card>
         </div>
       )}
-    </div>
+    </>
   );
 }

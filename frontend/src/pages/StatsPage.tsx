@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState, useEffect, useMemo } from 'react';
+import { useOutletContext } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Package,
@@ -23,6 +24,7 @@ import {
   ChevronDown,
   Users,
   BarChart3,
+  LayoutDashboard,
 } from 'lucide-react';
 import {
   BarChart,
@@ -33,6 +35,9 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from 'recharts';
+import { WorkspaceTools } from '../components/workspace/WorkspaceTools';
+import type { WorkspaceMode } from '../components/workspace/WorkspaceNavigation';
+import { StatsOverview } from '../components/StatsOverview';
 import { Button } from '../components/Button';
 import { useToast } from '../contexts/ToastContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -48,6 +53,7 @@ import { parseUTCDate, formatDuration } from '../utils/date';
 import { MetricToggle, type Metric } from '../components/MetricToggle';
 import { useUiSettings } from '../hooks/useUiSettings';
 import { computeDateRange, localDate, type TimeframePreset } from '../utils/statsDateRange';
+import './statsWorkspace.css';
 
 // Timeframe types and helpers
 
@@ -231,7 +237,9 @@ function SuccessRateWidget({
           />
         </svg>
         <div className="absolute inset-0 flex items-center justify-center">
-          <span className={`font-bold text-white ${size >= 2 ? 'text-2xl' : 'text-xl'}`}>{successRate}%</span>
+          <span className={`font-bold text-white ${size >= 2 ? 'text-2xl' : 'text-xl'}`}>
+            {outcomePrints ? successRate + '%' : <span aria-label={t('common.unavailable')}>—</span>}
+          </span>
         </div>
       </div>
       <div className="flex-1 min-w-0">
@@ -308,6 +316,9 @@ function TimeAccuracyWidget({
   };
 
   const color = getColor(accuracy);
+  // Match the server's one decimal so the estimate and deviation agree
+  // at half a percent, where rounding each to an integer drifts apart.
+  const percent = (value: number) => value.toLocaleString(undefined, { maximumFractionDigits: 1 }) + '%';
   const deviation = accuracy - 100;
 
   // Scale gauge size based on widget size
@@ -345,9 +356,9 @@ function TimeAccuracyWidget({
           />
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center">
-          <span className={`font-bold text-white ${size >= 2 ? 'text-2xl' : 'text-xl'}`}>{accuracy.toFixed(0)}%</span>
+          <span className={`font-bold text-white ${size >= 2 ? 'text-2xl' : 'text-xl'}`}>{percent(accuracy)}</span>
           <span className={`text-xs ${deviation >= 0 ? 'text-blue-700 dark:text-blue-400' : 'text-orange-700 dark:text-orange-400'}`}>
-            {deviation >= 0 ? '+' : ''}{deviation.toFixed(0)}%
+            {deviation >= 0 ? '+' : ''}{percent(deviation)}
           </span>
         </div>
       </div>
@@ -367,7 +378,7 @@ function TimeAccuracyWidget({
                   acc >= 95 && acc <= 105 ? 'text-status-ok' :
                   acc > 105 ? 'text-blue-700 dark:text-blue-400' : 'text-status-warning'
                 }`}>
-                  {acc.toFixed(0)}%
+                  {percent(acc)}
                 </span>
               </div>
             ))}
@@ -528,7 +539,9 @@ function PrinterStatsWidget({
       const id = String(a.printer_id);
       const entry = map.get(id) || { prints: 0, weight: 0, time: 0 };
       entry.weight += a.filament_used_grams || 0;
-      entry.time += a.actual_time_seconds || a.print_time_seconds || 0;
+      // An explicit zero marks a run with no measured duration (e.g. an
+      // early abort). Do not substitute the entire slicer estimate.
+      entry.time += a.actual_time_seconds ?? a.print_time_seconds ?? 0;
       if (!stats?.prints_by_printer) entry.prints++;
       map.set(id, entry);
     });
@@ -557,7 +570,7 @@ function PrinterStatsWidget({
       if (!date) return;
       const h = date.getHours();
       hours[h].total++;
-      if (a.status === 'failed') {
+      if (a.status === 'failed' || a.status === 'aborted') {
         hours[h].failures++;
       }
     });
@@ -569,7 +582,7 @@ function PrinterStatsWidget({
   const durationData = useMemo(() => {
     const counts = DURATION_BUCKETS.map(b => ({ name: b.key, count: 0 }));
     archives.forEach(a => {
-      const seconds = a.actual_time_seconds || a.print_time_seconds;
+      const seconds = a.actual_time_seconds ?? a.print_time_seconds;
       if (!seconds || seconds <= 0) return;
       for (let i = 0; i < DURATION_BUCKETS.length; i++) {
         if (seconds <= DURATION_BUCKETS[i].max) {
@@ -591,7 +604,7 @@ function PrinterStatsWidget({
       if (day < 0) day = 6;
       if (habitsMetric === 'prints') dayValues[day]++;
       else if (habitsMetric === 'weight') dayValues[day] += a.filament_used_grams || 0;
-      else dayValues[day] += (a.actual_time_seconds || a.print_time_seconds || 0) / 3600;
+      else dayValues[day] += (a.actual_time_seconds ?? a.print_time_seconds ?? 0) / 3600;
       const weekStart = new Date(date);
       weekStart.setDate(date.getDate() - ((date.getDay() + 6) % 7));
       weeksSet.add(`${weekStart.getFullYear()}-${String(weekStart.getMonth() + 1).padStart(2, '0')}-${String(weekStart.getDate()).padStart(2, '0')}`);
@@ -618,7 +631,7 @@ function PrinterStatsWidget({
       <div className="bg-bambu-dark rounded-lg p-4">
         <div className="flex items-center justify-between mb-3">
           <h4 className="text-sm font-medium text-bambu-gray">{t('stats.printsByPrinter')}</h4>
-          <MetricToggle value={printerMetric} onChange={setPrinterMetric} />
+          <MetricToggle label={t('stats.printsByPrinter')} value={printerMetric} onChange={setPrinterMetric} />
         </div>
         {printerData.length > 0 ? (
           <ResponsiveContainer width="100%" height={Math.max(140, printerData.length * 40)}>
@@ -664,7 +677,7 @@ function PrinterStatsWidget({
         <div className="bg-bambu-dark rounded-lg p-4">
           <div className="flex items-center justify-between mb-3">
             <h4 className="text-sm font-medium text-bambu-gray">{t('stats.printHabits')}</h4>
-            <MetricToggle value={habitsMetric} onChange={setHabitsMetric} />
+            <MetricToggle label={t('stats.printHabits')} value={habitsMetric} onChange={setHabitsMetric} />
           </div>
           {archives.length > 0 ? (
             <ResponsiveContainer width="100%" height={160}>
@@ -915,7 +928,7 @@ function RecordsWidget({ archives, currency }: { archives: ArchiveSlim[]; curren
 
     // Success streak
     const sorted = [...archives]
-      .filter(a => a.status === 'completed' || a.status === 'failed')
+      .filter(a => a.status === 'completed' || a.status === 'failed' || a.status === 'aborted')
       .sort((a, b) => new Date(b.completed_at || b.created_at).getTime() - new Date(a.completed_at || a.created_at).getTime());
     let streak = 0;
     for (const a of sorted) {
@@ -927,8 +940,8 @@ function RecordsWidget({ archives, currency }: { archives: ArchiveSlim[]; curren
         icon: Zap,
         iconColor: 'text-yellow-600 dark:text-yellow-400',
         label: t('stats.successStreak'),
-        value: `${streak}`,
-        detail: streak === 1 ? t('stats.streakPrint') : t('stats.streakPrints', { count: streak }),
+        value: streak === 1 ? `1 ${t('stats.streakPrint')}` : t('stats.streakPrints', { count: streak }),
+        detail: null,
       });
     }
 
@@ -965,6 +978,23 @@ export function StatsPage() {
   const { t } = useTranslation();
   const { showToast } = useToast();
   const { hasPermission, authEnabled } = useAuth();
+  const workspace = useOutletContext<WorkspaceMode | null>();
+  const personal = !!workspace?.active;
+  const viewKey = (workspace?.preferenceKey || 'workspace:local') + ':insights';
+  const [dashboard, setDashboard] = useState(() => {
+    try {
+      return !!workspace && localStorage.getItem(viewKey) === 'dashboard';
+    } catch {
+      return false;
+    }
+  });
+  const overview = personal && !dashboard;
+  const chooseView = (showDashboard: boolean) => {
+    setDashboard(showDashboard);
+    try {
+      localStorage.setItem(viewKey, showDashboard ? 'dashboard' : 'overview');
+    } catch { /* Keep the in-memory preference when storage is unavailable. */ }
+  };
   const [isExporting, setIsExporting] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [dashboardKey, setDashboardKey] = useState(0);
@@ -997,8 +1027,10 @@ export function StatsPage() {
     return computeDateRange(timeframe.preset);
   }, [timeframe]);
 
-  // Read hidden count from localStorage
+  // In fleet mode the count lives outside Dashboard, in the toolbar.
+  // The personal dashboard can consume the live layout controls directly.
   useEffect(() => {
+    if (personal) return;
     const updateHiddenCount = () => {
       try {
         const saved = localStorage.getItem('bambusy-dashboard-layout-v2');
@@ -1019,12 +1051,12 @@ export function StatsPage() {
       window.removeEventListener('storage', updateHiddenCount);
       clearInterval(interval);
     };
-  }, [dashboardKey]);
+  }, [dashboardKey, personal]);
 
   // Only pass createdById when a user is actually selected (not "All Users")
   const createdByIdParam = selectedUserId !== null ? selectedUserId : undefined;
 
-  const { data: stats, isLoading, isFetching: isStatsFetching, refetch: refetchStats } = useQuery({
+  const { data: stats, isLoading, isError: statsError, isFetching: isStatsFetching, refetch: refetchStats } = useQuery({
     queryKey: ['archiveStats', effectiveDateRange.dateFrom, effectiveDateRange.dateTo, createdByIdParam ?? 'all'],
     queryFn: () => api.getArchiveStats({
       dateFrom: effectiveDateRange.dateFrom,
@@ -1036,12 +1068,16 @@ export function StatsPage() {
   const { data: printers } = useQuery({
     queryKey: ['printers'],
     queryFn: api.getPrinters,
+    enabled: !personal || hasPermission('printers:read'),
   });
 
-  const { data: archives, isFetching: isArchivesFetching, refetch: refetchArchives } = useQuery({
+  const canReadRuns = !personal || hasPermission('archives:read_all') || hasPermission('archives:read_own') || hasPermission('archives:read');
+  const { data: runData, isFetching: isArchivesFetching, isError: runsError, refetch: refetchArchives } = useQuery({
     queryKey: ['archivesSlim', effectiveDateRange.dateFrom, effectiveDateRange.dateTo, createdByIdParam ?? 'all'],
     queryFn: () => api.getArchivesSlim(effectiveDateRange.dateFrom, effectiveDateRange.dateTo, createdByIdParam),
+    enabled: canReadRuns,
   });
+  const archives = canReadRuns ? runData : undefined;
 
   const { data: settings } = useUiSettings();
 
@@ -1056,6 +1092,7 @@ export function StatsPage() {
     queryKey: ['spoolman-settings'],
     queryFn: api.getSpoolmanSettings,
     staleTime: 5 * 60 * 1000,
+    enabled: !overview,
   });
   // The rest of the dashboard renders off the archive response, so the card
   // would otherwise mount — and hit the aggregate endpoint — while the mode
@@ -1102,7 +1139,7 @@ export function StatsPage() {
     setIsRecalculating(true);
     try {
       const result = await api.recalculateCosts();
-      await Promise.all([refetchStats(), refetchArchives()]);
+      await Promise.all([refetchStats(), canReadRuns && refetchArchives()]);
       showToast(t('stats.recalculatedCosts', { count: result.updated }));
       if (result.spoolman_unreachable) {
         showToast(t('stats.recalculateSpoolmanUnreachable', { count: result.spoolman_unreachable }), 'warning');
@@ -1129,9 +1166,9 @@ export function StatsPage() {
       ]),
     [stats?.printer_names, printers],
   );
-  const printDates = useMemo(() => archives?.map((a) => a.created_at) || [], [archives]);
+  const printDates = useMemo(() => !overview && archives ? archives.map(a => a.created_at) : [], [archives, overview]);
 
-  if (isLoading) {
+  if (isLoading && !personal) {
     return (
       <div className="p-4 md:p-8">
         <div className="text-center py-12 text-bambu-gray">{t('stats.loadingStats')}</div>
@@ -1205,22 +1242,35 @@ export function StatsPage() {
     }] as DashboardWidget[])),
   ];
 
+  const filtered = !!(effectiveDateRange.dateFrom || effectiveDateRange.dateTo || createdByIdParam != null);
+  const resetFilters = () => {
+    setSelectedUserId(null);
+    setTimeframe({ preset: 'all-time', dateFrom: undefined, dateTo: undefined });
+  };
+  const viewTitle = personal && !workspace.visible.includes('finance') ? t('workspace.insights') : t('stats.title');
+
   return (
     <div className="p-4 md:p-8">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
+      <div className="ws-insight-head flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-2xl font-bold text-white flex items-center gap-3">
               <BarChart3 className="w-7 h-7 text-bambu-green" />
-              {t('stats.title')}
+              {viewTitle}
             </h1>
-            {isRefetching && <Loader2 className="w-5 h-5 text-bambu-green animate-spin" />}
+            {isRefetching && !personal && <Loader2 className="w-5 h-5 text-bambu-green animate-spin" />}
           </div>
-          <p className="text-bambu-gray mt-1">{t('stats.subtitle')}</p>
+          {!personal && <p className="text-bambu-gray mt-1">{t('stats.subtitle')}</p>}
         </div>
-        <div className="flex items-center gap-2 flex-wrap">
+        {personal && (
+          <div className="ws-insight-switch" role="group" aria-label={viewTitle}>
+            <button aria-pressed={overview} onClick={() => chooseView(false)}>{t('stats.overview')}</button>
+            <button aria-pressed={dashboard} onClick={() => chooseView(true)}><LayoutDashboard size={16} />{t('stats.dashboard')}</button>
+          </div>
+        )}
+        <div className="ws-insight-tools flex items-center gap-2 flex-wrap">
           {/* Hidden widgets button - toggles panel in Dashboard */}
-          {hiddenCount > 0 && (
+          {!personal && hiddenCount > 0 && (
             <Button
               variant="secondary"
               onClick={() => {
@@ -1232,36 +1282,51 @@ export function StatsPage() {
               {t('stats.hiddenCount', { count: hiddenCount })}
             </Button>
           )}
-          {/* Reset Layout */}
-          <Button
-            variant="secondary"
-            onClick={() => {
-              localStorage.removeItem('bambusy-dashboard-layout-v2');
-              setDashboardKey(prev => prev + 1);
-              showToast(t('stats.layoutReset'));
-            }}
-            disabled={!hasPermission('settings:update')}
-            title={!hasPermission('settings:update') ? t('stats.noPermissionResetLayout') : undefined}
-          >
-            <RotateCcw className="w-4 h-4" />
-            {t('stats.resetLayout')}
-          </Button>
-          {/* Recalculate Costs */}
-          <Button
-            variant="secondary"
-            onClick={handleRecalculateCosts}
-            disabled={isRecalculating || !hasPermission('archives:update_all')}
-            title={!hasPermission('archives:update_all') ? t('stats.noPermissionRecalculate') : t('stats.recalculateCostsHint')}
-          >
-            {isRecalculating ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Calculator className="w-4 h-4" />
+          <WorkspaceTools>
+            {personal && (
+              <>
+                {/* The export endpoint uses a fixed lookback, independent of
+                    the date range selected for on-screen statistics. */}
+                <p className="px-2 py-1 text-xs text-bambu-gray">{t('stats.exportStats')} · {t('stats.last90Days')}</p>
+                <Button variant="secondary" disabled={isExporting} onClick={() => handleExport('csv')}>
+                  <FileText size={16} />{t('stats.exportAsCsv')}
+                </Button>
+                <Button variant="secondary" disabled={isExporting} onClick={() => handleExport('xlsx')}>
+                  <FileSpreadsheet size={16} />{t('stats.exportAsExcel')}
+                </Button>
+              </>
             )}
-            {t('stats.recalculateCosts')}
-          </Button>
+            {/* Reset Layout */}
+            {!overview && <Button
+              variant="secondary"
+              onClick={() => {
+                localStorage.removeItem('bambusy-dashboard-layout-v2');
+                setDashboardKey(prev => prev + 1);
+                showToast(t('stats.layoutReset'));
+              }}
+              disabled={!hasPermission('settings:update')}
+              title={!hasPermission('settings:update') ? t('stats.noPermissionResetLayout') : undefined}
+            >
+              <RotateCcw className="w-4 h-4" />
+              {t('stats.resetLayout')}
+            </Button>}
+            {/* Recalculate Costs */}
+            <Button
+              variant="secondary"
+              onClick={handleRecalculateCosts}
+              disabled={isRecalculating || !hasPermission('archives:update_all')}
+              title={!hasPermission('archives:update_all') ? t('stats.noPermissionRecalculate') : t('stats.recalculateCostsHint')}
+            >
+              {isRecalculating ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Calculator className="w-4 h-4" />
+              )}
+              {t('stats.recalculateCosts')}
+            </Button>
+          </WorkspaceTools>
           {/* Export dropdown */}
-          <div className="relative">
+          {!personal && <div className="relative">
             <Button
               variant="secondary"
               onClick={() => setShowExportMenu(!showExportMenu)}
@@ -1292,16 +1357,27 @@ export function StatsPage() {
                 </button>
               </div>
             )}
-          </div>
+          </div>}
           {/* User Filter */}
           {canFilterByUser && users && users.length > 0 && (
-            <div className="relative">
+            <div className="relative ws-insight-filter"
+              onBlur={event => {
+                if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setShowUserPicker(false);
+              }}
+              onKeyDown={event => {
+                if (event.key === 'Escape' && showUserPicker) {
+                  setShowUserPicker(false);
+                  event.currentTarget.querySelector('button')?.focus();
+                }
+              }}
+            >
               <Button
                 variant="secondary"
+                aria-expanded={showUserPicker}
                 onClick={() => setShowUserPicker(!showUserPicker)}
               >
                 <Users className="w-4 h-4" />
-                {selectedUserLabel}
+                <span>{selectedUserLabel}</span>
                 <ChevronDown className="w-3 h-3" />
               </Button>
               {showUserPicker && (
@@ -1310,8 +1386,9 @@ export function StatsPage() {
                     className="fixed inset-0 z-10"
                     onClick={() => setShowUserPicker(false)}
                   />
-                  <div className="absolute right-0 top-full mt-1 w-48 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl z-20 p-2 max-h-64 overflow-y-auto">
+                  <div className="ws-insight-picker absolute right-0 top-full mt-1 w-48 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl z-20 p-2 max-h-64 overflow-y-auto">
                     <button
+                      aria-pressed={selectedUserId === null}
                       className={`w-full px-3 py-2 text-left text-sm rounded-md transition-colors ${
                         selectedUserId === null
                           ? 'bg-bambu-green text-white'
@@ -1322,6 +1399,7 @@ export function StatsPage() {
                       {t('stats.allUsers', 'All Users')}
                     </button>
                     <button
+                      aria-pressed={selectedUserId === -1}
                       className={`w-full px-3 py-2 text-left text-sm rounded-md transition-colors ${
                         selectedUserId === -1
                           ? 'bg-bambu-green text-white'
@@ -1335,6 +1413,7 @@ export function StatsPage() {
                     {users.map(u => (
                       <button
                         key={u.id}
+                        aria-pressed={selectedUserId === u.id}
                         className={`w-full px-3 py-2 text-left text-sm rounded-md transition-colors ${
                           selectedUserId === u.id
                             ? 'bg-bambu-green text-white'
@@ -1351,12 +1430,25 @@ export function StatsPage() {
             </div>
           )}
           {/* Timeframe Selector */}
-          <div className="relative">
+          <div className="relative ws-insight-filter"
+            onBlur={event => {
+              if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setShowTimeframePicker(false);
+            }}
+            onKeyDown={event => {
+              if (event.key === 'Escape' && showTimeframePicker) {
+                setShowTimeframePicker(false);
+                event.currentTarget.querySelector('button')?.focus();
+              }
+            }}
+          >
             <Button
               variant="secondary"
+              aria-expanded={showTimeframePicker}
               onClick={() => setShowTimeframePicker(!showTimeframePicker)}
             >
-              <Calendar className="w-4 h-4" />
+              {personal && isRefetching
+                ? <Loader2 aria-label={t('stats.loadingStats')} className="w-4 h-4 animate-spin" />
+                : <Calendar className="w-4 h-4" />}
               {t(`stats.timeframe.${timeframe.preset}`)}
               <ChevronDown className="w-3 h-3" />
             </Button>
@@ -1367,10 +1459,11 @@ export function StatsPage() {
                   className="fixed inset-0 z-10"
                   onClick={() => setShowTimeframePicker(false)}
                 />
-                <div className="absolute right-0 top-full mt-1 w-64 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl z-20 p-2">
+                <div className="ws-insight-picker absolute right-0 top-full mt-1 w-64 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl z-20 p-2">
                   {TIMEFRAME_PRESETS.map((preset) => (
                     <button
                       key={preset}
+                      aria-pressed={timeframe.preset === preset}
                       className={`w-full px-3 py-2 text-left text-sm rounded-md transition-colors ${
                         timeframe.preset === preset
                           ? 'bg-bambu-green text-white'
@@ -1388,6 +1481,7 @@ export function StatsPage() {
                   <div className="border-t border-bambu-dark-tertiary my-2" />
 
                   <button
+                    aria-pressed={timeframe.preset === 'custom'}
                     className={`w-full px-3 py-2 text-left text-sm rounded-md transition-colors ${
                       timeframe.preset === 'custom'
                         ? 'bg-bambu-green text-white'
@@ -1401,8 +1495,9 @@ export function StatsPage() {
                   {timeframe.preset === 'custom' && (
                     <div className="mt-2 px-1 pb-1 space-y-2">
                       <div>
-                        <label className="text-xs text-bambu-gray block mb-1">{t('stats.timeframe.from')}</label>
+                        <label htmlFor="stats-date-from" className="text-xs text-bambu-gray block mb-1">{t('stats.timeframe.from')}</label>
                         <input
+                          id="stats-date-from"
                           type="date"
                           value={timeframe.dateFrom || ''}
                           max={timeframe.dateTo || localDate(new Date())}
@@ -1411,8 +1506,9 @@ export function StatsPage() {
                         />
                       </div>
                       <div>
-                        <label className="text-xs text-bambu-gray block mb-1">{t('stats.timeframe.to')}</label>
+                        <label htmlFor="stats-date-to" className="text-xs text-bambu-gray block mb-1">{t('stats.timeframe.to')}</label>
                         <input
+                          id="stats-date-to"
                           type="date"
                           value={timeframe.dateTo || ''}
                           min={timeframe.dateFrom}
@@ -1437,13 +1533,46 @@ export function StatsPage() {
         </div>
       </div>
 
-      <Dashboard
-        key={dashboardKey}
-        widgets={widgets}
-        storageKey="bambusy-dashboard-layout-v2"
-        stackBelow={640}
-        hideControls
-      />
+      {personal && timeframe.preset === 'custom' && (
+        <p className="mb-3 text-sm text-bambu-gray">
+          {timeframe.dateFrom && t('stats.timeframe.from') + ' ' + timeframe.dateFrom}{' '}
+          {timeframe.dateTo && t('stats.timeframe.to') + ' ' + timeframe.dateTo}
+        </p>
+      )}
+      {personal && (statsError || (canReadRuns && runsError)) && (
+        <div className="ws-insight-alert" role="alert">
+          {t('common.errorLoading')}
+          <button className="ws-action" onClick={() => {
+            if (statsError) void refetchStats();
+            if (canReadRuns && runsError) void refetchArchives();
+          }}>{t('common.retry')}</button>
+        </div>
+      )}
+      {isLoading ? (
+        <div role="status" className="text-center py-12 text-bambu-gray">{t('stats.loadingStats')}</div>
+      ) : overview ? (
+        stats && <StatsOverview stats={stats} archives={archives} printerMap={printerMap} currency={currency}
+          timeFormat={settings?.time_format || 'system'} visible={workspace.visible}
+          filtered={filtered} clearFilters={resetFilters} />
+      ) : (
+        <Dashboard
+          key={dashboardKey}
+          widgets={widgets}
+          storageKey="bambusy-dashboard-layout-v2"
+          stackBelow={personal ? 959 : 640}
+          hideControls
+          renderControls={personal ? ({ hiddenCount, showHiddenPanel, setShowHiddenPanel }) => (
+            <div className="flex items-center gap-2 justify-between flex-wrap">
+              <p className="text-sm text-bambu-gray">{t('stats.subtitle')}</p>
+              {hiddenCount > 0 && (
+                <Button variant="secondary" aria-expanded={showHiddenPanel} onClick={() => setShowHiddenPanel(!showHiddenPanel)}>
+                  <Eye size={16} />{t('stats.hiddenCount', { count: hiddenCount })}
+                </Button>
+              )}
+            </div>
+          ) : undefined}
+        />
+      )}
     </div>
   );
 }

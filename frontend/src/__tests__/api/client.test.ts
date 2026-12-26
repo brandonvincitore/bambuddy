@@ -109,6 +109,40 @@ describe('Auth Token Management', () => {
 });
 
 describe('API Client Auth Header', () => {
+  it('ignores a delayed 401 for a replaced session', async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const expired = vi.fn();
+    window.addEventListener('auth:expired', expired);
+    server.use(http.get('/api/v1/settings/spoolman', async () => {
+      await blocked;
+      return HttpResponse.json({ detail: 'Invalid browser session' }, { status: 401 });
+    }));
+    try {
+      setAuthToken('browser.old');
+      const old = api.getSpoolmanSettings();
+      setAuthToken('browser.new');
+      release();
+      await expect(old).rejects.toMatchObject({ status: 401 });
+      expect(getAuthToken()).toBe('browser.new');
+      expect(expired).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('auth:expired', expired);
+    }
+  });
+
+  it('does not remove a different saved key on expiry', async () => {
+    setAuthToken('expired-token');
+    vi.mocked(localStorage.getItem).mockReturnValueOnce('bb_newer');
+    vi.mocked(localStorage.removeItem).mockClear();
+    server.use(http.get('/api/v1/settings/spoolman', () =>
+      HttpResponse.json({ detail: 'Token has expired' }, { status: 401 })
+    ));
+    await expect(api.getSpoolmanSettings()).rejects.toMatchObject({ status: 401 });
+    expect(getAuthToken()).toBeNull();
+    expect(localStorage.removeItem).not.toHaveBeenCalledWith('auth_token');
+  });
+
   it('includes Authorization header when token is set', async () => {
     let capturedHeaders: Headers | null = null;
 

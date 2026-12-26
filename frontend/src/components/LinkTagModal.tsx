@@ -8,7 +8,7 @@ import { Button } from './Button';
 import { SpoolLinkPicker } from './SpoolLinkPicker';
 import { useToast } from '../contexts/ToastContext';
 import { formatAssignmentSlotLabel } from '../utils/amsHelpers';
-import { useRfidDialog } from '../hooks/useRfidDialog';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 import { linkChoices, movedTagBody, rfidLinkBody, tagLinkError, type RfidTag } from '../utils/rfidTagLink';
 
 export interface LinkTagTarget {
@@ -110,7 +110,7 @@ export function LinkTagModal({ target, onClose, onLinked }: LinkTagModalProps) {
     },
   });
 
-  const dialog = useRfidDialog(isOpen, linkMutation.isPending, onClose);
+  const dialog = useDialogFocus(isOpen, linkMutation.isPending, onClose);
   const chosen = !isError && choices.some(({ spool }) => spool.id === selectedId) ? selectedId : null;
 
   if (!target) return null;

@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { render } from '../utils';
 import { server } from '../mocks/server';
@@ -36,11 +36,14 @@ describe('InventoryPage — Full column', () => {
     vi.mocked(localStorage.getItem).mockImplementation((key: string) =>
       key === 'bambuddy-inventory-columns' ? saved : null,
     );
-    server.use(http.get('/api/v1/inventory/spools', () => HttpResponse.json([SPOOL])));
+    server.use(
+      http.get('/api/v1/settings/spoolman', () => HttpResponse.json({ spoolman_enabled: 'false' })),
+      http.get('/api/v1/inventory/spools', () => HttpResponse.json([SPOOL])),
+    );
 
     render(<InventoryPageRouter />);
 
-    await waitFor(() => expect(screen.getAllByText('PETG').length).toBeGreaterThan(0));
+    await screen.findByRole('cell', { name: 'PETG' });
     const headers = screen.getAllByRole('columnheader').map((h) => h.textContent?.trim());
     expect(headers).toContain('Material');
     expect(headers).not.toContain('Full');

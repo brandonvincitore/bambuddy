@@ -7,7 +7,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { render } from '../utils';
 import { LoginPage } from '../../pages/LoginPage';
-import { setAuthToken } from '../../api/client';
+import { getAuthToken, setAuthToken } from '../../api/client';
 import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
 
@@ -52,6 +52,21 @@ describe('LoginPage', () => {
       expect(screen.getByLabelText(/Username/i)).toBeInTheDocument();
       expect(screen.getByLabelText(/Password/i)).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /Sign in/i })).toBeInTheDocument();
+    });
+
+    it('can check the password, masks it for recovery, and restores focus on Escape', async () => {
+      const user = userEvent.setup();
+      render(<LoginPage />);
+      const password = await screen.findByLabelText('Password');
+      expect(password).toHaveAttribute('type', 'password');
+      await user.click(screen.getByRole('button', { name: 'Show Password' }));
+      expect(password).toHaveAttribute('type', 'text');
+      const trigger = screen.getByRole('button', { name: 'Forgot your password?' });
+      await user.click(trigger);
+      expect(password).toHaveAttribute('type', 'password');
+      expect(screen.getByRole('dialog')).toHaveFocus();
+      await user.keyboard('{Escape}');
+      expect(trigger).toHaveFocus();
     });
 
     it('renders the sign in description', async () => {
@@ -356,6 +371,70 @@ describe('LoginPage', () => {
       });
 
       expect(screen.getByRole('checkbox', { name: /Remember Me/i })).not.toBeChecked();
+    });
+
+    it.each([
+      [24, '24 hours'], [168, '7 days'], [720, '30 days'], [1, '1 hour'],
+    ] as const)('shows the server’s %i-hour policy without opting in', async (hours, label) => {
+      server.use(http.get('/api/v1/auth/advanced-auth/status', () =>
+        HttpResponse.json({ local_login_enabled: true, session_max_hours: hours })
+      ));
+      render(<LoginPage />);
+      expect(await screen.findByRole('checkbox', { name: `Remember Me (${label})` })).not.toBeChecked();
+    });
+
+    it.each([
+      ['login', false, 'session'],
+      ['login', false, 'persistent'],
+      ['login', true, 'session'],
+      ['login', true, 'persistent'],
+      ['oidc/exchange', false, 'session'],
+      ['oidc/exchange', false, 'persistent'],
+      ['oidc/exchange', true, 'session'],
+      ['oidc/exchange', true, 'persistent'],
+    ] as const)('requests a browser cookie via %s (2FA %s, %s) without storing a bearer', async (endpoint, mfa, mode) => {
+      const requestedModes: (string | null)[] = [];
+      const completed = { access_token: 'browser.csrf-marker', token_type: 'bearer', user: mockUser };
+      server.use(
+        http.get('/api/v1/auth/status', () => HttpResponse.json({
+          auth_enabled: true, requires_setup: false,
+          browser_session: requestedModes.length === (mfa ? 2 : 1) ? completed.access_token : undefined,
+        })),
+        http.post(`/api/v1/auth/${endpoint}`, ({ request }) => {
+          requestedModes.push(request.headers.get('X-Bambuddy-Session'));
+          return HttpResponse.json(mfa
+            ? { requires_2fa: true, pre_auth_token: 'pre-token', two_fa_methods: ['totp'] }
+            : completed);
+        }),
+        http.post('/api/v1/auth/2fa/verify', ({ request }) => {
+          requestedModes.push(request.headers.get('X-Bambuddy-Session'));
+          return HttpResponse.json(completed);
+        }),
+      );
+      const user = userEvent.setup();
+      if (endpoint === 'oidc/exchange') {
+        if (mode === 'persistent') sessionStorage.setItem('auth_remember_me', '1');
+        window.history.replaceState(null, '', '/login#oidc_token=test-code');
+      }
+      try {
+        render(<LoginPage />, { reactStrictMode: true });
+        if (endpoint === 'login') {
+          if (mode === 'persistent') await user.click(screen.getByRole('checkbox', { name: /Remember Me/i }));
+          await user.type(screen.getByLabelText(/Username/i), 'testuser');
+          await user.type(screen.getByLabelText('Password'), 'testpassword');
+          await user.click(screen.getByRole('button', { name: /Sign in/i }));
+        }
+        if (mfa) {
+          await user.type(await screen.findByRole('textbox', { name: /Verification Code/i }), '123456');
+          await user.click(screen.getByRole('button', { name: /Verify/i }));
+        }
+        await waitFor(() => expect(getAuthToken()).toBe(completed.access_token));
+        expect(requestedModes).toEqual(mfa ? [mode, mode] : [mode]);
+        expect(sessionStorage.getItem('auth_token')).toBeNull();
+        expect(localStorage.setItem).not.toHaveBeenCalledWith('auth_token', expect.any(String));
+      } finally {
+        window.history.replaceState(null, '', '/');
+      }
     });
 
     it('does not persist token to localStorage when unchecked (default)', async () => {
@@ -819,7 +898,7 @@ describe('LoginPage', () => {
 
     // BrowserRouter reads router state from history.state.usr, which is where
     // ProtectedRoute's navigate('/login', { state: { from } }) puts it.
-    function arriveAtLogin(from?: { pathname: string; search?: string }) {
+    function arriveAtLogin(from?: { pathname: string; search?: string; hash?: string }) {
       window.history.replaceState(from ? { usr: { from }, key: 'test', idx: 0 } : null, '', '/login');
       Object.defineProperty(window, 'location', {
         configurable: true,
@@ -836,6 +915,43 @@ describe('LoginPage', () => {
         expect(window.location.href).toBe('https://auth.test/authorize?state=xyz');
       });
       expect(sessionStorage.getItem('auth_post_login_redirect')).toBe('/archives?id=5');
+    });
+
+    it.each(['pending', 'retrying'])('keeps SSO idle when restoration is %s and then succeeds', async (phase) => {
+      let finishRestore!: () => void;
+      const pending = new Promise<void>((resolve) => { finishRestore = resolve; });
+      const authorize = vi.fn(() => HttpResponse.json({ auth_url: 'https://auth.test/authorize' }));
+      let attempts = 0;
+      server.use(
+        http.get('/api/v1/auth/oidc/authorize/101', authorize),
+        http.get('/api/v1/auth/status', async () => {
+          attempts++;
+          if (attempts === 1 && phase === 'retrying') return new HttpResponse(null, { status: 503 });
+          await pending;
+          return HttpResponse.json({ auth_enabled: true, requires_setup: false });
+        }),
+        http.get('/api/v1/auth/me', () => HttpResponse.json({ id: 1, username: 'testuser', permissions: [] })),
+      );
+      arriveAtLogin();
+      setAuthToken('valid-token');
+      mockNavigate.mockClear();
+      render(<LoginPage />);
+      await screen.findByText(/Local sign-in is disabled/i);
+      expect(authorize).not.toHaveBeenCalled();
+      finishRestore();
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/', { replace: true }));
+      expect(authorize).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['/', '#make=Make%20a%20tray', '/#make=Make%20a%20tray'],
+      ['/', '#oidc_token=secret', '/'],
+      ['/files', '#make=ignored', '/files'],
+    ])('preserves only a Home Make draft across the provider round-trip (%s %s)', async (pathname, hash, target) => {
+      arriveAtLogin({ pathname, hash });
+      render(<LoginPage />);
+      await waitFor(() => expect(window.location.href).toBe('https://auth.test/authorize?state=xyz'));
+      expect(sessionStorage.getItem('auth_post_login_redirect')).toBe(target);
     });
 
     it('stashes nothing when the user opened /login directly', async () => {
@@ -1080,6 +1196,26 @@ describe('LoginPage', () => {
       await waitFor(() => {
         expect(mockNavigate).toHaveBeenCalledWith('/', { replace: true });
       });
+    });
+
+    it('keeps a prepared link through sign-in without a competing Home redirect', async () => {
+      const search = '?prepared=cd117cba-a4d8-413d-bc64-3dff68cac97c';
+      const previous = window.history.state;
+      const path = window.location.pathname + window.location.search;
+      window.history.replaceState({ usr: { from: { pathname: '/files', search } }, key: 'handoff', idx: 0 }, '', '/login');
+      try {
+        server.use(http.post('/api/v1/auth/login', () => HttpResponse.json({ access_token: 'valid-token', user: mockUser })));
+        mockNavigate.mockClear();
+        render(<LoginPage />);
+        const user = userEvent.setup();
+        await user.type(await screen.findByLabelText(/Username/i), 'testuser');
+        await user.type(screen.getByLabelText('Password'), 'example');
+        await user.click(screen.getByRole('button', { name: 'Sign in' }));
+        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/files' + search, { replace: true }));
+        expect(mockNavigate).not.toHaveBeenCalledWith('/', { replace: true });
+      } finally {
+        window.history.replaceState(previous, '', path);
+      }
     });
 
     it('does not redirect an unauthenticated visitor', async () => {

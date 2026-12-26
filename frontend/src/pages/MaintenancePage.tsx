@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useOutletContext } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Wrench,
@@ -43,7 +44,11 @@ import {
 import { api, MAINTENANCE_NOTES_MAX_LENGTH } from '../api/client';
 import type { MaintenanceStatus, PrinterMaintenanceOverview, MaintenanceType, MaintenanceIntervalType, Permission } from '../api/client';
 import { getMaintenanceWikiUrl } from '../utils/maintenanceWikiUrls';
+import { formatDateOnly } from '../utils/date';
+import { getPrinterImage } from '../utils/printer';
 import { Card, CardContent } from '../components/Card';
+import type { WorkspaceMode } from '../components/workspace/WorkspaceNavigation';
+import { WorkspaceTools } from '../components/workspace/WorkspaceTools';
 import { Button } from '../components/Button';
 import { Toggle } from '../components/Toggle';
 import { ConfirmModal } from '../components/ConfirmModal';
@@ -51,6 +56,7 @@ import { MaintenanceLogModal } from '../components/MaintenanceLogModal';
 import { MaintenanceLogCleanupModal } from '../components/MaintenanceLogCleanupModal';
 import { useToast } from '../contexts/ToastContext';
 import { useAuth } from '../contexts/AuthContext';
+import './maintenanceWorkspace.css';
 
 // Icon mapping for maintenance types
 const iconMap: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -110,6 +116,20 @@ function IntervalIcon({ type, className }: { type: MaintenanceIntervalType; clas
   if (type === 'prints') return <Hash className={className} />;
   if (type === 'grams') return <Scale className={className} />;
   return <Timer className={className} />;
+}
+
+function TaskIcons({ value, onChange, t }: { value: string; onChange: (icon: string) => void; t: TFunction }) {
+  return <div className="ws-care-icons flex flex-wrap gap-1" role="group" aria-label={t('maintenance.icon')}>
+    {Object.entries(iconMap).map(([name, Icon]) => (
+      <button type="button" key={name} onClick={() => onChange(name)}
+        aria-label={name} aria-pressed={name === value}
+        className={`p-2 rounded-lg transition-colors ${name === value
+          ? 'bg-bambu-green text-white'
+          : 'bg-bambu-dark text-bambu-gray hover:text-white hover:bg-bambu-dark-tertiary'}`}>
+        <Icon className="w-4 h-4" />
+      </button>
+    ))}
+  </div>;
 }
 
 function IntervalTypeOptions({ t }: { t: TFunction }) {
@@ -185,20 +205,96 @@ function formatIntervalLabel(value: number, type: MaintenanceIntervalType, t?: T
 }
 
 
-// Maintenance item card - cleaner, more visual design
-function MaintenanceCard({
-  item,
-  onPerform,
-  onToggle,
-  hasPermission,
-  t,
-}: {
+interface TaskProps {
   item: MaintenanceStatus;
   onPerform: (item: MaintenanceStatus) => void;
   onToggle: (id: number, enabled: boolean) => void;
   hasPermission: (permission: Permission) => boolean;
   t: TFunction;
-}) {
+}
+
+// Hours are zero for all calendar and count-based tasks. A missing reading in
+// the appropriate unit cannot be treated as zero, which means "due now".
+function remainingInterval(item: MaintenanceStatus) {
+  const left = isCountedType(item.interval_type) ? item.count_until_due
+    : item.interval_type === 'days' ? item.days_until_due : item.hours_until_due;
+  return left != null && Number.isFinite(left) && item.interval_hours > 0 ? left : null;
+}
+
+const taskPriority = { due: 0, soon: 1, unknown: 2, ok: 3, off: 4 };
+function taskState(item: MaintenanceStatus): keyof typeof taskPriority {
+  if (!item.enabled) return 'off';
+  if (item.is_due) return 'due';
+  if (item.is_warning) return 'soon';
+  return remainingInterval(item) == null ? 'unknown' : 'ok';
+}
+
+function timeUntilTask(item: MaintenanceStatus, t: TFunction) {
+  if (!item.enabled) return t('common.disabled');
+  const left = remainingInterval(item);
+  const type = item.interval_type;
+  // The server uses a placeholder elapsed day to mark a task with no
+  // recorded start as due. It isn't evidence of an actual missed date.
+  if (item.is_due && (left == null || left === 0 || (type === 'days' && !item.last_performed_at))) {
+    return t('maintenance.dueNow');
+  }
+  if (left == null) return t('common.unavailable');
+  const amount = Math.abs(left);
+  // Keep operating hours in hours, distinct from days on the calendar.
+  let duration: string;
+  if (isCountedType(type)) duration = amount < 1 ? '< ' + formatCount(1, type, t) : formatCount(amount, type, t);
+  else if (type === 'days') duration = amount < 1 ? '< ' + t('maintenance.day')
+    : formatIntervalLabel(Math.round(amount), type, t);
+  else duration = amount < 1 ? Math.max(1, Math.round(amount * 60)) + 'm'
+    : Math.round(amount * 10) / 10 + 'h';
+  return t(item.is_due ? 'maintenance.overdueBy' : item.is_warning ? 'maintenance.dueIn' : 'maintenance.timeLeft', { duration });
+}
+
+function WorkspaceTask({ item, onPerform, onToggle, hasPermission, t }: TaskProps) {
+  const canEdit = hasPermission('maintenance:update');
+  const Icon = getIcon(item.maintenance_type_icon);
+  const left = remainingInterval(item);
+  const wikiUrl = item.maintenance_type_wiki_url || getMaintenanceWikiUrl(item.maintenance_type_name, item.printer_model);
+  const switchId = 'maintenance-task-' + item.id;
+  return (
+    <details className="ws-care-task" data-state={taskState(item)}>
+      <summary>
+        <span className="ws-care-symbol"><Icon /></span>
+        <strong>{item.maintenance_type_name}</strong>
+        <span className="ws-care-time">
+          <IntervalIcon type={item.interval_type} className="size-4" />
+          {timeUntilTask(item, t)}
+        </span>
+        {item.enabled && left != null && <span className="ws-care-meter" aria-hidden>
+          <span style={{ width: Math.max(0, Math.min(100, 100 * (1 - left / item.interval_hours))) + '%' }} />
+        </span>}
+        <ChevronDown />
+      </summary>
+      <div className="ws-care-detail">
+        <dl>
+          <div><dt>{t('maintenance.interval')}</dt><dd>{formatIntervalLabel(item.interval_hours, item.interval_type, t)}</dd></div>
+          <div><dt>{t('maintenance.lastPerformed')}</dt><dd>{formatDateOnly(item.last_performed_at) || t('common.none')}</dd></div>
+        </dl>
+        <div className="ws-care-actions">
+          {wikiUrl && <a href={wikiUrl} target="_blank" rel="noopener noreferrer">
+            <ExternalLink size={16} />{t('maintenance.viewDocumentation')}
+          </a>}
+          <label htmlFor={switchId}>
+            <Toggle id={switchId} checked={item.enabled} disabled={!canEdit} onChange={value => onToggle(item.id, value)} />
+            {t('common.enabled')}<span className="sr-only"> {item.maintenance_type_name}</span>
+          </label>
+          {item.enabled && <Button size="sm" variant={item.is_due ? 'primary' : 'secondary'}
+            onClick={() => onPerform(item)} disabled={!canEdit} title={!canEdit ? t('maintenance.noPermissionPerform') : undefined}>
+            <Check size={16} />{t('maintenance.markDone')}
+          </Button>}
+        </div>
+      </div>
+    </details>
+  );
+}
+
+// Fleet card
+function MaintenanceCard({ item, onPerform, onToggle, hasPermission, t }: TaskProps) {
   const Icon = getIcon(item.maintenance_type_icon);
   const intervalType = item.interval_type || 'hours';
 
@@ -361,6 +457,8 @@ function MaintenanceCard({
 // Printer section with improved visual hierarchy
 function PrinterSection({
   overview,
+  personal,
+  configure,
   onPerform,
   onToggle,
   onSetHours,
@@ -368,6 +466,8 @@ function PrinterSection({
   t,
 }: {
   overview: PrinterMaintenanceOverview;
+  personal: boolean;
+  configure: () => void;
   onPerform: (item: MaintenanceStatus) => void;
   onToggle: (id: number, enabled: boolean) => void;
   onSetHours: (printerId: number, hours: number) => void;
@@ -380,6 +480,16 @@ function PrinterSection({
   const [hoursInput, setHoursInput] = useState(overview.total_print_hours.toFixed(1));
 
   const sortedItems = [...overview.maintenance_items].sort((a, b) => {
+    if (personal) {
+      // Time and material cannot be compared directly. Within the same urgency
+      // group put the task that has used up more of its interval first.
+      const priority = taskPriority[taskState(a)] - taskPriority[taskState(b)];
+      if (priority) return priority;
+      const aLeft = remainingInterval(a);
+      const bLeft = remainingInterval(b);
+      if (a.enabled && aLeft != null && bLeft != null) return aLeft / a.interval_hours - bLeft / b.interval_hours;
+      return a.maintenance_type_name.localeCompare(b.maintenance_type_name);
+    }
     // Sort by urgency first, then by type
     if (a.is_due && !b.is_due) return -1;
     if (!a.is_due && b.is_due) return 1;
@@ -392,11 +502,70 @@ function PrinterSection({
 
   const handleSaveHours = () => {
     const hours = parseFloat(hoursInput);
-    if (!isNaN(hours) && hours >= 0) {
+    if (Number.isFinite(hours) && hours >= 0 && hasPermission('maintenance:update')) {
       onSetHours(overview.printer_id, hours);
       setEditingHours(false);
     }
   };
+
+  const log = showLog && (
+    <MaintenanceLogModal
+      printerId={overview.printer_id}
+      printerName={overview.printer_name}
+      onClose={() => setShowLog(false)}
+    />
+  );
+
+  if (personal) {
+    const canEdit = hasPermission('maintenance:update');
+    const enabled = sortedItems.filter(item => item.enabled);
+    const urgent = enabled.filter(item => taskState(item) !== 'ok').length;
+    const previewCount = Math.max(3, urgent);
+    const shown = expanded ? sortedItems : sortedItems.slice(0, previewCount);
+    const allGood = enabled.length > 0 && !urgent && !overview.due_count && !overview.warning_count;
+    return (
+      <section className="ws-care-printer" aria-label={overview.printer_name}>
+        <header>
+          <img alt="" src={getPrinterImage(overview.printer_model)} />
+          <div>
+            <h2>{overview.printer_name}</h2>
+            <button className="ws-care-hours" title={canEdit ? t('maintenance.editPrintHours') : t('maintenance.noPermissionEditHours')}
+              disabled={!canEdit} aria-expanded={editingHours} onClick={() => {
+                setHoursInput(overview.total_print_hours.toFixed(1));
+                setEditingHours(!editingHours);
+              }}>
+              <Timer size={15} />{Number(overview.total_print_hours.toFixed(1))} {t('common.hours')}
+              <span className="sr-only">{t('maintenance.totalPrintTime')}</span>{canEdit && <Edit3 size={13} />}
+            </button>
+          </div>
+          {hasPermission('maintenance:read') && <Button variant="secondary" size="sm" title={t('maintenance.viewLog')} onClick={() => setShowLog(true)}>
+            <History size={16} />{t('maintenance.log')}
+          </Button>}
+        </header>
+        {editingHours && canEdit && <form className="ws-care-hours-form" onSubmit={event => {
+          event.preventDefault();
+          handleSaveHours();
+        }}>
+          <label>{t('maintenance.totalPrintTime')}<input type="number" min="0" step="any" required
+            autoFocus value={hoursInput} onChange={event => setHoursInput(event.target.value)}
+            onKeyDown={event => { if (event.key === 'Escape') setEditingHours(false); }} /></label>
+          <Button type="submit" size="sm">{t('common.save')}</Button>
+          <Button type="button" size="sm" variant="secondary" onClick={() => setEditingHours(false)}>{t('common.cancel')}</Button>
+        </form>}
+        {allGood && <p className="ws-care-clear"><Check size={16} />{t('maintenance.nothingDue')}</p>}
+        {!enabled.length && <div className="ws-care-empty">
+          <p>{t('maintenance.noActiveTasks')}</p>
+          {!sortedItems.length && <Button size="sm" variant="secondary" onClick={configure}>{t('maintenance.configureSettings')}</Button>}
+        </div>}
+        {shown.map(item => <WorkspaceTask key={item.id} item={item} onPerform={onPerform} onToggle={onToggle} hasPermission={hasPermission} t={t} />)}
+        {sortedItems.length > previewCount && <button className="ws-care-more" aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}>
+          {expanded ? <><ChevronUp />{t('common.collapse')}</> : <><ChevronDown />{t('common.more', { count: sortedItems.length - previewCount })}</>}
+        </button>}
+        {log}
+      </section>
+    );
+  }
 
   return (
     <Card className="overflow-hidden">
@@ -537,13 +706,7 @@ function PrinterSection({
         </CardContent>
       )}
 
-      {showLog && (
-        <MaintenanceLogModal
-          printerId={overview.printer_id}
-          printerName={overview.printer_name}
-          onClose={() => setShowLog(false)}
-        />
-      )}
+      {log}
     </Card>
   );
 }
@@ -692,16 +855,15 @@ function SettingsSection({
 
   const handleSaveInterval = (itemId: number, defaultInterval: number, defaultIntervalType: MaintenanceIntervalType) => {
     const newInterval = parseFloat(intervalInput);
-    if (!isNaN(newInterval) && newInterval > 0) {
-      // Only the default when the unit is the default's too: 100 hours is not 100 prints.
-      const sameAsDefault = Math.abs(newInterval - defaultInterval) < 0.01 && intervalTypeInput === defaultIntervalType;
-      const customInterval = sameAsDefault ? null : newInterval;
-      const customIntervalType = intervalTypeInput !== defaultIntervalType ? intervalTypeInput : null;
-      onUpdateInterval(itemId, {
-        custom_interval_hours: customInterval,
-        custom_interval_type: customIntervalType
-      });
-    }
+    if (!Number.isFinite(newInterval) || newInterval <= 0) return;
+    // Only the default when the unit is the default's too: 100 hours is not 100 prints.
+    const sameAsDefault = Math.abs(newInterval - defaultInterval) < 0.01 && intervalTypeInput === defaultIntervalType;
+    const customInterval = sameAsDefault ? null : newInterval;
+    const customIntervalType = intervalTypeInput !== defaultIntervalType ? intervalTypeInput : null;
+    onUpdateInterval(itemId, {
+      custom_interval_hours: customInterval,
+      custom_interval_type: customIntervalType
+    });
     setEditingInterval(null);
   };
 
@@ -739,7 +901,7 @@ function SettingsSection({
   const printerItems = overview?.map(p => ({
     printerId: p.printer_id,
     printerName: p.printer_name,
-    items: p.maintenance_items.sort((a, b) => a.maintenance_type_id - b.maintenance_type_id),
+    items: [...p.maintenance_items].sort((a, b) => a.maintenance_type_id - b.maintenance_type_id),
   })).sort((a, b) => a.printerName.localeCompare(b.printerName)) || [];
 
   const systemTypes = types.filter(t => t.is_system);
@@ -749,7 +911,7 @@ function SettingsSection({
     <div className="space-y-8">
       {/* Maintenance Types */}
       <div>
-        <div className="flex items-center justify-between mb-4">
+        <div className="ws-care-settings-header flex items-center justify-between mb-4">
           <div>
             <h2 className="text-lg font-semibold text-white">{t('maintenance.maintenanceTypes')}</h2>
             <p className="text-sm text-bambu-gray mt-1">{t('maintenance.maintenanceTypesDescription')}</p>
@@ -764,6 +926,7 @@ function SettingsSection({
               {t('maintenance.restoreDefaults')}
             </Button>
             <Button
+              aria-expanded={showAddType}
               onClick={() => setShowAddType(!showAddType)}
               disabled={!hasPermission('maintenance:create')}
               title={!hasPermission('maintenance:create') ? t('maintenance.noPermissionEditTypes') : undefined}
@@ -781,9 +944,10 @@ function SettingsSection({
               <form onSubmit={handleAddType}>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                   <div className="lg:col-span-2">
-                    <label className="block text-xs text-bambu-gray mb-1.5">{t('common.name')}</label>
+                    <label htmlFor="newTypeName" className="block text-xs text-bambu-gray mb-1.5">{t('common.name')}</label>
                     <input
                       type="text"
+                      id="newTypeName"
                       value={newTypeName}
                       onChange={(e) => setNewTypeName(e.target.value)}
                       className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:border-bambu-green focus:outline-none"
@@ -792,8 +956,9 @@ function SettingsSection({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs text-bambu-gray mb-1.5">{t('maintenance.intervalType')}</label>
+                    <label htmlFor="newTypeIntervalType" className="block text-xs text-bambu-gray mb-1.5">{t('maintenance.intervalType')}</label>
                     <select
+                      id="newTypeIntervalType"
                       value={newTypeIntervalType}
                       onChange={(e) => {
                         const type = e.target.value as MaintenanceIntervalType;
@@ -807,11 +972,12 @@ function SettingsSection({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs text-bambu-gray mb-1.5">
+                    <label htmlFor="newTypeInterval" className="block text-xs text-bambu-gray mb-1.5">
                       {t('maintenance.intervalValue', { type: intervalUnitLabel(newTypeIntervalType, t) })}
                     </label>
                     <input
                       type="number"
+                      id="newTypeInterval"
                       value={newTypeInterval}
                       onChange={(e) => setNewTypeInterval(e.target.value)}
                       className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:border-bambu-green focus:outline-none"
@@ -822,32 +988,15 @@ function SettingsSection({
                 <div className="mt-4 flex items-end justify-between">
                   <div>
                     <label className="block text-xs text-bambu-gray mb-1.5">{t('maintenance.icon')}</label>
-                    <div className="flex gap-1">
-                      {Object.keys(iconMap).map((iconName) => {
-                        const IconComp = iconMap[iconName];
-                        return (
-                          <button
-                            key={iconName}
-                            type="button"
-                            onClick={() => setNewTypeIcon(iconName)}
-                            className={`p-2 rounded-lg transition-colors ${
-                              newTypeIcon === iconName
-                                ? 'bg-bambu-green text-white'
-                                : 'bg-bambu-dark text-bambu-gray hover:text-white hover:bg-bambu-dark-tertiary'
-                            }`}
-                          >
-                            <IconComp className="w-4 h-4" />
-                          </button>
-                        );
-                      })}
-                    </div>
+                    <TaskIcons value={newTypeIcon} onChange={setNewTypeIcon} t={t} />
                   </div>
                 </div>
                 {/* Wiki URL */}
                 <div className="mt-4">
-                  <label className="block text-xs text-bambu-gray mb-1.5">{t('maintenance.documentationLink')}</label>
+                  <label htmlFor="newTypeWikiUrl" className="block text-xs text-bambu-gray mb-1.5">{t('maintenance.documentationLink')}</label>
                   <input
                     type="url"
+                    id="newTypeWikiUrl"
                     value={newTypeWikiUrl}
                     onChange={(e) => setNewTypeWikiUrl(e.target.value)}
                     className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:border-bambu-green focus:outline-none"
@@ -862,6 +1011,7 @@ function SettingsSection({
                       <button
                         key={p.id}
                         type="button"
+                        aria-pressed={selectedPrinters.has(p.id)}
                         onClick={() => togglePrinterSelection(p.id)}
                         className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
                           selectedPrinters.has(p.id)
@@ -891,7 +1041,7 @@ function SettingsSection({
         )}
 
         {/* Types grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+        <div className="ws-care-types grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           {/* System types */}
           {systemTypes.map((type) => {
             const Icon = getIcon(type.icon);
@@ -915,6 +1065,7 @@ function SettingsSection({
                       setPendingSystemDelete(type);
                     }}
                     disabled={!hasPermission('maintenance:delete')}
+                    aria-label={t('common.delete') + ' ' + type.name}
                     title={!hasPermission('maintenance:delete') ? t('maintenance.noPermissionDeleteTypes') : undefined}
                     className={`p-2 rounded-lg hover:bg-bambu-dark text-bambu-gray hover:text-red-600 dark:hover:text-red-400 transition-colors ${!hasPermission('maintenance:delete') ? 'opacity-50 cursor-not-allowed' : ''}`}
                   >
@@ -936,6 +1087,7 @@ function SettingsSection({
                   <div className="space-y-3">
                     <input
                       type="text"
+                      aria-label={t('common.name')}
                       value={editTypeName}
                       onChange={(e) => setEditTypeName(e.target.value)}
                       className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:border-bambu-green focus:outline-none"
@@ -953,33 +1105,17 @@ function SettingsSection({
                       </select>
                       <input
                         type="number"
+                        aria-label={t('maintenance.intervalValue', { type: intervalUnitLabel(editTypeIntervalType, t) })}
                         value={editTypeInterval}
                         onChange={(e) => setEditTypeInterval(e.target.value)}
                         className="w-24 px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:border-bambu-green focus:outline-none"
                         min="1"
                       />
                     </div>
-                    <div className="flex flex-wrap gap-1">
-                      {Object.keys(iconMap).map((iconName) => {
-                        const IconComp = iconMap[iconName];
-                        return (
-                          <button
-                            key={iconName}
-                            type="button"
-                            onClick={() => setEditTypeIcon(iconName)}
-                            className={`p-1.5 rounded transition-colors ${
-                              editTypeIcon === iconName
-                                ? 'bg-bambu-green text-white'
-                                : 'bg-bambu-dark text-bambu-gray hover:text-white'
-                            }`}
-                          >
-                            <IconComp className="w-3.5 h-3.5" />
-                          </button>
-                        );
-                      })}
-                    </div>
+                    <TaskIcons value={editTypeIcon} onChange={setEditTypeIcon} t={t} />
                     <input
                       type="url"
+                      aria-label={t('maintenance.documentationLink')}
                       value={editTypeWikiUrl}
                       onChange={(e) => setEditTypeWikiUrl(e.target.value)}
                       className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:border-bambu-green focus:outline-none"
@@ -1004,7 +1140,7 @@ function SettingsSection({
 
             return (
               <div key={type.id} className="bg-bambu-dark-secondary rounded-xl p-4 border border-bambu-green/30">
-                <div className="flex items-center gap-3">
+                <div className="ws-care-custom flex items-center gap-3">
                   <div className="p-2.5 bg-bambu-green/20 rounded-lg">
                     <Icon className="w-5 h-5 text-bambu-green" />
                   </div>
@@ -1021,6 +1157,8 @@ function SettingsSection({
                     </div>
                   </div>
                   <button
+                    aria-expanded={isExpanded}
+                    aria-label={t('maintenance.printersAssignedClick', { count: assignedPrinters.length })}
                     onClick={() => setExpandedType(isExpanded ? null : type.id)}
                     className={`px-2 py-1 rounded-lg border transition-colors flex items-center gap-1 ${
                       assignedPrinters.length > 0
@@ -1034,6 +1172,7 @@ function SettingsSection({
                     <ChevronDown className={`w-3 h-3 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
                   </button>
                   <button
+                    aria-label={t('common.edit') + ' ' + type.name}
                     onClick={() => startEditType(type)}
                     disabled={!hasPermission('maintenance:update')}
                     title={!hasPermission('maintenance:update') ? t('maintenance.noPermissionEditTypes') : undefined}
@@ -1048,6 +1187,7 @@ function SettingsSection({
                       }
                     }}
                     disabled={!hasPermission('maintenance:delete')}
+                    aria-label={t('common.delete') + ' ' + type.name}
                     title={!hasPermission('maintenance:delete') ? t('maintenance.noPermissionDeleteTypes') : undefined}
                     className={`p-2 rounded-lg hover:bg-bambu-dark text-bambu-gray hover:text-red-600 dark:hover:text-red-400 transition-colors ${!hasPermission('maintenance:delete') ? 'opacity-50 cursor-not-allowed' : ''}`}
                   >
@@ -1127,12 +1267,12 @@ function SettingsSection({
                       const isEditing = editingInterval === item.id;
 
                       return (
-                        <div key={item.id} className="flex items-center gap-2 p-2.5 bg-bambu-dark rounded-lg">
+                        <div key={item.id} className="ws-care-override flex flex-wrap items-center gap-2 p-2.5 bg-bambu-dark rounded-lg">
                           <Icon className="w-4 h-4 text-bambu-gray shrink-0" />
                           <span className="text-xs text-bambu-gray flex-1 truncate">{item.maintenance_type_name}</span>
 
                           {isEditing ? (
-                            <div className="flex items-center gap-1">
+                            <div className="flex flex-wrap items-center gap-1">
                               <IntervalIcon type={intervalTypeInput} className="w-3.5 h-3.5 text-bambu-gray shrink-0" />
                               <select
                                 value={intervalTypeInput}
@@ -1144,6 +1284,7 @@ function SettingsSection({
                               </select>
                               <input
                                 type="number"
+                                aria-label={t('maintenance.interval')}
                                 value={intervalInput}
                                 onChange={(e) => setIntervalInput(e.target.value)}
                                 onKeyDown={(e) => {
@@ -1153,7 +1294,11 @@ function SettingsSection({
                                 className="w-16 px-2 py-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded text-white text-xs"
                                 min="1"
                               />
-                              <Button size="sm" onClick={() => handleSaveInterval(item.id, defaultInterval, defaultIntervalType)}>{t('maintenance.ok')}</Button>
+                              <Button size="sm" onClick={() => handleSaveInterval(item.id, defaultInterval, defaultIntervalType)}
+                                disabled={!Number.isFinite(Number(intervalInput)) || Number(intervalInput) <= 0}>
+                                {t('maintenance.ok')}
+                              </Button>
+                              <Button size="sm" variant="secondary" onClick={() => setEditingInterval(null)}>{t('common.cancel')}</Button>
                             </div>
                           ) : (
                             <button
@@ -1219,6 +1364,7 @@ type TabType = 'status' | 'settings';
 
 export function MaintenancePage() {
   const { t } = useTranslation();
+  const personal = !!useOutletContext<WorkspaceMode | null>()?.active;
   const queryClient = useQueryClient();
   const { showToast } = useToast();
   const { hasPermission } = useAuth();
@@ -1227,12 +1373,12 @@ export function MaintenancePage() {
   const [exportingLog, setExportingLog] = useState(false);
   const [cleanupLogOpen, setCleanupLogOpen] = useState(false);
 
-  const { data: overview, isLoading } = useQuery({
+  const overviewQuery = useQuery({
     queryKey: ['maintenanceOverview'],
     queryFn: api.getMaintenanceOverview,
   });
 
-  const { data: types } = useQuery({
+  const typesQuery = useQuery({
     queryKey: ['maintenanceTypes'],
     queryFn: api.getMaintenanceTypes,
   });
@@ -1378,10 +1524,14 @@ export function MaintenancePage() {
     setHoursMutation.mutate({ printerId, hours });
   };
 
-  if (isLoading) {
+  const { data: overview } = overviewQuery;
+  const { data: types } = typesQuery;
+  const loadTypes = activeTab === 'settings' && personal;
+  const failedQuery = overviewQuery.isError ? overviewQuery : loadTypes && typesQuery.isError ? typesQuery : null;
+  if (overviewQuery.isLoading) {
     return (
       <div className="p-4 md:p-8 flex justify-center">
-        <Loader2 className="w-8 h-8 text-bambu-green animate-spin" />
+        <Loader2 aria-label={t('common.loading')} className="w-8 h-8 text-bambu-green animate-spin" />
       </div>
     );
   }
@@ -1390,7 +1540,7 @@ export function MaintenancePage() {
   const totalWarning = overview?.reduce((sum, p) => sum + p.warning_count, 0) || 0;
 
   return (
-    <div className="p-4 md:p-8">
+    <div className={personal ? 'ws-care p-4 md:p-8' : 'p-4 md:p-8'}>
       {/* Header */}
       <div className="mb-6">
         <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -1400,31 +1550,33 @@ export function MaintenancePage() {
           </h1>
           {activeTab === 'status' && hasPermission('maintenance:read') && (
             <div className="flex items-center gap-2 flex-wrap">
-              {hasPermission('maintenance:delete') && (
+              <WorkspaceTools>
+                {hasPermission('maintenance:delete') && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setCleanupLogOpen(true)}
+                    title={t('maintenance.cleanUpHint')}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {t('maintenance.cleanUpLog')}
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="secondary"
-                  onClick={() => setCleanupLogOpen(true)}
-                  title={t('maintenance.cleanUpHint')}
+                  onClick={handleExportAllLogs}
+                  disabled={exportingLog}
+                  title={t('maintenance.exportAllHint')}
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  {t('maintenance.cleanUpLog')}
+                  {exportingLog ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                  {t('maintenance.exportAll')}
                 </Button>
-              )}
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={handleExportAllLogs}
-                disabled={exportingLog}
-                title={t('maintenance.exportAllHint')}
-              >
-                {exportingLog ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                {t('maintenance.exportAll')}
-              </Button>
+              </WorkspaceTools>
             </div>
           )}
         </div>
-        <p className="text-bambu-gray mt-1">
+        {(!personal || activeTab === 'settings') && <p className="text-bambu-gray mt-1">
           {activeTab === 'status' ? (
             <>
               {totalDue > 0 && <span className="text-red-700 dark:text-red-400">{t('maintenance.dueCount', { count: totalDue })}</span>}
@@ -1435,13 +1587,14 @@ export function MaintenancePage() {
           ) : (
             t('maintenance.configureSettings')
           )}
-        </p>
+        </p>}
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1 mb-6 border-b border-bambu-dark-tertiary">
+      <div className="ws-tabs flex gap-1 mb-6 border-b border-bambu-dark-tertiary">
         <button
           onClick={() => setActiveTab('status')}
+          aria-pressed={activeTab === 'status'}
           className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
             activeTab === 'status'
               ? 'text-bambu-green border-bambu-green'
@@ -1452,6 +1605,7 @@ export function MaintenancePage() {
         </button>
         <button
           onClick={() => setActiveTab('settings')}
+          aria-pressed={activeTab === 'settings'}
           className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
             activeTab === 'settings'
               ? 'text-bambu-green border-bambu-green'
@@ -1463,10 +1617,20 @@ export function MaintenancePage() {
       </div>
 
       {/* Tab content */}
-      {activeTab === 'status' ? (
+      {personal && failedQuery ? (
+        <div className="ws-care-empty" role="alert">
+          <p>{t('common.errorLoading')}</p>
+          <Button variant="secondary" size="sm" disabled={failedQuery.isFetching}
+            onClick={() => void failedQuery.refetch()}><RefreshCw size={16} />{t('common.retry')}</Button>
+        </div>
+      ) : loadTypes && typesQuery.isLoading ? (
+        <Loader2 aria-label={t('common.loading')} className="w-6 h-6 text-bambu-green animate-spin" />
+      ) : activeTab === 'status' ? (
         <div className="space-y-6">
           {overview && overview.length > 0 ? (
             [...overview].sort((a, b) => {
+              if (personal) return b.due_count - a.due_count || b.warning_count - a.warning_count ||
+                a.printer_name.localeCompare(b.printer_name);
               // Sort printers with issues first
               const aScore = a.due_count * 10 + a.warning_count;
               const bScore = b.due_count * 10 + b.warning_count;
@@ -1476,6 +1640,8 @@ export function MaintenancePage() {
               <PrinterSection
                 key={printerOverview.printer_id}
                 overview={printerOverview}
+                personal={personal}
+                configure={() => setActiveTab('settings')}
                 onPerform={handlePerform}
                 onToggle={handleToggle}
                 onSetHours={handleSetHours}
@@ -1488,7 +1654,7 @@ export function MaintenancePage() {
               <CardContent className="text-center py-16">
                 <Wrench className="w-16 h-16 mx-auto mb-4 text-bambu-gray/30" />
                 <p className="text-lg font-medium text-white mb-2">{t('common.noPrinters')}</p>
-                <p className="text-bambu-gray">{t('maintenance.configureSettings')}</p>
+                {!personal && <p className="text-bambu-gray">{t('maintenance.configureSettings')}</p>}
               </CardContent>
             </Card>
           )}

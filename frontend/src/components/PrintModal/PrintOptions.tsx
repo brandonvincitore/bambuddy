@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Settings, ChevronDown, ChevronUp, Flame } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type {
@@ -36,8 +36,10 @@ export function PrintOptionsPanel({
   onChange,
   defaultExpanded = false,
   showDualNozzleOptions = false,
-}: PrintOptionsProps) {
+  inWorkspace = false,
+}: PrintOptionsProps & { inWorkspace?: boolean }) {
   const { t } = useTranslation();
+  const chamberInputId = useId();
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
 
   // Labels/descriptions reuse the settings.default* namespace — identical strings,
@@ -87,9 +89,10 @@ export function PrintOptionsPanel({
   };
 
   return (
-    <div className="mb-4">
+    <div className="ws-print-options mb-4">
       <button
         type="button"
+        aria-expanded={isExpanded}
         onClick={() => setIsExpanded(!isExpanded)}
         className="flex items-center gap-2 text-sm text-bambu-gray hover:text-white transition-colors w-full"
       >
@@ -105,16 +108,18 @@ export function PrintOptionsPanel({
         <div className="mt-2 bg-bambu-dark rounded-lg p-3 space-y-2">
           {visibleOptions.map(({ key, label, desc, tristate }) =>
             tristate ? (
-              <div key={key} className="flex items-center justify-between gap-3">
+              <div key={key} className="ws-print-option-row flex items-center justify-between gap-3">
                 <div>
                   <span className="text-sm text-white">{label}</span>
                   <p className="text-xs text-bambu-gray">{desc}</p>
                 </div>
-                <div className="flex gap-1 shrink-0">
+                <div className="ws-print-choice flex gap-1 shrink-0" role={inWorkspace ? 'group' : undefined}
+                  aria-label={inWorkspace ? label : undefined}>
                   {CALIBRATION_MODES.map((mode) => (
                     <button
-                      key={mode}
+                      key={mode} data-mode={mode}
                       type="button"
+                      aria-pressed={options[key as 'bed_levelling'] === mode}
                       onClick={() => handleCalibrationMode(key, mode)}
                       className={`px-2.5 py-1 text-xs rounded transition-colors ${
                         options[key as 'bed_levelling'] === mode
@@ -128,18 +133,20 @@ export function PrintOptionsPanel({
                 </div>
               </div>
             ) : (
-              <div key={key} className="flex items-center justify-between gap-3">
+              <div key={key} className="ws-print-option-row flex items-center justify-between gap-3">
                 <div>
                   <span className="text-sm text-white">{label}</span>
                   <p className="text-xs text-bambu-gray">{desc}</p>
                 </div>
-                <div className="flex gap-1 shrink-0">
+                <div className="ws-print-choice flex gap-1 shrink-0" role={inWorkspace ? 'group' : undefined}
+                  aria-label={inWorkspace ? label : undefined}>
                   {BOOLEAN_MODES.map((mode) => {
                     const active = (options[key as 'vibration_cali'] ? 'on' : 'off') === mode;
                     return (
                       <button
-                        key={mode}
+                        key={mode} data-mode={mode}
                         type="button"
+                        aria-pressed={active}
                         onClick={() => handleToggle(key, mode === 'on')}
                         className={`px-2.5 py-1 text-xs rounded transition-colors ${
                           active ? CALIBRATION_MODE_ACTIVE[mode] : CALIBRATION_MODE_INACTIVE
@@ -167,11 +174,13 @@ export function PrintOptionsPanel({
             <p className="text-xs text-bambu-gray mb-2">
               {t('settings.preheatPerItemDesc', 'Heat the bed and chamber before this print starts. Defaults to the global Settings → Workflow toggle.')}
             </p>
-            <div className="flex gap-1.5 mb-2">
+            <div className="ws-print-choice flex gap-1.5 mb-2" role={inWorkspace ? 'group' : undefined}
+              aria-label={inWorkspace ? t('settings.preheatTitle') : undefined}>
               {(['inherit', 'on', 'off'] as PreheatOverride[]).map((opt) => (
                 <button
-                  key={opt}
+                  key={opt} data-mode={opt}
                   type="button"
+                  aria-pressed={options.preheat_override === opt}
                   onClick={() => handlePreheatOverride(opt)}
                   className={`flex-1 px-2 py-1.5 text-xs rounded transition-colors ${
                     options.preheat_override === opt
@@ -185,10 +194,11 @@ export function PrintOptionsPanel({
             </div>
             {options.preheat_override !== 'off' && (
               <div className="flex items-center gap-2">
-                <label className="text-xs text-bambu-gray flex-1">
+                <label htmlFor={chamberInputId} className="text-xs text-bambu-gray flex-1">
                   {t('settings.preheatTargetOverride', 'Chamber target override (°C, blank = filament default)')}
                 </label>
                 <input
+                  id={chamberInputId}
                   type="number"
                   min={0}
                   max={MAX_CHAMBER_TEMP_C}

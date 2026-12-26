@@ -1,4 +1,12 @@
-import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
+import { PrinterWorkspace, type WorkspaceSelection } from '../components/workspace/PrinterWorkspace';
+import { nextAutomaticPrint } from '../utils/queueOrder';
+import { printSession } from '../components/workspace/printSession';
+import type { WorkspaceAmsActions, WorkspaceAmsSlot } from '../components/workspace/AmsManagement';
+import { WorkspaceDialog } from '../components/workspace/WorkspaceDialog';
+import { FinishedModelPreview } from '../components/FinishedModelPreview';
+import type { WorkspaceMode } from '../components/workspace/WorkspaceNavigation';
+import type { TFunction } from 'i18next';
+import { lazy, Suspense, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import { PreheatStartNowButton, PreheatTemperatures } from '../components/QueuePreheat';
 import {
   formatCountdown,
@@ -192,7 +200,7 @@ import {
 import { ConfirmOutcomeDialog } from '../components/ConfirmOutcomeDialog';
 
 // Aliased: lucide-react already exports a `Link` icon into this module.
-import { Link as RouterLink, useLocation, useNavigate } from 'react-router-dom';
+import { Link as RouterLink, useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import { api, discoveryApi, firmwareApi, withMediaToken, ApiError } from '../api/client';
 import { formatDateOnly, formatDateTime, formatETA, formatDuration, formatDurationFromHours, parseUTCDate } from '../utils/date';
 import type { Printer, PrinterCreate, PrinterStatus, PandaBreathCommand, PandaBreathMode, PandaBreathState, AMSUnit, AMSTray, DiscoveredPrinter, FirmwareUpdateInfo, FirmwareUploadStatus, LinkedSpoolInfo, SpoolAssignment, HMSError, InventorySpool, SmartPlug, PrinterDiagnosticResult } from '../api/client';
@@ -200,7 +208,6 @@ import { Card, CardContent } from '../components/Card';
 import { Button } from '../components/Button';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { BulkPrinterToolbar, type PrinterState } from '../components/BulkPrinterToolbar';
-import { FileManagerModal } from '../components/FileManagerModal';
 import { useEmbeddedCameras } from '../contexts/EmbeddedCameraContext';
 import { CameraWall } from '../components/CameraWall';
 import { DEFAULT_CAM_WALL_TILE_SIZE } from '../components/camWallTileSize';
@@ -218,7 +225,7 @@ import { HeaterHistoryModal } from '../components/HeaterHistoryModal';
 import type { DryingPlan, HeaterSensorKind } from '../api/client';
 import { FilamentHoverCard, EmptySlotHoverCard } from '../components/FilamentHoverCard';
 import { AssignSpoolModal } from '../components/AssignSpoolModal';
-import { DRYING_CONTROL_HEIGHT, DRYING_FOCUS_RING, DRYING_TOUCH_HEIGHT, DryerSlotTiles, DryerSlotsHeader, DryingPlanSummary, DryingStatusView, type DryerTile } from '../components/DryingPopoverParts';
+import { DRYING_CONTROL_HEIGHT, DRYING_FOCUS_RING, DRYING_TOUCH_HEIGHT, DryerSlotTiles, DryerSlotsHeader, DryingPlanSummary, DryingStatusView } from '../components/DryingPopoverParts';
 import { Toggle } from '../components/Toggle';
 import { hasRfidTag, type RfidTag } from '../utils/rfidTagLink';
 import { LinkTagModal, type LinkTagTarget } from '../components/LinkTagModal';
@@ -228,6 +235,7 @@ import { ChamberLight } from '../components/icons/ChamberLight';
 import { PlateClearedIcon } from '../components/icons/PlateClearedIcon';
 import { SkipObjectsModal, SkipObjectsIcon } from '../components/SkipObjectsModal';
 import { FileUploadModal } from '../components/FileUploadModal';
+import { invalidateLibraryContents } from './fileManager/invalidate';
 import { PrintModal } from '../components/PrintModal';
 import { PrinterInfoModal } from '../components/PrinterInfoModal';
 import { FeedDirectionModal } from '../components/FeedDirectionModal';
@@ -243,8 +251,12 @@ import { ConnectionDiagnosticModal, DiagnosticChecklist } from '../components/Co
 import { getColorName, parseFilamentColor, isLightColor } from '../utils/colors';
 import { NumberInput } from '../components/NumberInput';
 import { getCurrencySymbol } from '../utils/currency';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useUiSettings } from '../hooks/useUiSettings';
 import { isSlicedLibraryFile, mayBeSlicedFileName } from '../utils/libraryFiles';
+
+// The printer file browser embeds the full model viewer. Keep Three.js off the Home path.
+const FileManagerModal = lazy(() => import('../components/FileManagerModal').then(m => ({ default: m.FileManagerModal })));
 
 /** The spool Bambuddy has assigned to a slot the printer reports loaded but
  *  blank: typically one swapped in mid-print after a runout, which the printer
@@ -1184,11 +1196,17 @@ const DRY_START_CONFIRM_MS = 30_000;
 export function CoverImage({
   url,
   printName,
+  archiveId,
+  plateId,
+  workspace = false,
   className = 'w-20 h-20',
   radiusClass = 'rounded-lg',
 }: {
   url: string | null;
   printName?: string;
+  archiveId?: number | null;
+  plateId?: number | null;
+  workspace?: boolean;
   className?: string;
   radiusClass?: string;
 }) {
@@ -1236,11 +1254,16 @@ export function CoverImage({
     setLoaded(Boolean(el?.complete && el.naturalWidth > 0));
   }, [cacheBustedUrl]);
 
+  const Trigger = workspace ? 'button' : 'div';
+  const canInspect = workspace && archiveId != null;
+  const canOpen = canInspect || Boolean(cacheBustedUrl && loaded && !error);
   return (
     <>
-      <div
+      <Trigger
+        {...(workspace && { type: 'button' as const, disabled: !canOpen,
+          'aria-label': t('printers.printPreview'), 'aria-haspopup': 'dialog' as const })}
         className={`${className} flex-shrink-0 ${radiusClass} overflow-hidden bg-bambu-dark-tertiary flex items-center justify-center ${cacheBustedUrl && loaded ? 'cursor-pointer' : ''}`}
-        onClick={() => cacheBustedUrl && loaded && setShowOverlay(true)}
+        onClick={() => canOpen && setShowOverlay(true)}
       >
         {cacheBustedUrl && !error ? (
           <>
@@ -1257,10 +1280,21 @@ export function CoverImage({
         ) : (
           <Box className="w-8 h-8 text-bambu-gray" />
         )}
-      </div>
+        {canInspect && loaded && !error && <span className="finished-badge" aria-hidden><Box /></span>}
+      </Trigger>
 
       {/* Cover Image Overlay */}
-      {showOverlay && cacheBustedUrl && (
+      {showOverlay && canInspect && (
+        <FinishedModelPreview source="archive" id={archiveId} plateId={plateId} current
+          title={printName || t('printers.printPreview')} thumbnailUrl={loaded && !error ? cacheBustedUrl : null}
+          onClose={() => setShowOverlay(false)} />
+      )}
+      {showOverlay && cacheBustedUrl && workspace && !canInspect && (
+        <WorkspaceDialog title={printName || t('printers.printPreview')} className="ws-cover" close={() => setShowOverlay(false)}>
+          <img src={cacheBustedUrl} alt={t('printers.printPreview')} />
+        </WorkspaceDialog>
+      )}
+      {showOverlay && cacheBustedUrl && !workspace && createPortal(
         <div
           className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-8"
           onClick={() => setShowOverlay(false)}
@@ -1275,7 +1309,7 @@ export function CoverImage({
               <p className="text-white text-center mt-4 text-lg">{printName}</p>
             )}
           </div>
-        </div>
+        </div>, document.body
       )}
     </>
   );
@@ -2201,7 +2235,7 @@ function buildCardScaleStyle(cardSize: number): React.CSSProperties {
   } as React.CSSProperties;
 }
 
-function ScheduledDryingBanner({ printerId, dryingActive, timeFormat }: { printerId: number; dryingActive: boolean; timeFormat: 'system' | '12h' | '24h' }) {
+function ScheduledDryingBanner({ printerId, amsId, dryingActive, timeFormat }: { printerId: number; amsId?: number; dryingActive: boolean; timeFormat: 'system' | '12h' | '24h' }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { showToast } = useToast();
@@ -2228,7 +2262,8 @@ function ScheduledDryingBanner({ printerId, dryingActive, timeFormat }: { printe
   // Failed rows are shown too: dispatch is the only place a run can fail (too
   // old firmware on a printer that was offline at schedule time), and without
   // this the run just vanishes with only the backend log saying why.
-  const rows = scheduled.filter(s => s.printer_id === printerId && (s.status === 'pending' || s.status === 'failed'));
+  const rows = scheduled.filter(s => s.printer_id === printerId && (amsId === undefined || s.ams_id === amsId)
+    && (s.status === 'pending' || s.status === 'failed'));
   if (rows.length === 0) return null;
   return (
     <div className="mt-2 space-y-1">
@@ -2273,7 +2308,95 @@ function ScheduledDryingBanner({ printerId, dryingActive, timeFormat }: { printe
   );
 }
 
+function printerFans(printer: Printer, status: PrinterStatus, t: TFunction) {
+  // Chamber fan only exists on enclosed Bambu models. Open-frame
+  // printers (A1, A1 Mini, A2L, P1P) have no chamber fan — showing
+  // the widget there is at best dead UI and at worst suggests a
+  // control that does nothing. Mirrors the enclosure-door badge
+  // gate above.
+  const hasChamberFan = MODELS_WITH_CHAMBER_FAN.has(printer.model ?? '');
+  // The big_fan2 fan is "Exhaust" in Bambu's naming on the models in
+  // MODELS_WITH_EXHAUST_LABEL and "Chamber Fan" on the rest. On
+  // P2S/X2D it is an add-on kit, not preinstalled: show it only when
+  // the printer actually reports it (airduct part id 3, surfaced as
+  // exhaust_fan_present). Elsewhere it is built in and always shown.
+  const exhaust = MODELS_WITH_EXHAUST_LABEL.has(printer.model ?? '');
+  const chamberFanLabel = exhaust
+    ? t('printers.fans.exhaust')
+    : t('printers.fans.chamber');
+  const isExhaustKitModel = MODELS_WITH_EXHAUST_KIT.has(printer.model ?? '');
+  // Composed rather than either/or so both lists stay live for
+  // P2S/X2D: the model must have an enclosure fan at all, AND —
+  // where that fan is an add-on kit — actually report it. Written
+  // as `isExhaustKitModel ? exhaust_fan_present : hasChamberFan` the
+  // P2S/X2D entries in MODELS_WITH_CHAMBER_FAN became unreachable,
+  // which reads as if removing them were safe.
+  const showChamberFan = hasChamberFan && (!isExhaustKitModel || status.exhaust_fan_present);
+  // The second auxiliary part cooling fan (airduct part id 10):
+  // the left one on the P2S (an accessory kit), the right one on
+  // the X2D, where part 2 is the left. Only reported (non-null)
+  // when the firmware lists part 10, i.e. when the fan is fitted.
+  const leftAuxFirst = MODELS_WITH_LEFT_AUX_FIRST.has(printer.model ?? '');
+  const auxFan = {
+    key: 'aux' as const,
+    label: leftAuxFirst ? t('printers.fans.leftAuxiliary') : t('printers.fans.auxiliary'),
+    shortLabel: leftAuxFirst ? t('workspace.fanLeft') : t('workspace.fanAux'),
+    value: status.big_fan1_speed ?? 0,
+    Icon: Wind,
+    activeClass: 'text-blue-600 dark:text-blue-400',
+  };
+  const aux2Fan =
+    status.left_aux_fan_speed != null
+      ? {
+          key: 'aux2' as const,
+          label: leftAuxFirst ? t('printers.fans.rightAuxiliary') : t('printers.fans.leftAuxiliary'),
+          shortLabel: leftAuxFirst ? t('workspace.fanRight') : t('workspace.fanLeft'),
+          value: status.left_aux_fan_speed,
+          Icon: Wind,
+          activeClass: 'text-indigo-600 dark:text-indigo-400',
+        }
+      : null;
+  const auxFanItems = (leftAuxFirst ? [auxFan, aux2Fan] : [aux2Fan, auxFan]).filter(
+    (item): item is NonNullable<typeof item> => item !== null,
+  );
+  const fanItems: {
+    key: 'part' | 'aux' | 'aux2' | 'chamber';
+    label: string;
+    shortLabel: string;
+    value: number;
+    Icon: typeof Fan;
+    activeClass: string;
+  }[] = [
+    {
+      key: 'part',
+      label: t('printers.fans.partCooling'),
+      shortLabel: t('workspace.fanPart'),
+      value: status.cooling_fan_speed ?? 0,
+      Icon: Fan,
+      activeClass: 'text-cyan-600 dark:text-cyan-400',
+    },
+    // The two aux badges read left-to-right, in the same order as
+    // the physical hardware, so which comes first depends on the
+    // model (#3373).
+    ...auxFanItems,
+    ...(showChamberFan
+      ? [
+          {
+            key: 'chamber' as const,
+            label: chamberFanLabel,
+            shortLabel: exhaust ? chamberFanLabel : t('workspace.fanChamber'),
+            value: status.big_fan2_speed ?? 0,
+            Icon: AirVent,
+            activeClass: 'text-green-600 dark:text-green-400',
+          },
+        ]
+      : []),
+  ];
+  return fanItems;
+}
+
 function PrinterCard({
+  workspace,
   printer,
   hideIfDisconnected,
   maintenanceInfo,
@@ -2311,6 +2434,7 @@ function PrinterCard({
   aiLastError = null,
   aiLastErrorCode = null,
 }: {
+  workspace?: WorkspaceSelection;
   printer: Printer;
   hideIfDisconnected?: boolean;
   maintenanceInfo?: PrinterMaintenanceInfo;
@@ -2396,7 +2520,8 @@ function PrinterCard({
   const [bedJogStep, setBedJogStep] = useState<number>(10);
   const [showResumeConfirm, setShowResumeConfirm] = useState(false);
   const [showSkipObjectsModal, setShowSkipObjectsModal] = useState(false);
-  const [showUploadForPrint, setShowUploadForPrint] = useState(false);
+  // An empty array opens the chooser. A multi-file drop seeds the same uploader.
+  const [uploadForPrint, setUploadForPrint] = useState<File[] | null>(null);
   const [showPrinterInfo, setShowPrinterInfo] = useState(false);
   const [showDiagnostic, setShowDiagnostic] = useState(false);
   const closePrinterInfo = useCallback(() => setShowPrinterInfo(false), []);
@@ -2432,7 +2557,6 @@ function PrinterCard({
     return () => clearTimeout(timer);
   }, [dryingStopArmed]);
   // The popover's box, for moving focus into it when it opens.
-  const dryingPopoverRef = useRef<HTMLDivElement | null>(null);
   // Whether the popover was opened, or its view switched, from the keyboard:
   // then focus goes to its first field; from a pointer, to the popover itself,
   // as a text field always shows its focus ring.
@@ -2527,6 +2651,7 @@ function PrinterCard({
     availableKinds: HeaterSensorKind[];
   } | null>(null);
   const [assignSpoolModal, setAssignSpoolModal] = useState<{
+    sourceAmsId?: number;
     printerId: number;
     amsId: number;
     trayId: number;
@@ -2596,6 +2721,28 @@ function PrinterCard({
     queryFn: () => api.getPrinterStatus(printer.id),
     refetchInterval: 30000, // Fallback polling, WebSocket handles real-time
   });
+
+  const workspaceMode = !!workspace;
+  const dryingPopoverRef = useDialogFocus(
+    workspaceMode && dryingPopoverAmsId !== null && !!dryingPopoverPos && !assignSpoolModal,
+    false, () => setDryingPopoverAmsId(null), 'delegate',
+  );
+  const session = workspaceMode && !statusFailed && printer.is_active !== false ? printSession(status) : null;
+  useLayoutEffect(() => {
+    if (!workspaceMode) return;
+    setShowStopConfirm(false);
+    setShowPauseConfirm(false);
+    setShowResumeConfirm(false);
+    setShowSkipObjectsModal(false);
+  }, [workspaceMode, session]);
+  // A WebSocket update may be in the query cache before React has repainted.
+  // Re-check on confirmation as well as closing stale prompts on a job change.
+  const canConfirm = () => {
+    if (!workspaceMode) return true;
+    const latest = queryClient.getQueryState<PrinterStatus>(['printerStatus', printer.id]);
+    return session != null && latest?.status === 'success' && session === printSession(latest.data)
+      && hasPermission('printers:control');
+  };
 
   // Check for firmware updates (cached for 5 minutes, can be disabled in settings)
   const { data: firmwareInfo } = useQuery({
@@ -2720,11 +2867,13 @@ function PrinterCard({
     enabled: activeArchiveId != null,
     staleTime: 5 * 60 * 1000,
   });
-  const activePlateLabel = (() => {
-    if (!activeArchivePlates?.is_multi_plate || status?.current_plate_id == null) return null;
-    const plate = activeArchivePlates.plates.find(p => p.index === status.current_plate_id);
-    return plate?.name || t('printers.plateNumber', 'Plate {{number}}', { number: status.current_plate_id });
-  })();
+  const plateId = status?.current_plate_id;
+  const activePlate = plateId != null
+    ? activeArchivePlates?.plates?.find(p => p.index === plateId)
+    : activeArchivePlates?.plates?.length === 1 ? activeArchivePlates.plates[0] : undefined;
+  const activePlateLabel = activeArchivePlates?.is_multi_plate && plateId != null
+    ? activePlate?.name || t('printers.plateNumber', 'Plate {{number}}', { number: plateId })
+    : null;
 
   // Fetch user-defined AMS friendly names from the database
   const { data: amsLabels, refetch: refetchAmsLabels } = useQuery({
@@ -2786,11 +2935,31 @@ function PrinterCard({
   // Cache AMS data to prevent it disappearing on idle/offline printers
   const cachedAmsData = useRef<AMSUnit[]>([]);
   useEffect(() => {
-    if (status?.ams && status.ams.length > 0) {
+    if (workspaceMode && (!status?.connected || statusFailed)) {
+      cachedAmsData.current = [];
+    } else if (status?.ams && status.ams.length > 0) {
       cachedAmsData.current = status.ams;
     }
-  }, [status?.ams]);
+  }, [status?.ams, status?.connected, statusFailed, workspaceMode]);
   const amsData = (status?.ams && status.ams.length > 0) ? status.ams : cachedAmsData.current;
+  // A cached unit can fill the display, but cannot authorize an operation
+  // after the printer disconnects or that unit is removed.
+  const liveWorkspaceAms = workspaceMode && status?.connected && !statusFailed && printer.is_active !== false
+    ? status.ams : undefined;
+  // Only use Spoolman after both lists load. A disconnected integration
+  // must not expose dormant local assignments as if the trays were free.
+  const inventoryReady = spoolmanEnabled
+    ? !spoolmanLoading && (!workspaceMode || !!(spoolmanSpools && spoolmanSlotAssignments))
+    : !spoolmanModeOn && (!workspaceMode || rfidActionsReady);
+  const canManageSpools = inventoryReady && hasPermission('inventory:update');
+  const canManageDryer = !!(status?.supports_drying || status?.drying_screen_only) && hasPermission('printers:control');
+  useLayoutEffect(() => {
+    if (!workspaceMode) return;
+    if (dryingPopoverAmsId != null && (!canManageDryer || status?.drying_screen_only ||
+      !liveWorkspaceAms?.some(unit => unit.id === dryingPopoverAmsId))) setDryingPopoverAmsId(null);
+    if (assignSpoolModal && (!canManageSpools || !liveWorkspaceAms?.some(unit =>
+      unit.id === (assignSpoolModal.sourceAmsId ?? assignSpoolModal.amsId)))) setAssignSpoolModal(null);
+  }, [workspaceMode, liveWorkspaceAms, canManageDryer, canManageSpools, status?.drying_screen_only, dryingPopoverAmsId, assignSpoolModal]);
   // #2532: the K-profile line only exists on slots the printer has actually
   // calibrated. The AMS units and the external-spool group are flex siblings in
   // one row, so on a card that shows a value anywhere, the slots without one
@@ -2828,7 +2997,9 @@ function PrinterCard({
   const cachedTrayNow = useRef<number | undefined>(undefined);
   const currentTrayNow = status?.tray_now;
   // Update cache: 255 means "no tray" so clear cache; valid values get cached
-  if (currentTrayNow !== undefined && currentTrayNow !== 255) {
+  if (workspaceMode && (!status?.connected || statusFailed)) {
+    cachedTrayNow.current = undefined;
+  } else if (currentTrayNow !== undefined && currentTrayNow !== 255) {
     cachedTrayNow.current = currentTrayNow;
   } else if (currentTrayNow === 255) {
     cachedTrayNow.current = undefined;
@@ -2894,17 +3065,21 @@ function PrinterCard({
   });
 
   // Fetch queue count for this printer
-  const { data: queueItems } = useQuery({
+  const { data: queueItems, isError: queueUnavailable } = useQuery({
     queryKey: ['queue', printer.id, 'pending'],
     queryFn: () => api.getPrinterQueue(printer.id, 'pending'),
+    enabled: !workspace || workspace.visible.includes('queue'),
+    refetchInterval: workspace ? 30000 : false,
   });
   // Filter queue items by filament compatibility (same logic as PrinterQueueWidget)
   // so the badge only shows on printers that can actually run the queued jobs.
   // An empty Set means no filaments are loaded — jobs requiring specific types are incompatible.
-  const queueCount = useMemo(() => {
-    if (!queueItems?.length) return 0;
-    return filterCompatibleQueueItems(queueItems, loadedFilamentTypes, loadedFilaments, loadedVariants, printer.model).length;
+  const compatibleQueue = useMemo(() => {
+    if (!queueItems?.length) return [];
+    return filterCompatibleQueueItems(queueItems, loadedFilamentTypes, loadedFilaments, loadedVariants, printer.model);
   }, [queueItems, loadedFilamentTypes, loadedFilaments, loadedVariants, printer.model]);
+
+  const queueCount = compatibleQueue.length;
 
   // Fetch currently printing queue item to show who started it (Issue #206)
   const { data: printingQueueItems } = useQuery({
@@ -3063,7 +3238,8 @@ function PrinterCard({
         rotate_tray: params.rotateTray,
         start_after: params.startAfter,
       }),
-    onSuccess: (_data, { amsId }) => {
+    onSuccess: (_data, { amsId, startAfter }) => {
+      if (workspaceMode) showToast(t('printers.drying.scheduledFor', { time: formatDateTime(startAfter, timeFormat) }), 'success');
       queryClient.invalidateQueries({ queryKey: SCHEDULED_DRYINGS_KEY });
       setDryingPopoverAmsId(current => (current === amsId ? null : current));
     },
@@ -3266,7 +3442,7 @@ function PrinterCard({
     );
     const list = controls ? Array.from(controls) : [];
     (list.find(el => !el.hasAttribute('data-drying-close')) ?? list[0])?.focus({ preventScroll: true });
-  }, [dryingPopoverShown, dryingPopoverView]);
+  }, [dryingPopoverRef, dryingPopoverShown, dryingPopoverView]);
   useEffect(() => {
     if (dryingPopoverAmsId === null || !dryingPopoverAnchor) return;
     const anchor = dryingPopoverAnchor;
@@ -3582,27 +3758,32 @@ function PrinterCard({
       api.setFanSpeed(printer.id, fan, speed),
     onMutate: async ({ fan, speed }) => {
       await queryClient.cancelQueries({ queryKey: ['printerStatus', printer.id] });
-      const previousStatus = queryClient.getQueryData(['printerStatus', printer.id]);
+      const previousStatus = queryClient.getQueryData<PrinterStatus>(['printerStatus', printer.id]);
       const fanField = {
         part: 'cooling_fan_speed',
         aux: 'big_fan1_speed',
         aux2: 'left_aux_fan_speed',
         chamber: 'big_fan2_speed',
-      }[fan];
+      } as const;
+      const field = fanField[fan];
       queryClient.setQueryData(['printerStatus', printer.id], (old: PrinterStatus | undefined) =>
-        old ? { ...old, [fanField]: speed } : old
+        old ? { ...old, [field]: speed } : old
       );
-      return { previousStatus };
+      return { field, previous: previousStatus?.[field] };
     },
     onSuccess: (result) => {
       setStatusControlMenu(null);
       showToast(result.message);
       queryClient.invalidateQueries({ queryKey: ['printerStatus', printer.id] });
     },
-    onError: (error: Error, _variables, context) => {
-      if (context?.previousStatus) {
-        queryClient.setQueryData(['printerStatus', printer.id], context.previousStatus);
+    onError: (error: Error, { speed }, context) => {
+      // A newer report could have arrived while the request was pending.
+      // Rolling back the whole status can resurrect a finished print.
+      if (context) {
+        queryClient.setQueryData<PrinterStatus>(['printerStatus', printer.id], current =>
+          current?.[context.field] === speed ? { ...current, [context.field]: context.previous } : current);
       }
+      queryClient.invalidateQueries({ queryKey: ['printerStatus', printer.id] });
       showToast(error.message || t('printers.toast.failedToSendCommand'), 'error');
     },
   });
@@ -4194,6 +4375,10 @@ function PrinterCard({
     if (!canDrop) return;
 
     const droppedFiles = Array.from(e.dataTransfer.files);
+    if (droppedFiles.length > 1) {
+      setUploadForPrint(droppedFiles);
+      return;
+    }
     const file = droppedFiles[0];
     if (!file) return;
 
@@ -4496,21 +4681,22 @@ function PrinterCard({
     </div>
   );
 
+  const workspaceFaults = workspace && status?.hms_errors ? filterKnownHMSErrors(status.hms_errors) : [];
+  const workspaceFault = workspaceFaults.find(isSevereHMSError) ?? workspaceFaults[0];
+  const detection = workspace && aiDetectionEnabled ? aiDetectionClass(aiDetection) : 'idle';
   // The drying popover's slot tiles (#3892): the slots the unit's dryer heats
   // (an AMS 3H's two dryer slots, every slot of an AMS 2 Pro or AMS HT), each
   // with the inventory spool assigned to it and that spool's last drying. With
   // `assignable`, a tile opens the same assign dialog as the slot on the card.
-  const buildDryerTiles = (ams: AMSUnit, plan: DryingPlan | undefined, assignable: boolean): DryerTile[] => {
+  // Enclosure management also includes the unheated slots of an AMS 3H.
+  const buildDryerTiles = (ams: AMSUnit, plan: DryingPlan | undefined, assignable: boolean, allSlots = false): WorkspaceAmsSlot[] => {
     const isHt = isAmsHtUnit(ams.id);
     const rack = isAms3hUnit(ams) || isAms3pUnit(ams);
     const slots = isHt
       ? [ams.tray[0]?.id ?? 0]
-      : isAms3hUnit(ams)
+      : !allSlots && isAms3hUnit(ams)
         ? (ams.dryer_slots ?? [])
         : Array.from({ length: amsUnitSlotCount(ams) }, (_, slotIdx) => slotIdx);
-    // Inventory is offered as on the card: Spoolman's while it is connected and
-    // loaded, the built-in one when Spoolman is off; neither while it is down (#3430).
-    const inventoryReady = spoolmanEnabled ? !spoolmanLoading : !spoolmanModeOn;
     return [...slots].sort((a, b) => a - b).map((slot) => {
       const slotTray = isHt ? ams.tray[0] : trayForSlot(ams.tray, slot);
       // Filament fed through the hotend's bypass inlet (soft TPU): the slot
@@ -4563,10 +4749,18 @@ function PrinterCard({
       // spool is assigned and the spool has no RFID tag (whose tag decides
       // which spool it is); on a blank slot only while it shows no assigned
       // spool. Elsewhere the card offers Unassign instead.
-      const canAssign = assignable && inventoryReady && hasPermission('inventory:update')
-        && (material ? !assigned && !isBambuLabSpool(tray) : !spool);
+      const tagged = isBambuLabSpool(tray);
+      const manual = assignable && canManageSpools && !tagged;
+      const canAssign = workspaceMode ? manual && !assigned
+        : assignable && canManageSpools && (material ? !assigned && !tagged : !spool);
+      const unassign = !allSlots || !manual ? undefined
+        : spoolmanAssignment && onUnassignSpoolmanSpool
+          ? { key: 'spoolman-' + spoolmanAssignment.spoolman_spool_id, run: () => onUnassignSpoolmanSpool(spoolmanAssignment.spoolman_spool_id) }
+          : inventoryAssignment && onUnassignSpool
+            ? { key: 'local-' + inventoryAssignment.id, run: () => onUnassignSpool(printer.id, assignAmsId, assignTrayId) }
+            : undefined;
       return {
-        slot,
+        slot, tagged, unassign,
         material: notLoaded ? spool!.material : material,
         colorHex: material ? tray?.tray_color || null : notLoaded ? spool!.rgba || null : null,
         colorName: notLoaded ? spool!.color_name || null : colorName,
@@ -4582,6 +4776,7 @@ function PrinterCard({
         onAssign: canAssign
           ? () => setAssignSpoolModal({
               printerId: printer.id,
+              sourceAmsId: ams.id,
               amsId: assignAmsId,
               trayId: assignTrayId,
               trayInfo: material
@@ -4593,7 +4788,65 @@ function PrinterCard({
     });
   };
 
+  const manageAms: WorkspaceAmsActions = unit => {
+    const rack = isAms3hUnit(unit);
+    const supportsDrying = canManageDryer && (rack || unit.module_type === 'n3f' || unit.module_type === 'n3s');
+    const slots = rack ? unit.dryer_slots ?? [] : [];
+    const running = unit.dry_time > 0;
+    return {
+      slots: buildDryerTiles(unit, undefined, true, true),
+      inventoryNotice: spoolmanModeOn && !spoolmanEnabled && hasPermission('inventory:update')
+        ? t('inventory.spoolmanUnreachable') : undefined,
+      dryer: supportsDrying ? {
+        disabledReason: status?.drying_screen_only ? t('printers.drying.screenOnly')
+          : !running && unit.dry_sf_reason?.length ? t(dryingBlockedKey(unit.dry_sf_reason))
+          : !running && rack && !slots.length ? t('printers.drying.dryerSlotsUnknown') : undefined,
+        open: (anchor, keyboard) => openDryingPopover(unit, anchor, slots.length ? {
+          slots, trays: slots.map(slot => trayForSlot(unit.tray, slot)).filter((tray): tray is AMSTray => !!tray),
+        } : undefined, running ? 'status' : 'start', keyboard),
+        schedules: <ScheduledDryingBanner printerId={printer.id} amsId={unit.id} dryingActive={running} timeFormat={timeFormat} />,
+      } : undefined,
+    };
+  };
+
   return (
+    <>
+    {workspace ? <PrinterWorkspace
+      manageAms={liveWorkspaceAms?.length ? manageAms : undefined}
+      workspace={workspace} printer={printer} status={status} statusError={statusFailed}
+      printFilaments={activePlate?.filaments}
+      session={session}
+      detectionAlert={['failure', 'warning', 'error'].includes(detection) ? t('printers.aiDetection.' + detection) : undefined}
+      openDetection={() => setShowAiModal(true)}
+      stage={getStatusDisplay(status?.state, status?.stg_cur_name, t)} name={activePrintName}
+      expectedSlot={runoutGuidance?.expectedSlotLabel} soakLeft={soakSecondsLeft}
+      preview={<CoverImage workspace key={`${printer.id}-${activeArchiveId}-${plateId}`}
+        archiveId={hasAnyPermission('archives:read', 'archives:read_own', 'archives:read_all') ? activeArchiveId : null}
+        plateId={plateId} url={status?.cover_url ?? null} printName={activePrintName ?? undefined} className="ws-preview" />}
+      plate={showClearPlateButton && expandedClearPlateButton}
+      refill={expandedRefillPlatesButton}
+      fault={workspaceFault?.description || workspaceFault?.code}
+      next={queueUnavailable ? undefined : nextAutomaticPrint(compatibleQueue, workspace.shortestFirst)}
+      singlePending={!queueUnavailable && queueItems?.length === 1 && queueItems[0].status === 'pending' ? queueItems[0] : undefined}
+      queueFallback={queueUnavailable ? t('printers.connection.unavailable') : !queueItems ? t('common.loading') :
+        queueItems.length ? t('queue.status.waiting') : t('queue.emptyQueue')}
+      last={lastPrint} reviewRequested={!!pendingConfirmArchive && !showClearPlateButton}
+      timeFormat={timeFormat} units={amsData} activeTray={effectiveTrayNow}
+      fans={status ? printerFans(printer, status, t).filter(item => ({
+        part: status.cooling_fan_speed, aux: status.big_fan1_speed,
+        aux2: status.left_aux_fan_speed, chamber: status.big_fan2_speed,
+      })[item.key] != null) : []}
+      history={(initialKind, availableKinds) => setHeaterHistoryModal({ initialKind, availableKinds })}
+      fanPresets={fanSpeedPresets} fanPending={fanSpeedMutation.isPending}
+      changeFan={(fan, speed) => fanSpeedMutation.mutate({ fan, speed })}
+      changeSpeed={mode => printSpeedMutation.mutate(mode)}
+      togglePause={() => status?.state === 'PAUSE' ? setShowResumeConfirm(true) : setShowPauseConfirm(true)}
+      stop={() => setShowStopConfirm(true)} skip={() => setShowSkipObjectsModal(true)}
+      info={() => setShowPrinterInfo(true)} errors={() => setShowHMSModal(true)}
+      upload={() => setUploadForPrint([])}
+      toggleLight={() => chamberLightMutation.mutate(!status?.chamber_light)}
+      lightPending={chamberLightMutation.isPending}
+    /> : (
     <Card
       id={`printer-card-${printer.id}`}
       className={`relative flex h-full flex-col ${isSelected ? 'ring-2 ring-bambu-green' : ''} ${selectionMode || viewMode === 'compact' ? 'cursor-pointer' : ''}`}
@@ -5388,83 +5641,7 @@ function PrinterCard({
               const statusControlClass = `relative text-center px-2 py-1.5 bg-bambu-dark rounded-lg flex-1 flex flex-col justify-center items-center transition-colors ${
                 canUseStatusControls ? 'cursor-pointer hover:bg-bambu-dark-tertiary' : 'cursor-default opacity-80'
               }`;
-              // Chamber fan only exists on enclosed Bambu models. Open-frame
-              // printers (A1, A1 Mini, A2L, P1P) have no chamber fan — showing
-              // the widget there is at best dead UI and at worst suggests a
-              // control that does nothing. Mirrors the enclosure-door badge
-              // gate above.
-              const hasChamberFan = MODELS_WITH_CHAMBER_FAN.has(printer.model ?? '');
-              // The big_fan2 fan is "Exhaust" in Bambu's naming on the models in
-              // MODELS_WITH_EXHAUST_LABEL and "Chamber Fan" on the rest. On
-              // P2S/X2D it is an add-on kit, not preinstalled: show it only when
-              // the printer actually reports it (airduct part id 3, surfaced as
-              // exhaust_fan_present). Elsewhere it is built in and always shown.
-              const chamberFanLabel = MODELS_WITH_EXHAUST_LABEL.has(printer.model ?? '')
-                ? t('printers.fans.exhaust')
-                : t('printers.fans.chamber');
-              const isExhaustKitModel = MODELS_WITH_EXHAUST_KIT.has(printer.model ?? '');
-              // Composed rather than either/or so both lists stay live for
-              // P2S/X2D: the model must have an enclosure fan at all, AND —
-              // where that fan is an add-on kit — actually report it. Written
-              // as `isExhaustKitModel ? exhaust_fan_present : hasChamberFan` the
-              // P2S/X2D entries in MODELS_WITH_CHAMBER_FAN became unreachable,
-              // which reads as if removing them were safe.
-              const showChamberFan = hasChamberFan && (!isExhaustKitModel || status.exhaust_fan_present);
-              // The second auxiliary part cooling fan (airduct part id 10):
-              // the left one on the P2S (an accessory kit), the right one on
-              // the X2D, where part 2 is the left. Only reported (non-null)
-              // when the firmware lists part 10, i.e. when the fan is fitted.
-              const leftAuxFirst = MODELS_WITH_LEFT_AUX_FIRST.has(printer.model ?? '');
-              const auxFan = {
-                key: 'aux',
-                label: leftAuxFirst ? t('printers.fans.leftAuxiliary') : t('printers.fans.auxiliary'),
-                value: status.big_fan1_speed ?? 0,
-                Icon: Wind,
-                activeClass: 'text-blue-600 dark:text-blue-400',
-              };
-              const aux2Fan =
-                status.left_aux_fan_speed != null
-                  ? {
-                      key: 'aux2',
-                      label: leftAuxFirst ? t('printers.fans.rightAuxiliary') : t('printers.fans.leftAuxiliary'),
-                      value: status.left_aux_fan_speed,
-                      Icon: Wind,
-                      activeClass: 'text-indigo-600 dark:text-indigo-400',
-                    }
-                  : null;
-              const auxFanItems = (leftAuxFirst ? [auxFan, aux2Fan] : [aux2Fan, auxFan]).filter(
-                (item): item is typeof auxFan => item !== null,
-              );
-              const fanItems: {
-                key: string;
-                label: string;
-                value: number;
-                Icon: typeof Fan;
-                activeClass: string;
-              }[] = [
-                {
-                  key: 'part',
-                  label: t('printers.fans.partCooling'),
-                  value: status.cooling_fan_speed ?? 0,
-                  Icon: Fan,
-                  activeClass: 'text-cyan-600 dark:text-cyan-400',
-                },
-                // The two aux badges read left-to-right, in the same order as
-                // the physical hardware, so which comes first depends on the
-                // model (#3373).
-                ...auxFanItems,
-                ...(showChamberFan
-                  ? [
-                      {
-                        key: 'chamber',
-                        label: chamberFanLabel,
-                        value: status.big_fan2_speed ?? 0,
-                        Icon: AirVent,
-                        activeClass: 'text-green-600 dark:text-green-400',
-                      },
-                    ]
-                  : []),
-              ];
+              const fanItems = printerFans(printer, status, t);
 
               return (
                 <>
@@ -7814,7 +7991,7 @@ function PrinterCard({
                     the two routes into this flow disagreeing. */}
                 <Button
                   size="sm"
-                  onClick={() => setShowUploadForPrint(true)}
+                  onClick={() => setUploadForPrint([])}
                   disabled={!hasPermission('library:upload') || !hasPermission('queue:create')}
                   title={
                     !hasPermission('library:upload')
@@ -7843,22 +8020,34 @@ function PrinterCard({
           timeFormat={timeFormat}
         />
       </CardContent>
+    </Card>
+    )}
 
       {/* File Manager Modal */}
       {showFileManager && (
-        <FileManagerModal
-          printerId={printer.id}
-          printerName={printer.name}
-          onClose={() => setShowFileManager(false)}
-        />
+        <Suspense fallback={null}>
+          <FileManagerModal
+            printerId={printer.id}
+            printerName={printer.name}
+            onClose={() => setShowFileManager(false)}
+          />
+        </Suspense>
       )}
 
       {/* Upload for Print Modal */}
-      {showUploadForPrint && (
+      {uploadForPrint && (
         <FileUploadModal
           folderId={null}
-          onClose={() => setShowUploadForPrint(false)}
-          onUploadComplete={() => {}}
+          initialFiles={uploadForPrint}
+          onClose={() => setUploadForPrint(null)}
+          onUploadComplete={() => invalidateLibraryContents(queryClient)}
+          onBatchUploaded={(count) => {
+            if (hasAnyPermission('library:read', 'library:read_own', 'library:read_all')) {
+              navigate('/files');
+            } else {
+              showToast(t('uploadModal.filesUploaded', { count }), 'success');
+            }
+          }}
           autoUpload
           accept=".gcode,.3mf"
           validateFile={(file) => {
@@ -8314,11 +8503,12 @@ function PrinterCard({
       {showStopConfirm && (
         <ConfirmModal
           title={t('printers.confirm.stopTitle')}
+          subject={workspace ? activePrintName || status?.subtask_name || undefined : undefined}
           message={t('printers.confirm.stopMessage', { name: printer.name })}
           confirmText={t('printers.confirm.stopButton')}
           variant="danger"
           onConfirm={() => {
-            stopPrintMutation.mutate();
+            if (canConfirm()) stopPrintMutation.mutate();
             setShowStopConfirm(false);
           }}
           onCancel={() => setShowStopConfirm(false)}
@@ -8329,11 +8519,12 @@ function PrinterCard({
       {showPauseConfirm && (
         <ConfirmModal
           title={t('printers.confirm.pauseTitle')}
+          subject={workspace ? activePrintName || status?.subtask_name || undefined : undefined}
           message={t('printers.confirm.pauseMessage', { name: printer.name })}
           confirmText={t('printers.confirm.pauseButton')}
           variant="default"
           onConfirm={() => {
-            pausePrintMutation.mutate();
+            if (canConfirm()) pausePrintMutation.mutate();
             setShowPauseConfirm(false);
           }}
           onCancel={() => setShowPauseConfirm(false)}
@@ -8344,11 +8535,12 @@ function PrinterCard({
       {showResumeConfirm && (
         <ConfirmModal
           title={t('printers.confirm.resumeTitle')}
+          subject={workspace ? activePrintName || status?.subtask_name || undefined : undefined}
           message={t('printers.confirm.resumeMessage', { name: printer.name })}
           confirmText={t('printers.confirm.resumeButton')}
           variant="default"
           onConfirm={() => {
-            resumePrintMutation.mutate();
+            if (canConfirm()) resumePrintMutation.mutate();
             setShowResumeConfirm(false);
           }}
           onCancel={() => setShowResumeConfirm(false)}
@@ -8432,6 +8624,7 @@ function PrinterCard({
           isOpen={!!assignSpoolModal}
           onClose={() => {
             setAssignSpoolModal(null);
+            if (workspaceMode) queryClient.invalidateQueries({ queryKey: ['printer-inventory-remain', printer.id] });
             // Opened from the drying popover, which shows again with the new spool.
             queryClient.invalidateQueries({ queryKey: ['drying-plan', printer.id] });
           }}
@@ -8543,7 +8736,7 @@ function PrinterCard({
           <>
             {/* Backdrop */}
             <div
-              className="fixed inset-0 z-[100]"
+              className={workspaceMode ? 'fixed inset-0 z-[100] bg-black/60 backdrop-blur-sm' : 'fixed inset-0 z-[100]'}
               data-testid="drying-popover-backdrop"
               onMouseDown={() => {
                 // The click that dismisses the native datetime picker lands
@@ -8574,7 +8767,9 @@ function PrinterCard({
               role="dialog"
               aria-label={`${cycleRunning ? t('printers.drying.active') : t('printers.drying.start')}${popoverAmsLabel ? ` · ${popoverAmsLabel}` : ''}`}
               className="fixed z-[101] flex flex-col w-[280px] outline-none bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl shadow-2xl overflow-hidden"
-              style={{
+              aria-modal={workspaceMode || undefined}
+              data-workspace-dryer={workspaceMode || undefined}
+              style={workspaceMode ? undefined : {
                 left: dryingPopoverPos.left,
                 ...(dryingPopoverPos.placement === 'above'
                   ? {
@@ -8969,7 +9164,7 @@ function PrinterCard({
             </div>
             {/* Anchor arrow pointing at the flame button; a fixed sibling
                 since the popover clips its own overflow. */}
-            <div
+            {!workspaceMode && <div
               className="fixed z-[102] w-2.5 h-2.5 rotate-45 bg-bambu-dark-secondary border-bambu-dark-tertiary pointer-events-none"
               style={{
                 left: dryingPopoverPos.left + dryingPopoverPos.arrowLeft - 5,
@@ -8978,11 +9173,11 @@ function PrinterCard({
                   ? { borderRightWidth: 1, borderBottomWidth: 1 }
                   : { borderLeftWidth: 1, borderTopWidth: 1 }),
               }}
-            />
+            />}
           </>
         );
       })()}
-    </Card>
+    </>
   );
 }
 
@@ -10314,6 +10509,7 @@ function PowerDropdownItem({
 }
 
 export function PrintersPage() {
+  const workspace = useOutletContext<WorkspaceMode | null>();
   const { t } = useTranslation();
   const { resolvedMode, darkAccent, lightAccent } = useTheme();
   const activeAccent = resolvedMode === 'dark' ? darkAccent : lightAccent;
@@ -10452,7 +10648,7 @@ export function PrintersPage() {
   const handledCardNav = useRef<string | null>(null);
   useEffect(() => {
     const match = /^#printer-card-(\d+)$/.exec(locationHash);
-    if (!match || !printers || handledCardNav.current === locationKey) return;
+    if (workspace?.active || !match || !printers || handledCardNav.current === locationKey) return;
     const id = Number(match[1]);
     if (!printers.some((p) => p.id === id)) return;
     if (viewMode === 'compact') {
@@ -10462,7 +10658,7 @@ export function PrintersPage() {
       handledCardNav.current = locationKey;
       scrollPrinterIntoView(id);
     }
-  }, [locationHash, locationKey, printers, statusFilter, locationFilter, viewMode, openCompactCard, scrollPrinterIntoView]);
+  }, [workspace?.active, locationHash, locationKey, printers, statusFilter, locationFilter, viewMode, openCompactCard, scrollPrinterIntoView]);
 
   // Fetch the UI-rendering subset of settings. Uses /ui-preferences (not /settings)
   // so users with printers:read but no settings:read still get the values needed
@@ -10594,15 +10790,17 @@ export function PrintersPage() {
     staleTime: 30 * 1000,
   });
 
-  const rfidActionsReady = inventorySettings?.spoolman_enabled === false && !spoolmanStatus?.enabled &&
-    assignmentsReady && hasPermission('inventory:view_assignments') && hasPermission('inventory:read') &&
-    hasPermission('inventory:update');
+  const localAssignmentsReady = inventorySettings?.spoolman_enabled === false && !spoolmanStatus?.enabled &&
+    assignmentsReady && hasPermission('inventory:view_assignments') && hasPermission('inventory:read');
+  const rfidActionsReady = localAssignmentsReady && hasPermission('inventory:update');
 
   const unassignMutation = useMutation({
     mutationFn: ({ printerId, amsId, trayId }: { printerId: number; amsId: number; trayId: number }) =>
       api.unassignSpool(printerId, amsId, trayId),
-    onSuccess: () => {
+    onSuccess: (_, { printerId }) => {
       queryClient.invalidateQueries({ queryKey: ['spool-assignments'] });
+      queryClient.invalidateQueries({ queryKey: ['printer-inventory-remain', printerId] });
+      queryClient.invalidateQueries({ queryKey: ['drying-plan', printerId] });
     },
     // Called fire-and-forget from the card: without this a failure is silent
     // and the spool simply stays assigned.
@@ -10628,6 +10826,8 @@ export function PrintersPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['spoolman-inventory-spools'] });
       queryClient.invalidateQueries({ queryKey: ['spoolman-slot-assignments'] });
+      queryClient.invalidateQueries({ queryKey: ['printer-inventory-remain'] });
+      queryClient.invalidateQueries({ queryKey: ['drying-plan'] });
     },
     onError: (error: Error) => showToast(error.message || t('spoolman.unlinkFailed'), 'error'),
   });
@@ -11181,6 +11381,9 @@ export function PrintersPage() {
         </RouterLink>
       </div>
 
+      {workspace && !!printers?.length && <Button variant="secondary" size="sm" onClick={() => workspace.setActive(true)}>
+        <Layers className="h-4 w-4" />{t('workspace.title')}
+      </Button>}
       {/* Page view toggle: Cards / Cam Wall */}
       <div className={`flex h-8 items-center bg-bambu-dark rounded-lg border border-bambu-dark-tertiary ${inMenu ? 'w-full' : ''}`}>
         <button
@@ -11352,6 +11555,37 @@ export function PrintersPage() {
       </Button>
     </>
   );
+
+  if (workspace?.active && printers?.length) {
+    const printer = printers.find(p => p.id === workspace.selectedPrinterId) ?? printers[0];
+    return <PrinterCard key={printer.id} printer={printer} workspace={{
+      ...workspace, printers,
+      shortestFirst: inventorySettings?.queue_shortest_first === true,
+      stockAlerts: localAssignmentsReady ? {
+        assignments: spoolAssignments.filter(item => item.printer_id === printer.id),
+        threshold: inventorySettings.low_stock_threshold ?? 20,
+      } : undefined,
+      canLocateSpools: hasPermission('inventory:view_assignments') || inventorySettings?.spoolman_enabled === true,
+    }}
+      spoolmanEnabled={spoolmanEnabled}
+      spoolmanModeOn={!!spoolmanStatus?.enabled}
+      rfidActionsReady={rfidActionsReady}
+      onGetAssignment={localAssignmentsReady ? getAssignment : undefined}
+      onUnassignSpool={(pid, aid, tid) => unassignMutation.mutate({ printerId: pid, amsId: aid, trayId: tid })}
+      spoolmanSpools={spoolmanSpools}
+      spoolmanSlotAssignments={spoolmanSlotAssignments}
+      spoolmanLoading={spoolmanSpoolsLoading || spoolmanAssignmentsLoading}
+      onUnassignSpoolmanSpool={(id) => unassignSpoolmanMutation.mutate(id)}
+      dryingPresets={effectiveDryingPresets}
+      aiDetectionEnabled={isAiMonitored(printer.id)}
+      aiDetection={aiPrinterStatus?.enabled ? aiPrinterStatus.per_printer[String(printer.id)] : undefined}
+      aiLastError={aiPrinterStatus?.last_error ?? null}
+      aiLastErrorCode={octoEverywherePrinterStatus?.enabled ? octoEverywherePrinterStatus.last_error_code : null}
+      onOpenEmbeddedCamera={openCardCamera} timeFormat={settings?.time_format || 'system'}
+      fanSpeedPresets={effectiveFanSpeedPresets}
+      requirePlateClear={printer.require_plate_clear ?? settings?.require_plate_clear === true} checkPrinterFirmware={firmwareChecksOn}
+    />;
+  }
 
   return (
     <div className="p-4 md:p-8">

@@ -4,7 +4,7 @@ import { useAuth } from './AuthContext';
 
 type ThemeMode = 'light' | 'dark' | 'system';
 type ThemeStyle = 'classic' | 'glow' | 'vibrant';
-type DarkBackground = 'neutral' | 'warm' | 'cool' | 'oled' | 'slate' | 'forest';
+type DarkBackground = 'graphite' | 'neutral' | 'warm' | 'cool' | 'oled' | 'slate' | 'forest';
 type LightBackground = 'neutral' | 'warm' | 'cool';
 type ThemeAccent = 'green' | 'teal' | 'blue' | 'orange' | 'purple' | 'red';
 
@@ -76,7 +76,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     return (localStorage.getItem('dark-style') as ThemeStyle) || 'vibrant';
   });
   const [darkBackground, setDarkBackgroundState] = useState<DarkBackground>(() => {
-    return (localStorage.getItem('dark-background') as DarkBackground) || 'cool';
+    return (localStorage.getItem('dark-background') as DarkBackground) || 'graphite';
   });
   const [darkAccent, setDarkAccentState] = useState<ThemeAccent>(() => {
     return (localStorage.getItem('dark-accent') as ThemeAccent) || 'green';
@@ -161,7 +161,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     root.classList.remove(
       'dark',
       'style-classic', 'style-glow', 'style-vibrant',
-      'bg-neutral', 'bg-warm', 'bg-cool', 'bg-oled', 'bg-slate', 'bg-forest',
+      'bg-graphite', 'bg-neutral', 'bg-warm', 'bg-cool', 'bg-oled', 'bg-slate', 'bg-forest',
       'accent-green', 'accent-teal', 'accent-blue', 'accent-orange', 'accent-purple', 'accent-red'
     );
 

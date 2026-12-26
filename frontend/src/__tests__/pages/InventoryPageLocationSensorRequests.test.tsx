@@ -107,6 +107,7 @@ describe('InventoryPage - location sensor readings request count', () => {
     vi.mocked(window.localStorage.setItem).mockReset();
     readingsRequestCount = 0;
     server.use(
+      http.get('/api/v1/settings/spoolman', () => HttpResponse.json({ spoolman_enabled: 'false' })),
       http.get('/api/v1/inventory/spools', () => HttpResponse.json([mockSpool])),
       http.get('/api/v1/location-ha-sensors/', () => HttpResponse.json([mockSensor])),
       http.get('/api/v1/location-ha-sensors/by-location/7/readings', () => {

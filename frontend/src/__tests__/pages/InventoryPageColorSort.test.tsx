@@ -100,8 +100,8 @@ function setupHandlers() {
   );
 }
 
-/** Table body rows, header excluded. */
-const dataRows = () => screen.getAllByRole('row').slice(1);
+/** Spool rows, excluding column and section headers. */
+const dataRows = () => screen.getAllByRole('row').filter((row) => row.querySelector('td'));
 
 /** Position of the row whose text contains ``name``, or -1. */
 const rowIndexOf = (name: string) =>
@@ -112,6 +112,60 @@ describe('InventoryPage — sorting by colour', () => {
     setupHandlers();
     // The page persists sort state per browser; start every test unsorted.
     vi.mocked(localStorage.getItem).mockReturnValue(null);
+  });
+
+  it('keeps installed spools first in both views and sorts within each section', async () => {
+    server.use(
+      http.get('/api/v1/inventory/assignments', () => HttpResponse.json([
+        { spool_id: 4, printer_id: 1, printer_name: 'Studio', ams_id: 128, tray_id: 0 },
+        { spool_id: 3, printer_id: 1, printer_name: 'Studio', ams_id: 0, tray_id: 1 },
+      ])),
+      http.get('/api/v1/inventory/spools', () => HttpResponse.json([
+        { ...SPOOLS[0], weight_used: 350 }, ...SPOOLS.slice(1),
+      ])),
+    );
+    render(<InventoryPageRouter />);
+    await screen.findByRole('heading', { name: /Installed 2/ });
+    expect(screen.getByRole('heading', { name: /In storage 4/ })).toBeInTheDocument();
+    expect(['Black', 'Red', 'Titan Gray'].map(rowIndexOf)).toEqual([0, 1, 2]);
+
+    fireEvent.click(screen.getByRole('columnheader', { name: /^color$/i }));
+    expect(['Red', 'Black', 'Sky Blue'].map(rowIndexOf)).toEqual([0, 1, 2]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cards' }));
+    const grids = document.querySelectorAll('.ws-spool-grid');
+    expect(grids).toHaveLength(2);
+    expect(grids[0].querySelectorAll('.ws-spool-card')).toHaveLength(2);
+    expect(grids[0]).toHaveTextContent(/Studio.*Red.*HT-A.*Black.*A2/);
+    expect(grids[1]).toHaveTextContent(/In storage.*Titan Gray/);
+    expect(grids[1].querySelector('.ws-spool-slot')).toBeNull();
+  });
+
+  it('partitions before pagination and counts individual spools in collapsed groups', async () => {
+    server.use(
+      http.get('/api/v1/inventory/spools', () => HttpResponse.json(
+        Array.from({ length: 17 }, (_, i) => ({ ...SPOOLS[0], id: i + 1 })),
+      )),
+      http.get('/api/v1/inventory/assignments', () => HttpResponse.json([
+        { spool_id: 17, printer_id: 1, printer_name: 'Studio', ams_id: 0, tray_id: 0 },
+      ])),
+    );
+    render(<InventoryPageRouter />);
+    await screen.findByRole('heading', { name: /In storage 16/ });
+    expect(dataRows()).toHaveLength(15);
+    expect(dataRows()[0]).toHaveTextContent('Studio A1');
+    fireEvent.click(screen.getByRole('button', { name: 'Group' }));
+    expect(dataRows()).toHaveLength(2);
+    expect(screen.getByRole('heading', { name: /In storage 16/ })).toBeInTheDocument();
+    expect(dataRows()[0]).toHaveTextContent('Studio A1');
+  });
+
+  it('does not mark spools as stored if assignments are unavailable', async () => {
+    server.use(http.get('/api/v1/inventory/assignments', () => new HttpResponse(null, { status: 503 })));
+    render(<InventoryPageRouter />);
+    await screen.findByRole('cell', { name: 'Titan Gray' });
+    expect(screen.queryByRole('heading', { name: /In storage|Installed/ })).toBeNull();
+    expect(dataRows()).toHaveLength(SPOOLS.length);
   });
 
   it('sorts the Color column into rainbow order with neutrals last', async () => {

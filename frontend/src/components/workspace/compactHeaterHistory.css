@@ -1,0 +1,61 @@
+.ws-compact-history {
+  container: heater-history / inline-size;
+  min-width: 0; min-height: 0; height: 100%; display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  color: var(--ws-muted); font-variant-numeric: tabular-nums; font-size: 11px;
+}
+.ws-compact-metrics {
+  display: flex; align-items: center; justify-content: space-between; gap: 4px; margin: 10px 0 6px;
+}
+.ws-compact-metrics > div:first-child {
+  display: flex; align-items: baseline; gap: 5px; white-space: nowrap; line-height: 1.13;
+}
+.ws-compact-metrics b { font-size: 24px; letter-spacing: -.038em; font-weight: 650; color: var(--ws-text); }
+.ws-compact-metrics small { font-size: 13px; font-weight: 460; }
+.ws-compact-metrics [role=group] {
+  display: flex; gap: 1px; background: var(--ws-track); border-radius: 9px; padding: 3px;
+}
+.ws-compact-history button { border-radius: 6px; font-weight: 560; height: 24px; min-width: 31px; padding-inline: 6px; }
+.ws-compact-history button:hover { color: var(--ws-text); background: var(--ws-line); }
+.ws-compact-history button[aria-pressed=true] {
+  color: var(--ws-text); background: var(--ws-card); box-shadow: 0 2px 4px #0002;
+}
+.ws-compact-chart, .ws-compact-time { --axis: 31px; }
+.ws-compact-chart {
+  position: relative; margin: 0 6px 0 var(--axis); cursor: crosshair; touch-action: pan-y; user-select: none;
+}
+.ws-compact-chart:focus-visible { outline: 2px solid var(--ws-green); outline-offset: 3px; border-radius: 4px; }
+.ws-compact-chart > span {
+  position: absolute; left: 0; width: 100%; height: 1px; background: var(--ws-line); line-height: 1px;
+  text-indent: calc(-1 * var(--axis));
+}
+.ws-compact-chart > svg { position: absolute; width: 100%; height: 100%; overflow: visible; }
+.ws-compact-chart > i {
+  position: absolute; inset-block: 0; border-left: 1px solid color-mix(in srgb, var(--ws-muted) 55%, transparent);
+}
+.ws-compact-chart > i > i {
+  position: absolute; width: 9px; height: 9px; border-radius: 50%; transform: translate(-55%, -50%);
+  background: var(--ws-card); border: 2px solid var(--ws-series);
+}
+.ws-compact-message { place-self: center; font-size: 12px; text-align: center; }
+.ws-compact-time {
+  display: grid; align-items: center; grid-template-columns: var(--axis) 1fr auto 1fr; padding-right: 2px;
+}
+.ws-compact-time button { min-width: 24px; width: 24px; padding: 0; display: grid; place-items: center; margin-left: -4px; }
+.ws-compact-time b { font-weight: 550; color: var(--ws-text); }
+.ws-compact-time span:last-child { text-align: right; }
+@container heater-history (max-width: 263px) {
+  .ws-compact-metrics b { font-size: 20px; }
+  .ws-compact-metrics small { font-size: 11px; }
+  .ws-compact-metrics button { min-width: 25px; padding-inline: 4px; }
+}
+@container heater-history (max-width: 221px) {
+  .ws-compact-chart, .ws-compact-time { --axis: 26px; font-size: 10px; }
+  .ws-compact-metrics > div:first-child { gap: 3px; }
+  .ws-compact-metrics b { font-size: clamp(15px, 8.6cqi, 16.5px); }
+  .ws-compact-metrics small { font-size: 10px; }
+  .ws-compact-metrics button { min-width: 24px; padding-inline: 2px; font-size: 10.5px; }
+}
+@container heater-history (max-width: 179px) {
+  .ws-compact-metrics > div:first-child { flex-direction: column; gap: 0; }
+}

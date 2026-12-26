@@ -1,4 +1,4 @@
-import type { PrintQueueItem, Printer, CalibrationMode } from '../../api/client';
+import type { PreparedPrint, PrintQueueItem, Printer, CalibrationMode } from '../../api/client';
 import type { MixedFilament } from '../../types/plates';
 import type { VariantCandidate } from './VariantCandidates';
 import type { SeparateJobsProgress, SeparateJobsResume } from './separateJobs';
@@ -39,6 +39,8 @@ export interface PrintModalProps {
    * A plate the file no longer has falls back to the first plate.
    */
   preselectPlateId?: number | null;
+  /** A single reviewed plate, linked to a fixed file revision and destination. */
+  prepared?: PreparedPrint;
   /** Handler for closing the modal */
   onClose: () => void;
   /** Handler for successful operation */

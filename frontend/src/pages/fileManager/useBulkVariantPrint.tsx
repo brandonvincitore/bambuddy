@@ -17,6 +17,10 @@ interface PrintOverride {
 
 type PrintQueue = { groups: GroupRow[]; loose: LibraryFileListItem[] };
 
+// An upload already has a library ID before the new row appears, and can
+// remain outside the current folder or filters even after the list refreshes.
+export type LibraryPrintTarget = Pick<LibraryFileListItem, 'id' | 'filename' | 'variant_group_id' | 'print_name'>;
+
 // Printing version groups from the File Manager (#3628, #3462): one group, one
 // version, or a bulk Print whose fully selected groups are one job each and
 // whose other files are printed as before. The page owns `printFile` (the
@@ -36,7 +40,7 @@ export function useBulkVariantPrint({
   /** The version groups as rows on screen, in every pane that lists them. */
   groupRows: readonly GroupRow[];
   selectedSlicedFiles: LibraryFileListItem[];
-  setPrintFile: (file: LibraryFileListItem | null) => void;
+  setPrintFile: (file: LibraryPrintTarget | null) => void;
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -61,9 +65,9 @@ export function useBulkVariantPrint({
     [selectedFiles, groupRows, selectableFiles],
   );
 
-  // One version on its own, without offering the rest of its group.
-  const printVersion = useCallback(
-    (file: LibraryFileListItem) => {
+  // One version or new upload, independent of a group or a prior selection.
+  const printSingleFile = useCallback(
+    (file: LibraryPrintTarget) => {
       printRequest.current += 1;
       setPrintOverride({ ids: [file.id], variantFiles: undefined });
       setPrintFile(file);
@@ -111,7 +115,7 @@ export function useBulkVariantPrint({
   // The files outside any full group: a lone grouped version prints on its
   // own, anything else is the selection as the dialog always took it.
   const openLoose = (files: LibraryFileListItem[]) => {
-    if (files.length === 1 && files[0].variant_group_id != null) printVersion(files[0]);
+    if (files.length === 1 && files[0].variant_group_id != null) printSingleFile(files[0]);
     else {
       printRequest.current += 1;
       setPrintFile(files[0]);
@@ -207,7 +211,7 @@ export function useBulkVariantPrint({
     dismissPartial: () => setPartialPlan(null),
     printLabel,
     printVariantGroup,
-    printVersion,
+    printSingleFile,
     handleBulkPrint,
     confirmPartial,
     printSelectionOnly,

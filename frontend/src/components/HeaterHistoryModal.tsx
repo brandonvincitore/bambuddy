@@ -12,8 +12,12 @@ import {
   Legend,
 } from 'recharts';
 import { api, type HeaterSensorKind, type PrinterSensorHistoryResponse } from '../api/client';
-import { parseUTCDate, applyTimeFormat, type TimeFormat } from '../utils/date';
+import { applyTimeFormat, formatRelativeTime, type TimeFormat } from '../utils/date';
 import { useTranslation } from 'react-i18next';
+import { heaterSamples, READING_GAP } from '../utils/heaterHistory';
+import { heaterLabel } from '../utils/heaterLabel';
+import { useDialogFocus } from '../hooks/useDialogFocus';
+import { useTheme } from '../contexts/ThemeContext';
 import { useUiSettings } from '../hooks/useUiSettings';
 
 interface HeaterHistoryModalProps {
@@ -41,11 +45,11 @@ const KIND_COLORS: Record<HeaterSensorKind, string> = {
   chamber: '#34d399',
 };
 
-const KIND_TARGET_COLORS: Record<HeaterSensorKind, string> = {
-  nozzle: '#fed7aa',
-  nozzle_2: '#fdba74',
-  bed: '#bfdbfe',
-  chamber: '#a7f3d0',
+const LIGHT_LINES: Record<HeaterSensorKind, string> = {
+  nozzle: '#a24206',
+  nozzle_2: '#ad3a0f',
+  bed: '#1456ae',
+  chamber: '#067051',
 };
 
 export function HeaterHistoryModal({
@@ -68,14 +72,9 @@ export function HeaterHistoryModal({
 
   const timeFormat: TimeFormat = settings?.time_format || 'system';
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  const dialog = useDialogFocus(isOpen, false, onClose);
+  const { resolvedMode } = useTheme();
+  const lineColor = resolvedMode === 'dark' ? KIND_COLORS[kind] : LIGHT_LINES[kind];
 
   const hours = TIME_RANGES.find(r => r.value === timeRange)?.hours || 24;
 
@@ -90,30 +89,13 @@ export function HeaterHistoryModal({
 
   const series = data?.series.find(s => s.sensor_kind === kind);
 
-  const rawPoints = (series?.data || []).map(p => {
-    const date = parseUTCDate(p.recorded_at) || new Date();
-    return {
-      time: date.getTime(),
-      value: p.value,
-      target: p.target,
-    };
-  });
-
-  const domainStart = Date.now() - hours * 60 * 60 * 1000;
   const domainEnd = Date.now();
-  const chartData = [...rawPoints];
-  if (chartData.length > 0) {
-    const first = chartData[0];
-    if (first.time > domainStart) {
-      chartData.unshift({ ...first, time: domainStart });
-    }
-    const last = chartData[chartData.length - 1];
-    if (last.time < domainEnd) {
-      chartData.push({ ...last, time: domainEnd });
-    }
-  }
-
-  const lastPoint = chartData[chartData.length - 1];
+  const domainStart = domainEnd - hours * 60 * 60 * 1000;
+  const chartData = heaterSamples(series?.data);
+  const lastPoint = chartData.at(-1);
+  const readingLabel = lastPoint && domainEnd - lastPoint.time > READING_GAP
+    ? formatRelativeTime(new Date(lastPoint.time).toISOString(), timeFormat, t)
+    : t('common.current', 'Current');
   const currentValue = lastPoint?.value;
   const currentTarget = lastPoint?.target;
 
@@ -145,6 +127,7 @@ export function HeaterHistoryModal({
   const axisColor = 'var(--text-muted)';
 
   const kindLabel = (k: HeaterSensorKind) => {
+    if (availableKinds.includes('nozzle_2') && (k === 'nozzle' || k === 'nozzle_2')) return heaterLabel(k, true, t);
     switch (k) {
       case 'nozzle':
         return t('printers.heaterHistory.nozzle', 'Nozzle');
@@ -166,20 +149,21 @@ export function HeaterHistoryModal({
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
       <div
-        className="rounded-xl w-full max-w-4xl max-h-[90vh] overflow-hidden shadow-xl"
+        ref={dialog} role="dialog" aria-modal="true" aria-label={t('printers.heaterHistory.title')} tabIndex={-1}
+        className="flex flex-col rounded-2xl w-[calc(100%-16px)] max-w-4xl max-h-[94dvh] overflow-hidden shadow-xl outline-none"
         style={{ backgroundColor: modalBg }}
         onClick={e => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-6 py-4 border-b" style={{ borderColor }}>
-          <div>
+        <div className="flex items-center justify-between px-4 py-3 sm:px-6 sm:py-4 border-b" style={{ borderColor }}>
+          <div className="min-w-0">
             <h2 className="text-lg font-semibold" style={{ color: textPrimary }}>
               {t('printers.heaterHistory.title', 'Heater History')}
             </h2>
-            <p className="text-sm" style={{ color: textSecondary }}>{printerName}</p>
+            <p className="text-sm truncate" style={{ color: textSecondary }}>{printerName}</p>
           </div>
           <button
             onClick={onClose}
-            className="p-2 rounded-lg transition-colors"
+            className="p-3 rounded-lg transition-colors"
             style={{ color: textSecondary }}
             aria-label={t('common.close', 'Close')}
           >
@@ -187,17 +171,16 @@ export function HeaterHistoryModal({
           </button>
         </div>
 
-        <div className="p-6 space-y-6 overflow-y-auto max-h-[calc(90vh-80px)]">
-          <div className="flex items-center justify-between max-[550px]:flex-col max-[550px]:items-start max-[550px]:gap-3">
-            <div className="inline-flex gap-1 rounded-lg p-1 max-w-full flex-wrap w-fit" style={{ backgroundColor: cardBg }}>
+        <div className="p-3 sm:p-6 space-y-3 sm:space-y-5 overflow-y-auto overscroll-contain">
+          <div className="flex items-center justify-between gap-2 max-[790px]:flex-col max-[790px]:items-stretch">
+            <div className="inline-flex gap-1 rounded-lg p-1 max-w-full flex-wrap max-[550px]:grid max-[550px]:grid-cols-2" style={{ backgroundColor: cardBg }}>
               {availableKinds.map(k => (
                 <button
                   key={k}
+                  aria-pressed={kind === k}
                   onClick={() => setKind(k)}
-                  className={`flex items-center gap-2 px-3 py-1.5 text-sm rounded-md transition-colors ${
-                    kind === k ? 'text-white' : ''
-                  }`}
-                  style={kind === k ? { backgroundColor: KIND_COLORS[k] } : { color: textSecondary }}
+                  className="flex flex-1 items-center justify-center gap-1.5 px-2 min-h-10 text-sm rounded-md transition-colors sm:whitespace-nowrap"
+                  style={kind === k ? { backgroundColor: KIND_COLORS[k], color: '#10161a' } : { color: textSecondary }}
                 >
                   <KindIcon k={k} />
                   {kindLabel(k)}
@@ -205,13 +188,14 @@ export function HeaterHistoryModal({
               ))}
             </div>
 
-            <div className="inline-flex gap-1 rounded-lg p-1 max-w-full flex-wrap w-fit" style={{ backgroundColor: cardBg }}>
+            <div className="inline-flex gap-1 rounded-lg p-1 max-w-full flex-wrap" style={{ backgroundColor: cardBg }}>
               {TIME_RANGES.map(range => (
                 <button
                   key={range.value}
+                  aria-pressed={timeRange === range.value}
                   onClick={() => setTimeRange(range.value)}
-                  className={`px-3 py-1 text-sm rounded-md transition-colors ${
-                    timeRange === range.value ? 'bg-bambu-green text-white' : ''
+                  className={`flex-1 px-3 min-h-10 text-sm rounded-md transition-colors ${
+                    timeRange === range.value ? 'bg-green-800 !text-white dark:bg-green-300 dark:!text-gray-950' : ''
                   }`}
                   style={timeRange !== range.value ? { color: textSecondary } : undefined}
                 >
@@ -221,11 +205,11 @@ export function HeaterHistoryModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-4 gap-4 max-[550px]:grid-cols-2">
-            <div className="rounded-lg p-4" style={{ backgroundColor: cardBg }}>
-              <p className="text-xs" style={{ color: textSecondary }}>{t('common.current', 'Current')}</p>
+          <div className="grid grid-cols-4 gap-2 sm:gap-4 max-[590px]:grid-cols-2">
+            <div className="rounded-xl p-3 sm:p-4" style={{ backgroundColor: cardBg }}>
+              <p className="text-xs" style={{ color: textSecondary }}>{readingLabel}</p>
               <div className="flex items-center gap-2">
-                <p className="text-2xl font-bold" style={{ color: KIND_COLORS[kind] }}>
+                <p className="text-2xl font-bold" style={{ color: lineColor }}>
                   {currentValue != null ? `${Math.round(currentValue)}°C` : '—'}
                 </p>
                 <TrendIcon trend={trend} />
@@ -236,19 +220,19 @@ export function HeaterHistoryModal({
                 </p>
               )}
             </div>
-            <div className="rounded-lg p-4" style={{ backgroundColor: cardBg }}>
+            <div className="rounded-xl p-3 sm:p-4" style={{ backgroundColor: cardBg }}>
               <p className="text-xs" style={{ color: textSecondary }}>{t('common.average', 'Average')}</p>
               <p className="text-2xl font-bold" style={{ color: textPrimary }}>
                 {series?.avg_value != null ? `${series.avg_value}°C` : '—'}
               </p>
             </div>
-            <div className="rounded-lg p-4" style={{ backgroundColor: cardBg }}>
+            <div className="rounded-xl p-3 sm:p-4" style={{ backgroundColor: cardBg }}>
               <p className="text-xs" style={{ color: textSecondary }}>{t('common.min', 'Min')}</p>
               <p className="text-2xl font-bold" style={{ color: textPrimary }}>
                 {series?.min_value != null ? `${Math.round(series.min_value)}°C` : '—'}
               </p>
             </div>
-            <div className="rounded-lg p-4" style={{ backgroundColor: cardBg }}>
+            <div className="rounded-xl p-3 sm:p-4" style={{ backgroundColor: cardBg }}>
               <p className="text-xs" style={{ color: textSecondary }}>{t('common.max', 'Max')}</p>
               <p className="text-2xl font-bold" style={{ color: textPrimary }}>
                 {series?.max_value != null ? `${Math.round(series.max_value)}°C` : '—'}
@@ -256,7 +240,7 @@ export function HeaterHistoryModal({
             </div>
           </div>
 
-          <div className="rounded-lg p-4" style={{ backgroundColor: cardBg }}>
+          <div className="rounded-xl p-3 sm:p-4" style={{ backgroundColor: cardBg }}>
             {isLoading ? (
               <div className="h-64 flex items-center justify-center" style={{ color: textSecondary }}>
                 {t('common.loading', 'Loading...')}
@@ -277,8 +261,10 @@ export function HeaterHistoryModal({
                     dataKey="time"
                     type="number"
                     domain={[domainStart, domainEnd]}
-                    tickFormatter={ts =>
-                      new Date(ts).toLocaleTimeString(
+                    minTickGap={14}
+                    tickFormatter={ts => hours > 24
+                      ? new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric', ...(hours === 48 ? { hour: 'numeric' } : {}) })
+                      : new Date(ts).toLocaleTimeString(
                         [],
                         applyTimeFormat({ hour: '2-digit', minute: '2-digit' }, timeFormat),
                       )
@@ -287,6 +273,7 @@ export function HeaterHistoryModal({
                     fontSize={11}
                   />
                   <YAxis
+                    width={42}
                     stroke={axisColor}
                     fontSize={11}
                     domain={[0, 'auto']}
@@ -315,16 +302,16 @@ export function HeaterHistoryModal({
                     type="monotone"
                     dataKey="value"
                     name={t('common.current', 'Current')}
-                    stroke={KIND_COLORS[kind]}
+                    stroke={lineColor}
                     strokeWidth={2}
-                    dot={false}
+                    dot={chartData.length === 1 ? { r: 3 } : false}
                     isAnimationActive={false}
                   />
                   <Line
                     type="stepAfter"
                     dataKey="target"
                     name={t('common.target', 'Target')}
-                    stroke={KIND_TARGET_COLORS[kind]}
+                    stroke={resolvedMode === 'dark' ? '#c2c9d2' : '#525b67'}
                     strokeDasharray="4 4"
                     strokeWidth={1.5}
                     dot={false}

@@ -339,7 +339,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           (#2612): the 5rem right offset keeps clearance for the bug bubble. */}
       <div
         data-testid="toast-viewport"
-        className={`fixed z-[60] flex flex-col items-end gap-2 ${viewportSuppressed ? 'hidden' : ''}`}
+        className={`toast-viewport fixed z-[60] flex flex-col items-end gap-2 ${viewportSuppressed ? 'hidden' : ''}`}
         style={{
           bottom: 'calc(1rem + env(safe-area-inset-bottom))',
           right: 'calc(5rem + env(safe-area-inset-right))',
@@ -348,7 +348,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         {toasts.map((toast) => (
           <div
             key={toast.id}
-            className={`rounded-lg border shadow-lg backdrop-blur-sm animate-slide-in ${bgColors[toast.type]} ${
+            className={`${toast.dispatchData ? 'dispatch-toast' : 'toast-message'} rounded-lg border shadow-lg backdrop-blur-sm animate-slide-in ${bgColors[toast.type]} ${
               toast.dispatchData ? 'w-[420px] p-3' : 'flex items-center gap-3 px-4 py-3'
             }`}
             // Cap width to the viewport so the fixed-width dispatch toast (420px)
@@ -481,7 +481,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             ) : (
               <>
                 {icons[toast.type]}
-                <span className="text-white text-sm">{toast.message}</span>
+                <span className="text-white text-sm" role={toast.type === 'error' ? 'alert' : 'status'}>{toast.message}</span>
                 {toast.action && toast.action.href && (
                   <a
                     href={toast.action.href}
@@ -508,9 +508,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                     {toast.action.label}
                   </button>
                 )}
-                <button
+                <button type="button" aria-label={t('common.dismiss')} className="toast-dismiss ml-2 text-bambu-gray hover:text-white transition-colors"
                   onClick={() => dismissToast(toast.id)}
-                  className="ml-2 text-bambu-gray hover:text-white transition-colors"
                 >
                   <X className="w-4 h-4" />
                 </button>

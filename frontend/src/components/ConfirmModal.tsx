@@ -1,4 +1,5 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useId, type ReactNode } from 'react';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { Card, CardContent } from './Card';
@@ -7,6 +8,7 @@ import { Button } from './Button';
 interface ConfirmModalProps {
   title: string;
   message: string;
+  subject?: string;
   confirmText?: string;
   cancelText?: string;
   cancelVariant?: 'primary' | 'secondary' | 'danger' | 'ghost';
@@ -39,6 +41,7 @@ interface ConfirmModalProps {
 export function ConfirmModal({
   title,
   message,
+  subject,
   confirmText,
   cancelText,
   cancelVariant,
@@ -54,6 +57,9 @@ export function ConfirmModal({
   onCancel,
 }: ConfirmModalProps) {
   const { t } = useTranslation();
+  const titleId = useId();
+  const descriptionId = useId();
+  const focus = useDialogFocus(!!subject, isLoading || !dismissible, onCancel);
   const resolvedConfirmText = confirmText ?? t('common.confirm');
   const resolvedCancelText = cancelText ?? t('common.cancel');
   const resolvedLoadingText = loadingText ?? t('common.loading');
@@ -66,26 +72,16 @@ export function ConfirmModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onCancel, isLoading, dismissible]);
 
-  const variantStyles = {
-    danger: {
-      icon: 'text-red-600 dark:text-red-400',
-      button: 'bg-red-500 hover:bg-red-600',
-    },
-    warning: {
-      icon: 'text-yellow-600 dark:text-yellow-400',
-      button: 'bg-yellow-500 hover:bg-yellow-600 text-black',
-    },
-    default: {
-      icon: 'text-bambu-green',
-      button: 'bg-bambu-green hover:bg-bambu-green-dark',
-    },
-  };
-
-  const styles = variantStyles[variant];
+  const iconColor = {
+    danger: 'text-red-600 dark:text-red-400',
+    warning: 'text-yellow-600 dark:text-yellow-400',
+    default: 'text-bambu-green',
+  }[variant];
 
   return (
     <div
-      className={`fixed inset-0 bg-black/50 flex items-center justify-center p-4 ${overlayZIndex ?? 'z-50'}`}
+      ref={focus} tabIndex={-1} role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId}
+      className={`fixed inset-0 bg-black/50 flex items-center justify-center p-4 outline-none ${overlayZIndex ?? 'z-50'}`}
       onClick={isLoading || !dismissible ? undefined : onCancel}
     >
       <Card
@@ -94,12 +90,15 @@ export function ConfirmModal({
       >
         <CardContent className="p-6">
           <div className="flex items-start gap-4">
-            <div className={`p-2 rounded-full bg-bambu-dark ${styles.icon}`}>
+            <div className={`p-2 rounded-full bg-bambu-dark ${iconColor}`}>
               <AlertTriangle className="w-6 h-6" />
             </div>
-            <div className="flex-1">
-              <h3 className="text-lg font-semibold text-white mb-2">{title}</h3>
-              <p className="text-bambu-gray text-sm whitespace-pre-line">{message}</p>
+            <div className="flex-1 min-w-0">
+              <h3 id={titleId} className="text-lg font-semibold text-white mb-2">{title}</h3>
+              <p id={descriptionId} className="text-bambu-gray text-sm whitespace-pre-line [overflow-wrap:anywhere]">
+                {subject && <strong className="block text-white font-medium mb-2">{subject}</strong>}
+                {message}
+              </p>
               {children && <div className="mt-4">{children}</div>}
             </div>
           </div>
@@ -113,8 +112,9 @@ export function ConfirmModal({
               {resolvedCancelText}
             </Button>
             <Button
+              variant={variant === 'default' ? 'primary' : variant}
               onClick={onConfirm}
-              className={`flex-1 ${styles.button}`}
+              className="flex-1"
               disabled={isLoading || confirmDisabled}
             >
               {isLoading ? (

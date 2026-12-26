@@ -1,0 +1,201 @@
+/* The personal spool editor shares the form state with fleet and SpoolBuddy. */
+.ws-main .ws-spool-editor-dialog {
+  --spool-inset: clamp(16px, 2vw, 24px);
+  background: var(--ws-card); border-color: var(--ws-line); border-radius: 20px;
+  max-height: calc(100dvh - 48px); outline: none;
+}
+.ws-main .ws-spool-editor-toolbar {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center;
+  column-gap: 10px; padding: 12px var(--spool-inset) 8px; flex: none;
+}
+.ws-main .ws-spool-editor-heading { display: contents; }
+.ws-main .ws-spool-editor-heading h2 {
+  grid-area: 1 / 1; font-size: 20px; font-weight: 680; letter-spacing: -.03em;
+  line-height: 1.2; align-items: center; overflow-wrap: anywhere;
+}
+.ws-main .ws-spool-editor-chip {
+  width: 18px; height: 18px; border: 1px solid var(--ws-line); border-radius: 50%; flex: none;
+}
+.ws-main .ws-spool-editor-heading > button {
+  grid-area: 1 / 3; display: grid; place-items: center; width: 40px; height: 40px;
+  border-radius: 10px; margin-inline-end: -8px;
+}
+.ws-main .ws-spool-editor-heading .ws-tools { grid-area: 1 / 2; }
+.ws-main .ws-spool-editor-toolbar [role=switch] {
+  grid-area: 1 / 2; gap: 10px; padding: 6px 8px; border: none; border-radius: 10px;
+  min-height: 40px; max-width: 48vw;
+}
+.ws-main .ws-spool-editor-toolbar [role=switch] > span:last-child { flex: none; }
+.ws-main .ws-spool-editor-toolbar [role=switch][aria-checked=true] { background: var(--ws-tint); }
+.ws-main .ws-spool-editor-toolbar > label {
+  grid-column: 1 / -1; border: none; padding: 6px 0; min-height: 40px;
+}
+.ws-main .ws-spool-editor-toolbar input { width: 18px; height: 18px; }
+.ws-main .ws-spool-editor-tabs {
+  gap: 4px; margin-inline: var(--spool-inset); padding-bottom: 10px;
+  border-bottom: 1px solid var(--ws-line);
+}
+.ws-main .ws-spool-editor-tabs button {
+  font-size: 14px; line-height: 1.25; color: var(--ws-muted); border: none;
+  border-radius: 10px; min-height: 40px; padding-inline: 10px; font-weight: 570;
+}
+.ws-main .ws-spool-editor-tabs button[aria-selected=true] { color: var(--ws-green); background: var(--ws-tint); }
+.ws-main .ws-spool-editor-tabs button span { background: var(--ws-tint); color: var(--ws-green); }
+.ws-main .ws-spool-editor-body {
+  padding: 18px var(--spool-inset); overscroll-behavior: contain; scroll-padding-block: 18px;
+}
+.ws-main .ws-spool-editor-body > .space-y-6 { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+.ws-main .ws-spool-editor-body > .space-y-6 > * { margin: 0; }
+.ws-main .ws-spool-editor-body h3 { font-size: 15px; letter-spacing: -.01em; color: var(--ws-text); text-transform: none; }
+.ws-main .ws-spool-editor-body :is(input:not([type=checkbox],[type=radio],[type=color]),select,textarea) {
+  border-radius: 10px; border-color: var(--ws-line); min-width: 0;
+  min-height: 40px; font-size: 14px; background: var(--ws-bg);
+}
+.ws-main .ws-spool-editor-body label { font-size: 14px; font-weight: 560; }
+.ws-main .ws-spool-editor-body input::placeholder { color: var(--ws-muted); }
+.ws-main .ws-spool-editor-body input[aria-invalid=true] { border-color: var(--status-error); }
+.ws-main .ws-spool-editor-body .text-bambu-green { color: var(--ws-green); }
+.ws-main .ws-spool-editor-body .bg-bambu-green\/20.text-bambu-green { background: var(--ws-tint); }
+.ws-main .ws-spool-editor-body :is(.text-bambu-gray\/70,.text-bambu-gray\/50) {
+  color: var(--ws-muted); font-size: max(12px, .8rem);
+}
+.ws-main .ws-spool-editor-palette-tools {
+  flex-wrap: wrap; gap: 0 8px; font-size: 13px; overflow-wrap: anywhere; color: var(--ws-muted);
+}
+.ws-main .ws-spool-editor-palette-tools > :last-child { max-width: 100%; flex-wrap: wrap; row-gap: 0; }
+.ws-main .ws-spool-editor-palette-tools button, .ws-main .ws-spool-editor-clear {
+  min-width: 34px; min-height: 34px; font-weight: 550;
+}
+.ws-main .ws-spool-editor-palette-tools button svg { flex: none; }
+.ws-main .ws-spool-editor-fields {
+  display: grid; gap: 14px 18px; grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.ws-main .ws-spool-editor-fields[data-quick] .ws-spool-editor-material { grid-column: 1 / -1; }
+.ws-main .ws-spool-editor-materials {
+  display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px;
+}
+.ws-main .ws-spool-editor-materials button {
+  min-width: 62px; min-height: 36px; padding: 4px 12px; border: 1px solid var(--ws-line);
+  border-radius: 10px; color: var(--ws-text); font-size: 13px; font-weight: 600;
+}
+.ws-main .ws-spool-editor-materials button[aria-pressed=true] {
+  background: var(--ws-tint); color: var(--ws-green); border-color: currentColor;
+}
+.ws-main .ws-spool-editor-shortcuts {
+  grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+}
+.ws-main .ws-spool-editor-shortcuts button {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 6px;
+  padding: 9px 12px; font-size: 13px; font-weight: 500; text-align: left; line-height: 1.3;
+  color: var(--ws-muted); border-radius: 12px; background: var(--ws-bg); overflow-wrap: anywhere;
+}
+.ws-main .ws-spool-editor-shortcuts button b { grid-column: 1; font-weight: 620; color: var(--ws-text); font-size: 14px; }
+.ws-main .ws-spool-editor-shortcuts button svg { grid-area: 1 / 2 / 3; align-self: center; }
+.ws-main .ws-spool-editor-body #spool-core-weight { width: 86px; }
+.ws-main .ws-spool-editor-body button.w-6.h-6[aria-pressed] { width: 30px; height: 30px; border-radius: 7px; }
+.ws-main .ws-spool-editor-body button.w-6.h-6[aria-pressed=true] {
+  border-color: var(--ws-card); box-shadow: 0 0 0 2px var(--ws-green); scale: 1;
+}
+.ws-main .ws-spool-editor-preset, .ws-main .ws-spool-editor-nozzle { grid-column: 1 / -1; }
+.ws-main .ws-spool-editor-preset-label {
+  display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; justify-content: space-between;
+  margin-bottom: 4px;
+}
+.ws-main .ws-spool-editor-preset-label > label { margin: 0; }
+.ws-main .ws-spool-editor-cloud { font-size: 12px; gap: 5px; }
+.ws-main .ws-spool-editor-nozzle p { font-size: 12px; margin-top: 6px; }
+.ws-main .ws-spool-editor-fields input[role=combobox] { text-overflow: ellipsis; padding-right: 32px; }
+.ws-main .ws-spool-editor-preset input[role=combobox]:has(+ button) { padding-right: 44px; }
+.ws-main .ws-spool-editor-preset .relative > button {
+  display: grid; place-items: center; width: 40px; height: 40px; right: 2px; border-radius: 9px;
+}
+.ws-main .ws-spool-editor-fields [role=listbox] {
+  border-radius: 12px; background: var(--ws-card); max-height: min(230px, 34dvh);
+  overscroll-behavior: contain;
+}
+.ws-main .ws-spool-editor-fields [role=option] { min-height: 38px; font-size: 14px; overflow-wrap: anywhere; }
+.ws-main .ws-spool-editor-fields [role=option][aria-selected=true] { color: var(--ws-green); }
+.ws-main .ws-spool-editor-fields [role=option][data-highlighted=true] {
+  background: var(--ws-tint); box-shadow: inset 3px 0 0 var(--ws-green);
+}
+.ws-main .ws-spool-editor-service { border-top: 1px solid var(--ws-line); }
+.ws-main .ws-spool-editor-service summary {
+  display: flex; align-items: center; gap: 9px; list-style: none; cursor: pointer;
+  min-height: 44px; color: var(--ws-muted); font-size: 14px;
+}
+.ws-main .ws-spool-editor-service summary::-webkit-details-marker { display: none; }
+.ws-main .ws-spool-editor-service summary svg:last-child { margin-left: auto; }
+.ws-main .ws-spool-editor-service[open] summary svg:last-child { transform: rotate(180deg); }
+.ws-main .ws-spool-editor-service p { color: var(--ws-muted); font-size: 13px; }
+.ws-main .ws-spool-editor-footer {
+  padding: 12px var(--spool-inset); gap: 10px; align-items: center; border-top-color: var(--ws-line);
+}
+.ws-main .ws-spool-editor-footer button { min-height: 40px; font-size: 14px; }
+.ws-main .ws-spool-editor-footer button svg { flex: none; }
+.ws-main .ws-spool-editor-footer [data-variant=primary] { min-width: 106px; }
+[data-style="studio"] .ws-main .ws-spool-editor-dialog {
+  border-radius: 24px; border-color: var(--ws-studio-line); box-shadow: var(--ws-shadow-raised);
+}
+[data-style="studio"] .ws-main .ws-spool-editor-tabs button[aria-selected=true] {
+  color: var(--ws-iris); background: color-mix(in srgb, var(--ws-iris) 12%, var(--ws-card));
+}
+
+@media (hover: hover) {
+  .ws-main .ws-spool-editor-tabs button:hover, .ws-main .ws-spool-editor-heading > button:hover,
+  .ws-main .ws-spool-editor-toolbar [role=switch]:hover { background: var(--ws-track); }
+  .ws-main .ws-spool-editor-service summary:hover { color: var(--ws-text); }
+  .ws-main :is(.ws-spool-editor-shortcuts, .ws-spool-editor-materials) button:hover { background: var(--ws-tint); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ws-main .ws-spool-editor-service summary svg:last-child { transition: transform .16s; }
+}
+@media (max-width: 699px) {
+  .ws-shell .ws-main .ws-spool-editor-dialog {
+    --spool-inset: 16px;
+    height: 100dvh; max-height: 100dvh; width: 100%; border: none; border-radius: 0; margin: 0;
+  }
+  .ws-main .ws-spool-editor-toolbar { padding-block: calc(6px + env(safe-area-inset-top)) 6px; gap: 4px; }
+  .ws-main .ws-spool-editor-heading h2 { font-size: 18px; gap: 6px; }
+  .ws-main .ws-spool-editor-heading > button { width: 44px; height: 44px; }
+  .ws-main .ws-spool-editor-toolbar [role=switch] { min-height: 44px; padding: 4px; gap: 7px; }
+  .ws-main .ws-spool-editor-toolbar [role=switch] > span:first-child { font-size: 13px; line-height: 1.2; }
+  .ws-main .ws-spool-editor-toolbar [role=switch] svg { display: none; }
+  .ws-main .ws-spool-editor-tabs { gap: 2px; padding-bottom: 8px; }
+  .ws-main .ws-spool-editor-tabs button { font-size: 13px; padding: 6px 3px; min-height: 44px; gap: 3px; overflow-wrap: anywhere; }
+  .ws-main .ws-spool-editor-tabs button svg { display: none; }
+  .ws-main .ws-spool-editor-body { padding-block: 14px; }
+  .ws-main .ws-spool-editor-fields { gap: 12px; }
+  .ws-main .ws-spool-editor-materials button { min-height: 44px; flex: 1; }
+  .ws-main .ws-spool-editor-palette-tools button, .ws-main .ws-spool-editor-clear {
+    min-width: 40px; min-height: 40px;
+  }
+  .ws-main .ws-spool-editor-body button.w-6.h-6[aria-pressed] { width: 36px; height: 36px; }
+  .ws-main .ws-spool-editor-body .ws-spool-editor-rgb { grid-template-columns: minmax(0, 1fr); }
+  .ws-main .ws-spool-editor-body input[type=color] { width: 44px; height: 44px; }
+  .ws-main .ws-spool-editor-body :is(input:not([type=checkbox],[type=radio],[type=color]),select,textarea) {
+    min-height: 44px; font-size: 16px;
+  }
+  .ws-main .ws-spool-editor-fields [role=option] { min-height: 44px; }
+  .ws-main .ws-spool-editor-fields [role=listbox] { position: relative; max-height: min(196px, 34dvh); }
+  .ws-main .ws-spool-editor-fields .relative:has([role=combobox]) > :is(svg,button) { top: 22px; }
+  .ws-main .ws-spool-editor-footer {
+    flex-wrap: nowrap; padding: 10px var(--spool-inset) calc(10px + env(safe-area-inset-bottom)); gap: 8px;
+  }
+  .ws-main .ws-spool-editor-footer button { padding-inline: 12px; min-height: 44px; line-height: 1.25; }
+  .ws-main .ws-spool-editor-footer [data-variant=primary] { min-width: 0; }
+}
+@media (max-width: 479px) {
+  .ws-main .ws-spool-editor-fields { grid-template-columns: minmax(0, 1fr); }
+  .ws-main .ws-spool-editor-fields:has([role=listbox]) { overflow-anchor: none; }
+  .ws-main .ws-spool-editor-fields[data-quick] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ws-main .ws-spool-editor-fields[data-quick] > :not(.ws-spool-editor-weight, .ws-spool-editor-quantity) { grid-column: 1 / -1; }
+  .ws-main .ws-spool-editor-shortcuts button { font-size: 12px; padding: 10px; }
+  .ws-main .ws-spool-editor-shortcuts button span { grid-column: 1 / -1; }
+  .ws-main .ws-spool-editor-shortcuts button svg { grid-row: 2; }
+}
+@media (max-width: 369px) {
+  .ws-shell .ws-main .ws-spool-editor-dialog { --spool-inset: 12px; }
+  .ws-main .ws-spool-editor-heading h2 { font-size: 17px; }
+  .ws-main .ws-spool-editor-footer button { padding-inline: 9px; font-size: 13px; }
+  .ws-main .ws-spool-editor-footer button svg { display: none; }
+}

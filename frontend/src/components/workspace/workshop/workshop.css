@@ -1,0 +1,211 @@
+/* Keep Make next to the printer, even during a print. The updates below the
+   heading take no space until there is something to answer or review. */
+.ws-heading .make-trigger {
+  margin-left: auto; flex: none; background: var(--ws-tint); color: var(--ws-green);
+  border-color: color-mix(in srgb, var(--ws-green) 21%, transparent); font-weight: 660;
+}
+.ws-heading .make-trigger + :is(.ws-glance-trigger, .ws-customize) { margin-left: 0; }
+.ws-heading .make-trigger:hover { color: white; background: var(--ws-fill); }
+[data-style=studio] .make-trigger {
+  background: color-mix(in srgb, var(--ws-apricot) 13%, var(--ws-card));
+  border-color: color-mix(in srgb, var(--ws-apricot) 25%, var(--ws-card));
+  color: color-mix(in srgb, var(--ws-apricot) 76%, var(--ws-text));
+}
+[data-style=studio] .make-trigger:hover { background: var(--ws-text); color: var(--ws-card); }
+.make-updates {
+  display: flex; gap: 1px; margin-bottom: 13px; background: var(--ws-line);
+  border: 1px solid var(--ws-line); border-radius: 13px; overflow: hidden; box-shadow: var(--ws-shadow);
+}
+.make-updates > *, .make-updates button {
+  display: flex; align-items: center; flex: 1; min-width: 0; text-align: left; background: var(--ws-card);
+}
+.make-updates button { min-height: 52px; padding: 6px 14px; gap: 10px; font-size: 14px; }
+.make-updates div > button + button { flex: 0 0 44px; justify-content: center; color: var(--ws-muted); padding: 0; }
+.make-updates button:hover { background: var(--ws-tint); }
+.make-updates svg, .make-dialog svg { width: 17px; height: 17px; flex: none; }
+.make-updates .make-thumb { width: 36px; border-radius: 8px; }
+.make-updates .make-caption { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ws-muted); }
+.make-updates b { font-weight: 630; color: var(--ws-text); margin-right: 6px; }
+.make-updates small, .make-tabs small {
+  display: inline-grid; place-items: center; color: var(--ws-green); background: var(--ws-tint);
+  min-width: 20px; padding-inline: 5px; height: 20px; border-radius: 10px; font-size: 12px; font-weight: 680;
+}
+.make-status, .make-versions, .make-link, .make-count > span, .make-verdict b {
+  display: inline-flex; align-items: center; gap: 6px; color: var(--ws-green); font-size: 14px; font-weight: 620;
+}
+.make-status[data-state=question], .make-status[data-state=failed], .make-dialog [role=alert], .make-failure {
+  color: var(--ws-amber);
+}
+.make-status[data-state=cancelled], .make-status[data-state=waiting], .make-versions { color: var(--ws-muted); }
+
+.ws-dialog.make-dialog {
+  width: min(540px, 95vw); max-height: min(90dvh, 900px); font-size: 14px; overflow-wrap: anywhere;
+  border-radius: 21px;
+}
+.make-dialog > div { padding-inline: 22px; padding-bottom: 22px; }
+.make-dialog header { min-height: 68px; font-size: 20px; gap: 12px; }
+.make-dialog header h2 { flex: 1; line-height: 1.2; padding-block: 10px; overflow-wrap: anywhere; }
+.make-dialog header button { flex: none; }
+.make-dialog :is(button, a, select, summary, input):focus-visible { outline: 2px solid var(--ws-green); outline-offset: -2px; }
+.make-dialog .ws-action { min-height: 45px; padding: 8px 12px; border-radius: 12px; }
+.make-dialog .ws-primary:disabled { opacity: .58; }
+.make-tabs, .make-actions, .make-ratings, .make-plate, .make-foot, .make-line, .make-revisions,
+.make-count, .make-answer, .make-consent, .make-row, .make-files li, .make-failure {
+  display: flex; align-items: center; gap: 9px;
+}
+.make-tabs {
+  padding: 4px; gap: 3px; background: var(--ws-bg); border-radius: 13px; margin-bottom: 8px;
+}
+.make-tabs button {
+  min-width: 0; flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 40px; padding: 6px; border-radius: 10px; font-weight: 580; line-height: 1.21; color: var(--ws-muted);
+}
+.make-tabs button[aria-pressed=true] {
+  color: var(--ws-text); background: var(--ws-card); box-shadow: 0 1px 4px #10192114, inset 0 0 0 1px var(--ws-line);
+}
+.make-tabs button[aria-pressed=true] svg { color: var(--ws-green); }
+.make-tabs button:hover { color: var(--ws-text); }
+.make-dialog .make-row {
+  width: 100%; min-width: 0; padding-block: 13px; text-align: left; gap: 13px;
+}
+.make-row + .make-row { border-top: 1px solid var(--ws-line); }
+.make-thumb {
+  width: 57px; aspect-ratio: 1; display: grid; place-items: center; flex: none; background: var(--ws-bg);
+  color: var(--ws-muted); border-radius: 11px; overflow: hidden;
+}
+.make-thumb img { width: 100%; height: 100%; object-fit: contain; }
+.make-row-body { flex: 1; display: grid; min-width: 0; gap: 4px; }
+.make-row-body > :is(b, small) {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.make-row-body b { font-size: 16px; font-weight: 620; letter-spacing: -.015em; }
+.make-row > svg { color: var(--ws-muted); }
+.make-row:hover :is(b, svg) { color: var(--ws-green); }
+.make-detail small, .make-row-body small, .make-muted, .make-count, .make-empty { color: var(--ws-muted); font-size: 13px; }
+.make-empty { padding: 30px 12px; text-align: center; }
+.make-compose { margin-top: 24px; }
+.make-prompt { display: grid; gap: 10px; }
+.make-prompt > span, .make-detail h3, .make-feedback legend {
+  font-weight: 660; font-size: 17px; letter-spacing: -.025em; line-height: 1.3;
+}
+.make-compose .make-prompt > span { font-size: 20px; }
+.make-dialog textarea {
+  display: block; font: inherit; font-size: 16px; font-weight: 450; color: var(--ws-text); background: var(--ws-bg);
+  width: 100%; min-width: 0; border: 1px solid var(--ws-line); border-radius: 13px; padding: 13px; resize: vertical;
+}
+.make-dialog textarea::placeholder { color: var(--ws-muted); opacity: .88; }
+.make-dialog textarea:focus {
+  outline: 2px solid var(--ws-green); outline-offset: -1px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ws-green) 11%, transparent);
+}
+.make-dialog textarea[aria-invalid=true] { border-color: var(--ws-amber); }
+.make-count { padding: 6px 2px; min-height: 32px; }
+.make-count small { margin-left: auto; font-size: 12px; flex: none; }
+.make-count span { font-size: 12px; }
+.make-count svg { width: 14px; height: 14px; }
+.make-consent { color: var(--ws-muted); align-items: flex-start; font-size: 14px; margin-block: 12px 6px; }
+.make-consent svg { color: var(--ws-green); margin-top: 2px; width: 19px; height: 19px; }
+.make-compose > .ws-primary { margin-top: 18px; font-size: 15px; min-height: 48px; }
+.make-detail, .make-attempt { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.make-detail { margin-top: 6px; }
+.make-detail p { white-space: pre-wrap; }
+.make-line, .make-foot { flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.make-link, .make-quiet { min-height: 40px; max-width: 100%; font-size: 14px; text-align: left; }
+.make-line:empty, .make-foot:empty { display: none; }
+.make-link:hover, .make-quiet:hover { text-decoration: underline; }
+.make-quiet { color: var(--ws-muted); margin-left: auto; }
+.make-progress, .make-answer { font-size: 15px; }
+.make-brief, .make-confirm {
+  background: var(--ws-bg); padding: 13px 14px; border-radius: 12px; color: var(--ws-muted);
+}
+.make-answer { flex-direction: column; align-items: stretch; gap: 4px; padding-inline-start: 12px; border-inline-start: 2px solid var(--ws-line); }
+.make-answer p { color: var(--ws-muted); }
+.make-plate { gap: 16px; }
+.make-plate .ws-prepared-thumb { flex: none; width: 90px; }
+.make-plate h3 { margin-block: 2px; font-size: 20px; }
+.make-plate h3 + b { color: var(--ws-green); font-weight: 600; }
+.make-revisions {
+  display: inline-flex; position: relative; gap: 6px; padding-inline: 9px; min-height: 40px; margin-top: 5px;
+  border-radius: 10px; font-weight: 600; color: var(--ws-green); background: var(--ws-tint); max-width: 100%;
+}
+.make-revisions select { position: absolute; inset: 0; opacity: 0; width: 100%; font-size: 16px; cursor: pointer; }
+.make-revisions:focus-within { outline: 2px solid var(--ws-green); }
+.make-plate > div { min-width: 0; }
+.make-dialog .ws-prepared-actions .ws-action { flex: 1; margin: 0; }
+.make-failure { align-items: flex-start; }
+.make-failure svg { margin-top: 1px; }
+.make-detail details { color: var(--ws-muted); border-block: 1px solid var(--ws-line); padding-block: 4px; }
+.make-detail details[open] { padding-bottom: 12px; }
+.make-detail summary { cursor: pointer; padding-block: 10px; font-size: 13px; font-weight: 600; }
+.make-detail summary:hover { color: var(--ws-green); }
+.make-detail details > .make-link { margin-right: 14px; }
+.make-files li { align-items: flex-start; font-size: 13px; margin-block: 6px; }
+.make-files code { white-space: pre-wrap; min-width: 0; }
+.make-detail details b { display: block; color: var(--ws-text); margin-block: 10px 5px; }
+.make-detail h3 { margin-top: 4px; }
+.make-attempt { gap: 7px; }
+.make-attempt + .make-attempt { border-top: 1px solid var(--ws-line); padding-top: 20px; margin-top: 8px; }
+.make-attempt dl > div { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; padding-block: 4px; }
+.make-attempt dd { text-align: right; color: var(--ws-text); }
+.make-photos { display: flex; gap: 7px; overflow: auto; margin-top: 6px; }
+.make-photos button { width: 72px; height: 72px; flex: none; border-radius: 10px; overflow: hidden; }
+.make-photos img { width: 100%; height: 100%; object-fit: cover; }
+.ws-dialog.make-photo { width: min(860px, 100vw); }
+.make-photo img { margin: auto; max-height: 74dvh; object-fit: contain; }
+.make-verdict { background: var(--ws-tint); border-radius: 11px; padding-inline: 13px; }
+.make-verdict p { padding-bottom: 11px; }
+.make-feedback fieldset { min-width: 0; }
+.make-feedback legend { padding: 5px 0 11px; font-size: 16px; }
+.make-ratings button {
+  flex: 1; border: 1px solid var(--ws-line); border-radius: 11px; min-height: 68px; padding: 8px 4px;
+  align-self: stretch; font-size: 13px; line-height: 1.2; font-weight: 600;
+}
+.make-ratings button svg { margin: 0 auto 6px; }
+.make-ratings button:hover, .make-ratings button[aria-pressed=true] {
+  color: var(--ws-green); border-color: currentColor; background: var(--ws-tint);
+}
+.make-feedback label { margin-top: 14px; gap: 6px; }
+@media (max-width: 920px) {
+  .make-updates { flex-direction: column; gap: 1px; }
+  .make-updates > * { flex-basis: auto; }
+  .make-updates button { min-height: 48px; }
+}
+@media (max-width: 760px) {
+  .ws-dialog.make-dialog {
+    width: 100%; max-width: none; margin: auto 0 0; max-height: 94dvh; border-radius: 21px 21px 0 0;
+  }
+  .make-dialog > div { padding: 0 16px max(18px, env(safe-area-inset-bottom)); }
+  .make-dialog header { min-height: 59px; font-size: 18px; }
+  .ws-heading .make-trigger { font-size: 14px; padding-inline: 10px; gap: 6px; }
+  .make-updates button { gap: 7px; padding: 5px 10px; font-size: 13px; }
+  .make-updates .make-status { font-size: 13px; max-width: 54%; }
+  .make-updates .make-caption b { display: block; }
+  .make-updates div > button:first-child { padding-right: 0; }
+  .make-tabs button { font-size: 13px; padding-inline: 4px; gap: 4px; }
+}
+@media (max-width: 540px) {
+  .ws-heading:has(.make-trigger) .ws-brand { display: none; }
+  .ws-shell .ws-heading:has(.make-trigger) { gap: 7px; }
+  .ws-heading:has(.make-trigger) > span { max-width: 21%; }
+  .make-updates > button {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 1px; padding-block: 7px;
+  }
+  .make-updates .make-status { max-width: none; grid-area: 1/1; }
+  .make-updates > button .make-caption { grid-area: 2/1; }
+  .make-updates > button small { grid-area: 1/2/3; }
+  .make-updates > button > svg { grid-area: 1/3/3; }
+  .make-tabs svg { display: none; }
+  .make-compose { margin-top: 17px; }
+  .make-compose .make-prompt > span { font-size: 18px; }
+  .make-plate .ws-prepared-thumb { width: 74px; }
+  .make-dialog .ws-prepared-actions .ws-action { padding-inline: 7px; font-size: 13px; }
+}
+@media (max-width: 385px) {
+  .ws-heading .make-trigger { padding-inline: 9px; font-size: 13px; }
+  .ws-heading .make-trigger svg { display: none; }
+  .make-dialog > div { padding-inline: 12px; }
+  .make-tabs button, .make-ratings button { font-size: 12px; }
+  .make-ratings { gap: 5px; }
+  .make-plate { gap: 11px; }
+  .make-plate h3 { font-size: 17px; }
+}

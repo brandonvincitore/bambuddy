@@ -1,0 +1,190 @@
+/* Keep the managed storage details available without putting a dashboard
+   between a one-printer user's library and their files. */
+.ws-main .ws-files :is(.ws-file-summary, .ws-library-folders, .ws-library-tree)[hidden] { display: none; }
+.ws-main .ws-files .ws-files-header { align-items: center; margin-bottom: 16px; }
+.ws-main .ws-library-storage {
+  display: flex; align-items: center; gap: 7px; min-height: 30px; text-align: start;
+  font-size: 13px; font-weight: 500; color: var(--ws-muted); border-radius: 6px;
+}
+.ws-main .ws-library-storage:is(:hover,[aria-expanded=true]) { color: var(--ws-green); }
+.ws-main .ws-library-storage[aria-expanded=true] svg { transform: rotate(180deg); }
+.ws-main .ws-library-folder-tools, .ws-main .ws-library-folder-tools > div { flex-wrap: wrap; gap: 5px; }
+.ws-main .ws-library-folder-tools :is(button,select) { min-height: 32px; max-width: 100%; }
+.ws-main .ws-library-folder-tools > div { min-width: 0; }
+.ws-main .ws-library-folders select { min-height: 44px; border-radius: 10px; background: var(--ws-card); }
+.ws-main .ws-files .ws-file-selection { top: 0; border-radius: 11px; background: var(--ws-card); }
+.ws-main .ws-library-toolbar {
+  display: flex; align-items: center; flex-wrap: wrap; flex: none; gap: 8px 10px;
+  margin-bottom: 14px; font-size: 14px; line-height: 1.35;
+}
+.ws-main .ws-library-toolbar :is(button,label), .ws-main .ws-library-search {
+  display: inline-flex; justify-content: center; align-items: center; gap: 7px; min-height: 38px;
+  font-weight: 550; border-radius: 10px;
+}
+.ws-main .ws-library-toolbar svg { flex: none; }
+.ws-main .ws-library-toolbar > :is(.ws-library-search,.ws-library-refine,.ws-library-sort), .ws-main .ws-library-options {
+  background: var(--ws-card); border: 1px solid var(--ws-line); padding-inline: 12px;
+}
+.ws-main .ws-library-toolbar :is(.ws-library-search,.ws-library-sort):focus-within {
+  outline: 2px solid var(--ws-green); outline-offset: 1px;
+}
+.ws-main .ws-library-search { flex: 1 1 190px; min-width: 0; color: var(--ws-muted); }
+.ws-main .ws-library-search input {
+  flex: 1; min-width: 0; color: var(--ws-text); font-weight: 450; font-size: 14px;
+  background: none; border: none; outline: none; padding: 0; box-shadow: none; min-height: 36px;
+}
+.ws-main .ws-library-search input::-webkit-search-cancel-button { display: none; }
+.ws-main .ws-library-search > button { width: 34px; margin: -1px -9px -1px 0; }
+.ws-main .ws-library-toolbar > .ws-library-refine:is(:hover,[aria-expanded=true],:has(span)) {
+  background: var(--ws-tint); color: var(--ws-green);
+}
+.ws-main .ws-library-refine span {
+  display: grid; place-items: center; min-width: 18px; min-height: 18px; padding-inline: 4px;
+  border-radius: 10px; font-size: 12px; color: white; background: var(--ws-fill);
+}
+.ws-main .ws-library-sort { position: relative; max-width: 100%; cursor: pointer; }
+.ws-main .ws-library-sort select {
+  position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer;
+  color: var(--ws-text); background: var(--ws-card); font-size: 16px;
+}
+.ws-main .ws-library-sort span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-main .ws-library-select { margin-inline-start: auto; padding-inline: 8px; color: var(--ws-muted); }
+.ws-main .ws-library-toolbar .ws-library-select:hover { color: var(--ws-green); background: var(--ws-tint); }
+.ws-main .ws-library-options:not([hidden]) {
+  display: flex; align-items: center; flex-wrap: wrap; flex-basis: 100%;
+  gap: 4px 14px; border-radius: 12px; padding: 10px 12px;
+}
+.ws-main .ws-library-options :is(input[type=search],select) {
+  border-radius: 8px; padding: 5px 9px; color: var(--ws-text); background: var(--ws-bg);
+  border: 1px solid var(--ws-line); min-height: 36px; min-width: 0; max-width: 100%; flex: 0 1 155px;
+}
+.ws-main .ws-library-options label { cursor: pointer; font-size: 13px; }
+.ws-main .ws-library-options input[type=checkbox] { width: 17px; height: 17px; accent-color: var(--ws-fill); }
+.ws-main .ws-library-results {
+  display: flex; align-items: center; justify-content: space-between; flex-basis: 100%;
+  gap: 10px; font-size: 13px; min-height: 26px; color: var(--ws-muted);
+}
+.ws-main .ws-library-results button { color: var(--ws-green); flex: none; }
+.ws-main .ws-library-empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+  border: 1px dashed var(--ws-line); background: var(--ws-card); border-radius: 16px; padding: 32px 16px;
+  min-height: 230px; max-height: 420px; overflow-wrap: anywhere;
+}
+.ws-main .ws-library-empty > div:first-child { background: var(--ws-tint); border-radius: 50%; margin-bottom: 16px; }
+.ws-main .ws-library-empty > div:first-child svg { height: 32px; width: 32px; color: var(--ws-green); }
+.ws-main .ws-library-empty h3 { font-size: 19px; font-weight: 650; letter-spacing: -.02em; }
+.ws-main .ws-library-empty p { font-size: 14px; line-height: 1.5; max-width: 38ch; margin-bottom: 18px; color: var(--ws-muted); }
+
+/* Grid cards and a one-column list share preview, print and selection controls
+   whenever the full multi-column table wouldn't fit its pane. */
+.ws-main .ws-library-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr));
+  gap: 14px; padding: 2px;
+}
+.ws-main .ws-library-card {
+  display: flex; flex-direction: column; min-width: 0; background: var(--ws-card);
+  border-radius: 14px; box-shadow: var(--ws-shadow);
+  transition-property: box-shadow, border-color, background-color;
+}
+.ws-main .ws-library-card:has(> button[aria-checked=true], > button[aria-checked=mixed]) {
+  border-color: var(--ws-green); box-shadow: 0 0 0 1px var(--ws-green);
+}
+.ws-main .ws-library-cover {
+  position: relative; border-radius: 13px 13px 0 0; aspect-ratio: 4 / 3;
+  background: color-mix(in srgb, var(--ws-bg) 60%, var(--ws-line)); border-bottom: 1px solid var(--ws-line);
+}
+/* Fill the edges with the same lazy thumbnail, leaving the actual model
+   uncropped. The backdrop doesn't receive pointer or accessibility focus. */
+.ws-main .ws-library-cover > img { position: relative; object-fit: contain; }
+.ws-main .ws-library-cover > .ws-library-fill {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+  pointer-events: none; filter: blur(14px); transform: scale(1.2); opacity: .8;
+}
+.ws-main .ws-library-cover > svg { color: var(--ws-muted); opacity: .6; stroke-width: 1.4; }
+.ws-main .ws-library-cover > span {
+  background: color-mix(in srgb, var(--ws-card) 95%, transparent); color: var(--ws-text);
+  border-radius: 6px; font-size: 11px; font-weight: 650; box-shadow: 0 1px 4px #0001;
+  overflow-wrap: anywhere; max-width: calc(100% - 46px);
+}
+.ws-main .ws-library-info { min-width: 0; padding: 10px 12px 6px; overflow-wrap: anywhere; flex: 1; }
+.ws-main .ws-library-info h3 {
+  font-size: 14px; line-height: 1.32; font-weight: 630; white-space: normal;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
+.ws-main .ws-library-info svg { flex: none; }
+.ws-main .ws-library-info .text-xs { font-size: 12px; }
+.ws-main .ws-library-info .text-bambu-green { color: var(--ws-green); }
+.ws-main .ws-library-facts { flex-wrap: wrap; gap: 4px 8px; }
+.ws-main .ws-library-info button, .ws-main .ws-library-info a { min-height: 28px; }
+/* Give the actual button the touch area while keeping the mark compact. */
+.ws-main .ws-library-card > button[role=checkbox] {
+  display: grid; place-items: center; top: 0; left: 0; width: 40px; height: 40px;
+  border: 0; border-radius: 10px; background: transparent; opacity: 1;
+}
+.ws-main .ws-library-card > button[role=checkbox] > * { grid-area: 1 / 1; }
+.ws-main .ws-library-card > button[role=checkbox]::before {
+  content: ''; grid-area: 1 / 1; width: 20px; height: 20px; border-radius: 5px;
+  background: var(--ws-fill); border: 2px solid var(--ws-fill);
+}
+.ws-main .ws-library-card > button[role=checkbox][aria-checked=false]::before {
+  border-color: #ffffffcf; background: #14212090; box-shadow: 0 1px 4px #09181233;
+}
+.ws-main .ws-library-actions, .ws-main .ws-library-group-actions {
+  display: flex; align-items: center; justify-content: flex-end; gap: 4px;
+  margin: 0 8px 7px; padding-top: 4px; border-top: 1px solid var(--ws-line); color: var(--ws-muted);
+}
+.ws-main .ws-library-actions > button, .ws-main .ws-library-group-actions button {
+  display: inline-flex; justify-content: center; align-items: center; padding: 0 5px; gap: 6px; min-width: 36px; min-height: 36px;
+  font-size: 13px; font-weight: 580; border-radius: 8px; background: transparent; color: var(--ws-muted);
+}
+.ws-main .ws-library-actions > button:first-child:has(span), .ws-main .ws-library-group-actions > button {
+  flex: 1; color: var(--ws-green); justify-content: flex-start; min-width: 0; overflow-wrap: anywhere; white-space: normal;
+}
+.ws-main .ws-library-actions > button svg, .ws-main .ws-library-group-actions button svg { flex: none; color: inherit; }
+.ws-main .ws-library-actions > .ws-library-print:first-child:has(span) {
+  background: var(--ws-tint); justify-content: center;
+}
+.ws-main .ws-library-group-actions { margin: 8px -4px 0; }
+.ws-main .ws-library-group-actions > div { opacity: 1; }
+.ws-main .ws-library-actions > button:hover, .ws-main .ws-library-group-actions button:hover {
+  background: var(--ws-tint); color: var(--ws-green);
+}
+.ws-main .ws-library-grid.ws-library-list { grid-template-columns: 1fr; gap: 9px; }
+.ws-main .ws-library-list .ws-library-card {
+  display: grid; grid-template-columns: 104px minmax(0,1fr) auto; align-items: center; gap: 0;
+}
+.ws-main .ws-library-list .ws-library-cover { width: 100%; height: 100%; min-height: 87px; border-radius: 13px 0 0 13px; border: 0; }
+.ws-main .ws-library-list .ws-library-cover > img { position: absolute; inset: 0; }
+.ws-main .ws-library-list .ws-library-cover > span { inset: auto auto 5px 5px; max-width: calc(100% - 10px); }
+.ws-main .ws-library-list .ws-library-info { padding: 10px 12px; }
+.ws-main .ws-library-list .ws-library-actions { margin: 0 8px 0 0; border: none; padding: 0; }
+.ws-main .ws-library-list .ws-library-actions > .ws-library-print { padding-inline: 10px; }
+@media (hover: hover) {
+  .ws-main .ws-library-card:hover { border-color: var(--ws-green); box-shadow: var(--ws-shadow-raised); }
+}
+@media (max-width: 767px) {
+  .ws-main .ws-files .ws-files-header { margin-bottom: 12px; row-gap: 8px; }
+  .ws-main .ws-files .ws-files-header > div:first-child { flex: 1 0 46%; }
+  .ws-main .ws-files .ws-files-actions > div:first-child button { padding: 10px; }
+  .ws-main .ws-library-toolbar { gap: 6px 8px; margin-bottom: 9px; }
+  .ws-main .ws-library-search { flex: 1 1 50%; }
+  .ws-main .ws-library-toolbar :is(button,label) { min-height: 42px; }
+  .ws-main .ws-library-options :is(input[type=search],select) { flex: 1 1 125px; min-height: 42px; }
+  .ws-main .ws-library-toolbar :is(input[type=search],select) { font-size: 16px; }
+  .ws-main .ws-library-toolbar > .ws-library-sort { padding-inline: 4px; border-color: transparent; background: transparent; }
+  .ws-main .ws-library-grid { gap: 10px; }
+  .ws-main .ws-library-info { padding: 9px 9px 6px; }
+  .ws-main .ws-library-actions, .ws-main .ws-library-group-actions { margin-inline: 5px; gap: 2px; }
+  .ws-main .ws-library-actions > button, .ws-main .ws-library-group-actions button { min-height: 40px; min-width: 38px; }
+  .ws-main .ws-library-list .ws-library-card { grid-template-columns: 94px minmax(0,1fr); }
+  .ws-main .ws-library-list .ws-library-cover { grid-row: 1 / span 2; }
+  .ws-main .ws-library-list .ws-library-cover > span { font-size: 10.5px; }
+  .ws-main .ws-library-list .ws-library-info { padding: 10px 10px 5px; }
+  .ws-main .ws-library-list .ws-library-actions { margin: 0 5px 4px; }
+}
+@media (min-width: 320px) and (max-width: 639px) {
+  .ws-main .ws-library-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 370px) {
+  .ws-main .ws-library-grid:not(.ws-library-list) .ws-library-actions .ws-library-print span { display: none; }
+}

@@ -1,0 +1,95 @@
+.ws-filament [data-tone=good] { --climate-ink: var(--ws-green); }
+.ws-filament [data-tone=watch] { --climate-ink: var(--ws-amber); }
+.ws-filament [data-tone=high] { --climate-ink: #b22532; }
+.dark .ws-filament [data-tone=high] { --climate-ink: #ff919a; }
+.ws-filament [data-tone=neutral] { --climate-ink: var(--ws-muted); }
+.ws-climate, .ws-climate button, .ws-climate-summary, .ws-climate-summary > *, .ws-climate-goal,
+.ws-metric-picker button span, .ws-plot-tools, .ws-climate-limits summary {
+  display: flex; align-items: center;
+}
+.ws-climate { gap: 4px; flex-wrap: wrap; justify-content: center; }
+.ws-climate:empty { display: none; }
+.ws-climate button {
+  min-height: 28px; color: var(--climate-ink); background: color-mix(in srgb,var(--climate-ink) 9%,transparent);
+  border-radius: 8px; font-size: 12px; padding: 0 4px; gap: 2px; font-weight: 625; white-space: nowrap;
+}
+.ws-climate button:hover { background: color-mix(in srgb,var(--climate-ink) 18%,transparent); }
+.ws-climate svg { flex: none; width: 13px; height: 13px; stroke-width: 2; }
+@container (max-width: 520px) {
+  .ws-stock .ws-bay { --ws-bay-min: 116px; }
+  .ws-climate { gap: 2px; }
+  .ws-climate button { min-height: 28px; font-size: 11px; padding: 0 3px; gap: 1px; }
+  .ws-climate svg { width: 12px; height: 12px; }
+}
+@container (max-width: 349px) {
+  .ws-stock .ws-bay { --ws-bay-min: 108px; }
+  .ws-climate button { padding: 0 2px; gap: 0; }
+}
+
+.ws-filament .ws-climate-dialog {
+  width: min(438px, 100%); text-align: left; font-size: 14px; font-weight: 480; line-height: 1.4;
+  max-height: min(92dvh, 900px); overflow-y: auto;
+}
+.ws-climate-dialog > div > header { min-height: 54px; }
+.ws-climate-dialog > div > header h2 { font-size: 17px; }
+.ws-climate-sheet { display: grid; grid-template-columns: minmax(0,1fr); gap: 13px; }
+.ws-metric-picker { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.ws-metric-picker button {
+  text-align: left; min-width: 0; overflow-wrap: anywhere; background: var(--ws-bg); border-radius: 13px;
+  border: 1px solid var(--ws-line); padding: 11px 13px; color: var(--ws-text);
+}
+.ws-metric-picker button[aria-pressed=true] {
+  background: color-mix(in srgb,var(--climate-ink) 7%, var(--ws-card));
+  border-color: color-mix(in srgb,var(--climate-ink) 70%,var(--ws-card));
+}
+.ws-metric-picker button span { gap: 5px; font-size: 13px; color: var(--ws-muted); }
+.ws-metric-picker button svg { width: 15px; height: 15px; }
+.ws-metric-picker strong { font-size: 26px; color: var(--climate-ink); font-weight: 675; letter-spacing: -.03em; line-height: 1.25; }
+.ws-climate-state { display: grid; gap: 3px; }
+.ws-climate-summary, .ws-climate-goal { flex-wrap: wrap; justify-content: space-between; gap: 3px 8px; }
+.ws-climate-summary { color: var(--climate-ink); }
+.ws-climate-summary strong { gap: 6px; font-size: 16px; font-weight: 650; }
+.ws-climate-summary b { gap: 5px; font-size: 14px; font-weight: 625; }
+.ws-climate-summary svg { width: 17px; height: 17px; flex: none; }
+.ws-climate-goal { color: var(--ws-muted); font-size: 13px; min-height: 25px; }
+.ws-climate-goal b { color: var(--ws-text); font-weight: 630; }
+.ws-climate-goal > span[title] { display: inline-flex; align-items: center; gap: 4px; }
+.ws-climate-goal a { display: inline-flex; align-items: center; min-height: 26px; gap: 1px; color: var(--ws-text);
+  text-decoration: underline; text-decoration-color: var(--ws-muted); text-underline-offset: 3px; }
+.ws-climate-goal a:hover { text-decoration-color: currentColor; }
+.ws-climate-goal svg { width: 14px; height: 14px; flex: none; color: var(--ws-muted); }
+.ws-climate-state p { color: var(--ws-muted); font-size: 13px; }
+.ws-climate-plot { border-top: 1px solid var(--ws-line); padding-top: 10px; }
+.ws-plot-tools { justify-content: space-between; gap: 6px; color: var(--ws-muted); font-size: 12px; }
+.ws-plot-tools b { display: block; color: var(--ws-text); font-size: 15px; font-weight: 630; }
+.ws-plot-tools > [role=group] { display: flex; gap: 1px; background: var(--ws-bg); border-radius: 10px; padding: 3px; }
+.ws-plot-tools button { color: var(--ws-muted); border-radius: 8px; font-size: 13px; min-height: 34px; min-width: 41px; }
+.ws-plot-tools button[aria-pressed=true] { background: var(--ws-track); color: var(--ws-text); font-weight: 660; }
+.ws-plot-frame { height: 135px; margin: 9px 0 0 -6px; }
+.ws-plot-frame svg.recharts-surface { width: 100%; height: 100%; overflow: visible; }
+.ws-plot-frame .recharts-cartesian-axis-tick-value { fill: var(--ws-muted); }
+.ws-climate-note, .ws-history-note { color: var(--ws-muted); font-size: 12px; }
+.ws-climate-note { display: grid; gap: 5px; margin-block: 4px 12px; }
+.ws-history-note { margin: 5px 0; }
+.ws-climate-limits { border-top: 1px solid var(--ws-line); }
+.ws-climate-limits summary { cursor: pointer; min-height: 40px; justify-content: space-between; font-weight: 600; }
+.ws-climate-limits summary::-webkit-details-marker { display: none; }
+.ws-climate-limits summary svg { width: 16px; height: 16px; }
+.ws-climate-limits[open] summary svg { transform: rotate(180deg); }
+.ws-climate-limits form { padding-block: 12px; }
+.ws-climate-limits p { color: var(--ws-muted); font-size: 13px; }
+.ws-climate-limits fieldset { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-width: 0; padding-block: 4px 10px; }
+.ws-climate-limits legend { font-weight: 620; }
+.ws-climate-limits label { font-size: 12px; min-width: 0; color: var(--ws-muted); }
+.ws-climate-limits input {
+  display: block; width: 100%; padding: 7px; margin-top: 4px; background: var(--ws-bg); color: var(--ws-text);
+  border: 1px solid var(--ws-line); border-radius: 9px; font-size: 16px;
+}
+.ws-climate-limits input::placeholder { color: var(--ws-muted); }
+.ws-climate-limits [role=status] { margin-top: 7px; }
+@media (max-width: 760px) {
+  .ws-filament .ws-climate-dialog { width: 100%; }
+  .ws-climate-sheet { gap: 10px; }
+  .ws-metric-picker button { padding: 9px; }
+  .ws-plot-frame { height: 120px; }
+}

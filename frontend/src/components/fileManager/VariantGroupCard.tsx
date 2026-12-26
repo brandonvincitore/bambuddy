@@ -6,6 +6,7 @@ import { formatDate } from '../../utils/date';
 import { formatFileSize } from '../../utils/file';
 import type { GroupRow } from '../../pages/fileManager/variantGroups';
 import { ContextMenu, type ContextMenuItem } from '../ContextMenu';
+import { ModelThumbnail } from '../ModelThumbnail';
 import { VariantMemberLine } from './VariantMemberLine';
 import { VariantVersionsPopover } from './VariantVersionsPopover';
 import { VariantSelectionBox } from './VariantSelectionBox';
@@ -70,6 +71,7 @@ export function VariantGroupCard({
   };
 
   const first = row.thumbnailFile;
+  const preview = popoverMemberActions.previewItem(first);
   const { count: selectedCount, total: selectableCount } = groupSelection(row, selectedIds);
   const models = [...new Set(row.members.map((m) => m.sliced_for_model).filter((m): m is string => !!m))];
   const totalSize = row.members.reduce((sum, m) => sum + m.file_size, 0);
@@ -120,7 +122,7 @@ export function VariantGroupCard({
       <div aria-hidden="true" className="absolute inset-x-2 bottom-1 h-3 rounded-b-lg border border-t-0 border-bambu-dark-tertiary bg-bambu-dark-secondary" />
       <div aria-hidden="true" className="absolute inset-x-4 bottom-0 h-3 rounded-b-lg border border-t-0 border-bambu-dark-tertiary bg-bambu-dark" />
       <div
-        className={`group relative flex-1 bg-bambu-dark-secondary rounded-lg border transition-all cursor-pointer ${
+        className={`ws-library-card ws-library-group group relative flex-1 bg-bambu-dark-secondary rounded-lg border transition-all cursor-pointer ${
           selectedCount > 0
             ? 'border-bambu-green ring-1 ring-bambu-green'
             : 'border-bambu-dark-tertiary hover:border-bambu-green/50'
@@ -128,7 +130,12 @@ export function VariantGroupCard({
         onClick={() => onToggleSelect(row)}
         {...dragSourceProps(row, groupDrag)}
       >
-        <div className="bg-bambu-dark flex items-center justify-center overflow-hidden relative aspect-square rounded-t-lg">
+        <ModelThumbnail
+          name={first.print_name || first.filename}
+          label={preview?.label}
+          onPreview={preview?.disabled ? undefined : preview?.onClick}
+          className="ws-library-cover w-full bg-bambu-dark flex items-center justify-center overflow-hidden relative aspect-square rounded-t-lg"
+        >
           {first.thumbnail_path ? (
             <img
               src={`${thumbUrl}${version ? (thumbUrl.includes('?') ? '&' : '?') + `v=${version}` : ''}`}
@@ -139,13 +146,13 @@ export function VariantGroupCard({
           ) : (
             <Layers className="w-12 h-12 text-bambu-gray/30" />
           )}
-          <div className="absolute top-2 right-2 text-xs px-1.5 py-0.5 rounded font-medium bg-bambu-green/90 text-white flex items-center gap-1">
+          <span className="absolute top-2 right-2 text-xs px-1.5 py-0.5 rounded font-medium bg-bambu-green/90 text-white flex items-center gap-1">
             <Layers className="w-3 h-3" aria-hidden="true" />
             {t('fileManager.variants.badge', { count: row.members.length })}
-          </div>
-        </div>
+          </span>
+        </ModelThumbnail>
 
-        <div className="p-3">
+        <div className="ws-library-info p-3">
           <h3 className="text-sm font-medium text-white truncate" title={row.name}>
             {row.name}
           </h3>
@@ -165,7 +172,7 @@ export function VariantGroupCard({
               {formatDate(row.newest.fs_modified_at ?? row.newest.created_at)}
             </div>
           )}
-          <div className="mt-2 flex items-center justify-between gap-2">
+          <div className="ws-library-group-actions mt-2 flex items-center justify-between gap-2">
           <button
             ref={toggleRef}
             type="button"

@@ -25,7 +25,6 @@ from backend.app.core.auth import (
     apikey_effective_permissions,
     authenticate_user,
     authenticate_user_by_email,
-    create_access_token,
     create_media_token,
     create_websocket_token,
     current_api_key_if_present,
@@ -41,6 +40,7 @@ from backend.app.core.auth import (
     security,
     token_outlived_its_session,
 )
+from backend.app.core.browser_session import clear_browser_session, issue_login_token, restore_marker
 from backend.app.core.database import async_session, get_db
 from backend.app.core.filament_scope import filament_policies_for
 from backend.app.core.oidc_env import env_bool
@@ -420,13 +420,17 @@ async def setup_auth(request: SetupRequest, db: AsyncSession = Depends(get_db, s
 
 
 @router.get("/status")
-async def get_auth_status(db: AsyncSession = Depends(get_db, scope="function")):
+async def get_auth_status(request: Request, response: Response, db: AsyncSession = Depends(get_db, scope="function")):
     """Get authentication status (public endpoint)."""
     auth_enabled = await is_auth_enabled(db)
     setup_completed = await is_setup_completed(db)
     # Only require setup if it hasn't been completed yet
     requires_setup = not setup_completed
-    return {"auth_enabled": auth_enabled, "requires_setup": requires_setup}
+    response.headers["Cache-Control"] = "no-store"
+    result: dict[str, bool | str] = {"auth_enabled": auth_enabled, "requires_setup": requires_setup}
+    if auth_enabled and (marker := restore_marker(request)):
+        result["browser_session"] = marker
+    return result
 
 
 @router.post("/disable", response_model=dict)
@@ -663,8 +667,7 @@ async def login(
 
     # No 2FA — issue full token immediately. Session lifetime honours the
     # admin-configurable ceiling (#1706); resolver clamps to [1h, 720h].
-    access_token_expires = timedelta(minutes=await resolve_session_max_minutes(db))
-    access_token = create_access_token(data={"sub": user.username}, expires_delta=access_token_expires)
+    access_token = await issue_login_token(db, raw_request, response, user.username)
 
     return LoginResponse(
         access_token=access_token,
@@ -816,6 +819,7 @@ async def get_current_user_info(
 @router.post("/logout")
 async def logout(
     raw_request: Request,
+    response: Response,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)] = None,
 ):
     """Logout — revokes the current JWT so it cannot be reused after logout."""
@@ -852,6 +856,7 @@ async def logout(
                 ua,
             )
 
+    clear_browser_session(raw_request, response)
     return {"message": "Logged out successfully"}
 
 
@@ -1082,6 +1087,7 @@ async def get_advanced_auth_status(db: AsyncSession = Depends(get_db, scope="fun
         "smtp_configured": smtp_configured,
         "local_login_enabled": local_login_enabled,
         "autologin_provider_id": autologin_provider_id,
+        "session_max_hours": (await resolve_session_max_minutes(db)) // 60,
     }
 
 

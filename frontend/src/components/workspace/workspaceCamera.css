@@ -1,0 +1,131 @@
+.ws-camera.ws-wide .ws-stream { flex: none; aspect-ratio: 16/9; max-height: min(60dvh, 620px); }
+.ws-camera-stage, .ws-camera-stage > button {
+  position: absolute; inset: 0; width: 100%; height: 100%; aspect-ratio: auto;
+  border: 0; border-radius: 0; background: #050607;
+}
+.ws-camera-stage .ws-waiting {
+  position: absolute; top: max(9px, env(safe-area-inset-top)); left: max(9px, env(safe-area-inset-left));
+  background: #0c0f12bc; color: white; padding: 6px; border-radius: 50%;
+}
+/* Keep the incoming video in the render tree while WebKit decodes it.
+   The currently playing layer covers it until its first presented frame. */
+.ws-camera-picture { isolation: isolate; }
+.ws-camera-picture video[data-playing] { z-index: 1; background: #050607; }
+.ws-camera-full .ws-camera-picture { touch-action: none; user-select: none; }
+.ws-camera-zoom {
+  position: absolute; display: flex; align-items: center; left: 50%; transform: translateX(-50%);
+  bottom: max(14px, env(safe-area-inset-bottom)); color: white; border-radius: 28px;
+  background: #0c0f12c9; border: 1px solid #ffffff50;
+}
+.ws-camera-zoom button { width: 48px; height: 46px; display: grid; place-items: center; border-radius: 50%; }
+.ws-camera-zoom svg { width: 20px; height: 20px; }
+.ws-camera-zoom button:disabled { opacity: .45; }
+.ws-camera-stage > button:focus-visible { outline: 2px solid var(--ws-green); outline-offset: -3px; }
+.ws-camera-stage .ws-camera-tools button {
+  display: grid; place-items: center; min-width: 42px; min-height: 42px;
+}
+.ws-camera-choice { min-height: 48px; gap: 12px; cursor: pointer; }
+.ws-camera-choice input { width: 20px; height: 20px; accent-color: var(--ws-fill); cursor: pointer; }
+body:has(.ws-camera-full[open]) { overflow: hidden; }
+.ws-camera-full {
+  position: fixed; inset: 0; margin: 0; padding: 0; overflow: hidden; overscroll-behavior: contain;
+  width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; border: 0;
+}
+.ws-camera-full, .ws-camera-full::backdrop { background: #050607; }
+.ws-camera-full .ws-camera-tools {
+  right: max(14px, env(safe-area-inset-right)); top: max(14px, env(safe-area-inset-top)); gap: 10px;
+}
+.ws-camera-full .ws-camera-tools button { width: 48px; height: 48px; border-radius: 50%; }
+.ws-camera-full .ws-camera-stage .ws-live {
+  left: max(14px, env(safe-area-inset-left)); top: max(14px, env(safe-area-inset-top));
+}
+
+/* One primary view while a job is running. The cover remains a separate
+   target for checking the finished model at its original resolution. */
+.ws-print-live {
+  display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: clamp(14px, 2.3cqw, 32px); align-items: center; padding: 14px;
+}
+.ws-print .ws-print-live .ws-stream {
+  width: 100%; aspect-ratio: 16/9; min-height: 0; margin: 0; border-radius: 12px;
+}
+.ws-print .ws-print-live .ws-job {
+  min-width: 0; padding: 0; grid-template-columns: 26% minmax(0, 1fr); gap: 18px;
+}
+[data-style="studio"] .ws-print-live .ws-job { grid-template-columns: minmax(0, 1fr) 26%; }
+.ws-print .ws-print-live .ws-job .ws-preview {
+  position: relative; align-self: center; height: auto; aspect-ratio: 1;
+  grid-row: 1; min-height: 0; border-radius: 12px;
+}
+.ws-print-live .ws-preview img { position: absolute; inset: 0; }
+.ws-print-live .ws-job h2 { font-size: clamp(18px, 2.25cqw, 27px); }
+.ws-print .ws-print-live .ws-job strong { font-size: clamp(32px, 4.2cqw, 54px); }
+.ws-print-live .ws-controls { grid-column: 1/-1; }
+.ws-print-live .ws-job .ws-job-details { gap: clamp(6px, .85cqw, 10px); }
+.ws-print-live .ws-job-details[data-has-layers=true] { grid-template-columns: auto 1fr; align-items: center; }
+.ws-print-live .ws-job-details[data-has-layers=true] > :not(strong,.ws-layer-count) { grid-column: 1/-1; }
+.ws-print-live .ws-job-details .ws-layer-count {
+  justify-self: end; grid-area: 2/2; color: var(--ws-muted); white-space: normal;
+}
+.ws-print-live .ws-times { flex-wrap: wrap; gap: 3px 16px; }
+@container (max-width: 930px) {
+  .ws-print-live { padding: 10px; gap: 12px; }
+  .ws-print .ws-print-live .ws-job { gap: 12px; }
+  .ws-print-live .ws-job .ws-job-details { gap: 6px; }
+  .ws-print-live .ws-job .ws-preview { max-width: 156px; justify-self: center; }
+}
+@container (max-width: 695px) {
+  .ws-print-live { grid-template-columns: minmax(0,1fr); }
+}
+@container (min-width: 696px) and (max-width: 930px) {
+  .ws-print-live .ws-job-details { font-size: 14px; }
+  .ws-print-live .ws-job-details .ws-layer-count svg { display: none; }
+  .ws-print-live .ws-job-details svg { width: 15px; height: 15px; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .ws-page:has(.ws-print-live) .ws-heading { min-height: 48px; padding-block: 0; margin-block: 0; }
+  .ws-page:has(.ws-print-live) { padding-top: 0; }
+  .ws-print:has(.ws-print-live) > header { margin-block: 0; min-height: 38px; }
+  .ws-print-live { grid-template-columns: minmax(0, 1.05fr) minmax(0,1fr); padding: 7px; }
+  .ws-print-live .ws-job-details { font-size: 12px; }
+  .ws-print-live .ws-job-details .ws-layer-count svg { display: none; }
+  .ws-print-live .ws-job-details svg { width: 14px; height: 14px; }
+  .ws-print-live .ws-job .ws-times { gap: 3px 6px; }
+  .ws-print .ws-print-live .ws-job { gap: 9px; }
+  .ws-print .ws-print-live .ws-job strong { font-size: 26px; }
+  .ws-print-live .ws-job progress { height: 8px; }
+  .ws-print-live .ws-controls > * { gap: 4px; }
+}
+@container (max-width: 480px) {
+  .ws-print-live { padding: 7px 7px 10px; gap: 10px; }
+  .ws-print .ws-print-live .ws-job { padding-inline: 3px; gap: 10px 12px; }
+  .ws-print .ws-print-live .ws-job strong { font-size: 28px; }
+  .ws-print-live .ws-job .ws-times { column-gap: 10px; }
+  .ws-print-live .ws-job-details .ws-layer-count svg { display: none; }
+}
+@container (max-width: 285px) {
+  .ws-stream .ws-camera-stage .ws-camera-tools button { min-width: 32px; min-height: 34px; }
+}
+.ws-cooling { container-name: cooling; }
+.ws-grid[data-combined] .ws-cooling .ws-fans { align-items: center; }
+@container cooling (max-width: 380px) {
+  .ws-grid[data-combined] .ws-cooling .ws-fans { flex-direction: column; align-items: stretch; padding: 1px 8px 6px; gap: 0; }
+  .ws-grid[data-combined] .ws-fans button {
+    display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center;
+    text-align: left; column-gap: 6px; padding: 5px 3px; min-height: 44px; border-radius: 6px;
+  }
+  .ws-grid[data-combined] .ws-fans button > span { margin: 0; font-weight: 600; }
+  .ws-grid[data-combined] .ws-fans button::after {
+    content: ''; grid-column: 1/-1; height: 4px; border-radius: 4px;
+    background: linear-gradient(to right, var(--ws-meter) var(--fan-speed), var(--ws-track) var(--fan-speed));
+  }
+  .ws-grid[data-combined] .ws-fans .ws-dial { grid-area: 1/2; aspect-ratio: auto; container-type: normal; }
+  .ws-grid[data-combined] .ws-dial svg { display: none; }
+  .ws-grid[data-combined] .ws-dial b { position: static; font-size: 14px; }
+}
+
+/* Keep the decoder attached during short trips to another workspace page. */
+.ws-camera-parked {
+  position: fixed; top: 0; left: 0; width: 1px; height: 1px;
+  overflow: hidden; clip-path: inset(50%); pointer-events: none;
+}

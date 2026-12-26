@@ -10,6 +10,16 @@ import {
 } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
 
+// A workspace camera joins the same in-flight or cached token request as
+// the app shell. A token refresh must not interrupt a working stream.
+export function cameraTokenQuery(userId: number | null) {
+  return {
+    queryKey: ['camera-stream-token', userId],
+    queryFn: () => api.getCameraStreamToken(),
+    staleTime: 50 * 60 * 1000,
+  };
+}
+
 /** True for the three live-camera routes, which take the camera stream token.
  *  Everything else under /api/v1/ that a browser loads as an element src is
  *  media and takes the media token (#3025). */
@@ -101,10 +111,8 @@ export function useStreamTokenSync() {
   const canViewCamera = !authEnabled || hasPermission('camera:view');
 
   const { data: cameraData } = useQuery({
-    queryKey: ['camera-stream-token', user?.id ?? null],
-    queryFn: () => api.getCameraStreamToken(),
+    ...cameraTokenQuery(user?.id ?? null),
     enabled: signedIn && canViewCamera,
-    staleTime: 50 * 60 * 1000,
     refetchInterval: 50 * 60 * 1000,
   });
 

@@ -395,12 +395,15 @@ describe('Layout', () => {
     const originalMatchMedia = window.matchMedia;
     const originalWidth = window.innerWidth;
     /** Below 1144px the sidebar is a drawer and the compact header shows. */
-    function compactViewport() {
-      Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 390 });
+    function compactViewport(width = 390) {
+      Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: width });
       Object.defineProperty(window, 'matchMedia', {
         writable: true,
         configurable: true,
-        value: (query: string) => ({ ...originalMatchMedia(query), matches: /max-width/.test(query) }),
+        value: (query: string) => {
+          const max = query.match(/max-width:\s*([\d.]+)px/);
+          return { ...originalMatchMedia(query), matches: !!max && width <= Number(max[1]) };
+        },
       });
     }
 
@@ -475,8 +478,8 @@ describe('Layout', () => {
       expect(within(document.querySelector('header')!).getByRole('button', { name: 'Cameras' })).toBeInTheDocument();
     });
 
-    it('opens a camera overlay on a page other than Printers', async () => {
-      compactViewport();
+    it('opens the floating camera on a tablet outside Printers', async () => {
+      compactViewport(900);
       render(<Layout />);
       await waitFor(() => expect(document.querySelector('header')).not.toBeNull());
 
@@ -484,6 +487,28 @@ describe('Layout', () => {
       fireEvent.click(await screen.findByRole('button', { name: /X1 Carbon/ }));
 
       expect(await screen.findByTitle('Refresh stream')).toBeInTheDocument();
+    });
+
+    it('opens and dismisses a fullscreen camera on a phone outside Printers', async () => {
+      compactViewport();
+      // jsdom has no native modal dialog implementation.
+      const dialog = HTMLDialogElement.prototype;
+      const { showModal, close } = dialog;
+      dialog.showModal = function () { this.open = true; };
+      dialog.close = function () { this.open = false; };
+      const view = render(<Layout />);
+      try {
+        await waitFor(() => expect(document.querySelector('header')).not.toBeNull());
+        fireEvent.click(within(document.querySelector('header')!).getByRole('button', { name: 'Cameras' }));
+        fireEvent.click(await screen.findByRole('button', { name: /X1 Carbon/ }));
+        const viewer = await screen.findByRole('dialog', { name: 'X1 Carbon' });
+        expect(viewer).toHaveClass('ws-camera-full');
+        fireEvent.click(within(viewer).getByRole('button', { name: 'Exit fullscreen' }));
+        expect(viewer.isConnected).toBe(false);
+      } finally {
+        view.unmount();
+        Object.assign(dialog, { showModal, close });
+      }
     });
   });
 

@@ -84,12 +84,14 @@ function SortableWidget({
     transition,
     opacity: isDragging ? 0.5 : 1,
   };
+  const sizeLabel = t('dashboard.sizeClickToCycle', { size: size === 1 ? '1/4' : size === 2 ? '1/2' : t('dashboard.sizeFull') });
 
   if (isHidden) return null;
 
   return (
     <div
       ref={setNodeRef}
+      data-widget={id}
       style={{
         ...style,
         gridColumn: `span ${columnSpan}`,
@@ -99,12 +101,13 @@ function SortableWidget({
       }`}
     >
       {/* Widget Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-bambu-dark-tertiary bg-bambu-dark/30">
+      <div className="dashboard-widget-head flex items-center justify-between px-4 py-3 border-b border-bambu-dark-tertiary bg-bambu-dark/30">
         <div className="flex items-center gap-2">
           <button
             {...attributes}
             {...listeners}
-            className="cursor-grab active:cursor-grabbing p-1 hover:bg-bambu-dark-tertiary rounded transition-colors"
+            aria-label={t('dashboard.dragToReorder') + ' · ' + title}
+            className="touch-none cursor-grab active:cursor-grabbing p-1 hover:bg-bambu-dark-tertiary rounded transition-colors"
             title={t('dashboard.dragToReorder')}
           >
             <GripVertical className="w-6 h-6 md:w-4 md:h-4 text-bambu-gray" />
@@ -114,8 +117,9 @@ function SortableWidget({
         <div className="flex items-center gap-1">
           <button
             onClick={onToggleSize}
+            aria-label={sizeLabel + ' · ' + title}
             className="p-1 hover:bg-bambu-dark-tertiary rounded transition-colors"
-            title={t('dashboard.sizeClickToCycle', { size: size === 1 ? '1/4' : size === 2 ? '1/2' : t('dashboard.sizeFull') })}
+            title={sizeLabel}
           >
             {size === 4 ? (
               <Minimize2 className="w-4 h-4 text-bambu-gray hover:text-white" />
@@ -125,6 +129,7 @@ function SortableWidget({
           </button>
           <button
             onClick={onToggleVisibility}
+            aria-label={t('dashboard.hideWidget') + ' · ' + title}
             className="p-1 hover:bg-bambu-dark-tertiary rounded transition-colors"
             title={t('dashboard.hideWidget')}
           >
@@ -133,7 +138,7 @@ function SortableWidget({
         </div>
       </div>
       {/* Widget Content */}
-      <div className="p-4">
+      <div className="dashboard-widget-body p-4">
         {typeof component === 'function' ? component(size) : component}
       </div>
     </div>

@@ -198,7 +198,7 @@ export function LoginForm({ onSuccess, t }: { onSuccess: () => void; t: TFunctio
                     setCaptchaBlocked(false);
                     setStep('token');
                   }}
-                  className="mt-2 text-xs text-bambu-green hover:underline flex items-center gap-1"
+                  className="ws-token-action mt-2 text-xs text-bambu-green hover:underline flex items-center gap-1"
                 >
                   <Key className="w-3 h-3" />
                   {t('profiles.login.useToken')}
@@ -236,6 +236,7 @@ export function LoginForm({ onSuccess, t }: { onSuccess: () => void; t: TFunctio
               <div>
                 <label className="block text-sm text-bambu-gray mb-1">{t('profiles.login.region')}</label>
                 <select
+                  aria-label={t('profiles.login.region')}
                   value={region}
                   onChange={(e) => setRegion(e.target.value)}
                   className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
@@ -286,6 +287,7 @@ export function LoginForm({ onSuccess, t }: { onSuccess: () => void; t: TFunctio
               <div>
                 <label className="block text-sm text-bambu-gray mb-1">{t('profiles.login.region')}</label>
                 <select
+                  aria-label={t('profiles.login.region')}
                   value={region}
                   onChange={(e) => setRegion(e.target.value)}
                   className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
@@ -314,7 +316,7 @@ export function LoginForm({ onSuccess, t }: { onSuccess: () => void; t: TFunctio
               <button
                 type="button"
                 onClick={() => setStep('token')}
-                className="text-sm text-bambu-gray hover:text-white flex items-center gap-2 transition-colors"
+                className="ws-token-action text-sm text-bambu-gray hover:text-white flex items-center gap-2 transition-colors"
               >
                 <Key className="w-4 h-4" />
                 {t('profiles.login.useToken')}
@@ -2932,7 +2934,7 @@ export function ProfilesPage() {
       </div>
 
       {/* Tab Navigation */}
-      <div className="flex border-b border-bambu-dark-tertiary mb-6">
+      <div className="ws-tabs flex border-b border-bambu-dark-tertiary mb-6">
         <button
           onClick={() => setActiveTab('cloud')}
           className={`flex items-center gap-2 px-4 py-3 text-sm font-medium transition-colors border-b-2 -mb-px ${

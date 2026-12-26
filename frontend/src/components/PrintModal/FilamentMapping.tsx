@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useOutletContext } from 'react-router-dom';
+import type { WorkspaceMode } from '../workspace/WorkspaceNavigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useExternalSlots } from '../../utils/externalSlot';
 import { Circle, Check, AlertTriangle, RefreshCw, ChevronDown, ChevronUp, Palette } from 'lucide-react';
 import { api } from '../../api/client';
 import type { SlotSpoolIdentity } from '../../api/client';
+import type { PrintSnapshot } from './usePrintSnapshots';
 import { useFilamentMapping } from '../../hooks/useFilamentMapping';
 import { effectivePreferLowest, filamentTypesCompatible, forcedColorsMatch, FTS_INLET_SIDE, normalizeColorForCompare } from '../../utils/amsHelpers';
 import { disambiguateColorNames, getColorName } from '../../utils/colors';
@@ -24,6 +27,7 @@ import { filamentName } from '../../utils/filamentScope';
  */
 export function FilamentMapping({
   printerId,
+  snapshot,
   filamentReqs,
   blockedFilaments,
   manualMappings,
@@ -41,11 +45,13 @@ export function FilamentMapping({
   archiveAmsMapping,
   nozzleRackChoice,
   onNozzleRackChoiceChange,
-}: FilamentMappingProps & { defaultExpanded?: boolean }) {
+}: FilamentMappingProps & { defaultExpanded?: boolean; snapshot?: PrintSnapshot }) {
   const { t } = useTranslation();
+  const inWorkspace = !!useOutletContext<WorkspaceMode | null>()?.active;
   const queryClient = useQueryClient();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
+  const [requestedSlot, setRequestedSlot] = useState<number | null>(null);
   // "Mapping" toggle (only shown when the archive has a saved slicer pick):
   // ON selects every slot straight from `archiveAmsMapping`, bypassing the
   // type/color auto-match entirely — same mechanism as a manual per-slot
@@ -98,10 +104,10 @@ export function FilamentMapping({
   };
 
   // Fetch printer status
-  const { data: printerStatus } = useQuery({
+  const statusQuery = useQuery({
     queryKey: ['printer-status', printerId],
     queryFn: () => api.getPrinterStatus(printerId),
-    enabled: !!printerId,
+    enabled: !snapshot && !!printerId,
   });
 
   // Settings + inventory map drive the same prefer-lowest + AMS-backup gate
@@ -109,10 +115,10 @@ export function FilamentMapping({
   // auto-suggestion could disagree with what actually gets dispatched.
   const { data: settings } = useUiSettings();
   const filamentPolicies = useFilamentPolicies();
-  const { data: inventoryRemain } = useQuery({
+  const inventoryQuery = useQuery({
     queryKey: ['printer-inventory-remain', printerId],
     queryFn: () => api.getInventoryRemain(printerId),
-    enabled: !!printerId,
+    enabled: !snapshot && !!printerId,
     staleTime: 30 * 1000,
     // Fresh on every open, cached while open. This payload now names the
     // slots, and a spool assigned moments ago would otherwise keep its old
@@ -123,6 +129,8 @@ export function FilamentMapping({
     // depend on which inventory mode you run.
     refetchOnMount: 'always',
   });
+  const printerStatus = snapshot ? snapshot.status : statusQuery.data;
+  const inventoryRemain = snapshot ? snapshot.inventory : inventoryQuery.data;
   const inventoryByTrayId = useMemo(() => {
     if (!inventoryRemain?.inventory_remain_g) return undefined;
     const map = new Map<number, number>();
@@ -315,9 +323,39 @@ export function FilamentMapping({
     return null;
   }
 
+  // The summary and picker must agree on the selected spool and any forced-color wait.
+  const describeRow = (item: typeof filamentComparison[number], idx: number) => {
+    const slotId = item.slot_id ?? 0;
+    // #1718: same sub-brand + colour resolution as FilamentOverride.
+    // Indexing is safe because ``useFilamentLabels`` mirrors the input
+    // array shape; defensive fallback covers the empty-reqs render
+    // path that shouldn't reach here anyway.
+    const { resolvedName, colorLabel } = filamentLabels[idx] ?? { resolvedName: item.type, colorLabel: getColorName(item.color) };
+    // Both sides of a colour mismatch routinely resolve to the same
+    // name -- a slicer's pure blue and a spool's navy are both "Blue" --
+    // which made the warning look like it was contradicting itself
+    // (#2941). Qualify them with their hex when the names collide.
+    const [requiredColorLabel, loadedColorLabel] = disambiguateColorNames(
+      { name: colorLabel, hex: item.color },
+      { name: item.loaded?.colorName, hex: item.loaded?.color },
+    );
+    // A forced slot the dialog filled with a spool of another colour on
+    // its own waits for its colour: the job is saved asking for it, and
+    // the scheduler will not print from that spool (#3711). Picking a
+    // slot here makes its spool the slot's filament. Judged on type and
+    // colour only, the part of the scheduler's rule a user can see.
+    const waitsForForcedColor =
+      (forceColorMatch?.[slotId] ?? false) &&
+      (!item.isManual || (keptForcedSlots?.includes(slotId) ?? false)) &&
+      !!item.loaded &&
+      !(filamentTypesCompatible(item.loaded.type, item.type) && forcedColorsMatch(item.loaded.color, item.color));
+    return { resolvedName, requiredColorLabel, loadedColorLabel, waitsForForcedColor };
+  };
+
   // Determine status indicator color
   // A blocked filament outranks every mismatch: Print is disabled for it (#3522).
-  const statusColor = blockedReqNames.length > 0
+  const blocked = blockedReqNames.length > 0 || (inWorkspace && filamentComparison.some(item => item.loaded?.blocked));
+  const statusColor = blocked
     ? '#ef4444' // red
     : hasTypeMismatch
     ? '#f97316' // orange
@@ -344,6 +382,7 @@ export function FilamentMapping({
   const handleRefresh = async () => {
     setIsRefreshing(true);
     try {
+      if (snapshot) return await snapshot.refresh();
       // Request fresh data from printer via MQTT pushall command
       await api.refreshPrinterStatus(printerId);
       // Wait a moment for printer to respond, then refetch
@@ -354,16 +393,24 @@ export function FilamentMapping({
     }
   };
 
+  const missing = inWorkspace
+    ? filamentComparison.flatMap((item, idx) => item.loaded ? [] : [{ item, idx }])
+    : [];
+  const canPickTray = loadedFilaments.some(f => !f.blocked);
   return (
-    <div className="mb-4">
+    <div className="ws-print-mapping mb-4">
       <button
         type="button"
-        onClick={() => setIsExpanded(!isExpanded)}
+        aria-expanded={isExpanded}
+        onClick={() => {
+          setRequestedSlot(null);
+          setIsExpanded(!isExpanded);
+        }}
         className="flex items-center gap-2 text-sm text-bambu-gray hover:text-white transition-colors w-full"
       >
         <Circle className="w-4 h-4" fill={statusColor} stroke="none" />
         <span>{plateLabel ? `${t('printModal.filamentMapping')} — ${plateLabel}` : t('printModal.filamentMapping')}</span>
-        {blockedReqNames.length > 0 ? (
+        {blocked ? (
           <span className="text-xs text-red-700 dark:text-red-400">({t('printModal.statusBlocked')})</span>
         ) : hasTypeMismatch ? (
           <span className="text-xs text-orange-700 dark:text-orange-400">({t('printModal.statusTypeNotFound')})</span>
@@ -377,7 +424,76 @@ export function FilamentMapping({
         ) : (
           <ChevronDown className="w-4 h-4 ml-auto" />
         )}
+        {inWorkspace && !isExpanded && filamentComparison.some(item => item.loaded) && (
+          <span className="ws-print-trays">
+            {filamentComparison.map((item, idx) => {
+              const { loaded } = item;
+              // Missing slots get their own keyboard target below the disclosure.
+              if (!loaded) return null;
+              const { resolvedName, requiredColorLabel, loadedColorLabel, waitsForForcedColor } = describeRow(item, idx);
+              const remaining = trayRemainingWeightMap.get(loaded.globalTrayId);
+              const color = displayHex(loaded.color);
+              const colorName = item.status === 'match' ? loaded.colorName : loadedColorLabel;
+              const needed = Number((item.used_grams * quantity).toFixed(1));
+              return (
+                <span key={idx} className="ws-print-tray">
+                  <span>
+                    <i style={{ backgroundColor: item.color }} />
+                    <span>{resolvedName}{item.status !== 'match' && ` · ${requiredColorLabel}`}</span>
+                    {needed > 0 && <strong>{needed} g</strong>}
+                  </span>
+                  <span aria-hidden>→</span>
+                  <span title={color ?? undefined}>
+                    {color && <i style={{ backgroundColor: color }} />}
+                    <span>
+                      <strong>{loaded.label}</strong> {loaded.spoolName || loaded.traySubBrands || loaded.type}
+                      {colorName && ` · ${colorName}`}
+                      {remaining != null && (
+                        <span className="inline-block ml-1 max-w-full">{t('printModal.slotRemainingShort', { grams: remaining })}</span>
+                      )}
+                    </span>
+                  </span>
+                  {loaded.blocked && <small className="text-red-700 dark:text-red-400">{blockedSlotReason(loaded)}</small>}
+                  {waitsForForcedColor && (
+                    <small className="text-yellow-700 dark:text-yellow-400">
+                      {t('printModal.forcedColorStandIn', { color: requiredColorLabel })}
+                    </small>
+                  )}
+                </span>
+              );
+            })}
+          </span>
+        )}
       </button>
+
+      {!isExpanded && missing.map(({ item, idx }) => {
+        const { resolvedName, requiredColorLabel } = describeRow(item, idx);
+        const needed = Number((item.used_grams * quantity).toFixed(1));
+        return (
+          <button
+            key={idx}
+            type="button"
+            className="ws-print-tray ws-print-missing"
+            aria-haspopup={canPickTray ? 'listbox' : undefined}
+            onClick={() => {
+              setRequestedSlot(idx);
+              setIsExpanded(true);
+            }}
+          >
+            <span>
+              <i style={{ backgroundColor: item.color }} />
+              <span>{resolvedName} · {requiredColorLabel}</span>
+              {needed > 0 && <strong>{needed} g</strong>}
+            </span>
+            <span aria-hidden>→</span>
+            <strong>{canPickTray ? t('printModal.selectSlot') : t('queueTodo.kind.loadFilament')}</strong>
+          </button>
+        );
+      })}
+
+      {inWorkspace && !isExpanded && isBudgetInsufficient && (
+        <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-400">{t('printModal.insufficientBudget')}</p>
+      )}
 
       {/* Outside the collapsible part: the panel starts collapsed, and this is
           the reason the submit button is disabled (#3522). */}
@@ -391,11 +507,16 @@ export function FilamentMapping({
       {isExpanded && (
         <div className="mt-2 bg-bambu-dark rounded-lg p-3 space-y-2">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-xs text-bambu-gray">{t('printModal.clickToChangeSlot')}</span>
+            <span className="text-xs text-bambu-gray">
+              {missing.length > 0
+                ? <>{t('queueTodo.kind.loadFilament')} · {Array.from(new Set(missing.map(({ item }) => item.type))).join(', ')} →</>
+                : t('printModal.clickToChangeSlot')}
+            </span>
             <div className="flex items-center gap-1.5">
               {archiveAmsMapping && (
                 <button
                   type="button"
+                  aria-pressed={usingArchiveMapping}
                   onClick={toggleArchiveMapping}
                   title={t('printModal.useArchiveMappingTooltip')}
                   className={`flex items-center gap-1 px-2 py-0.5 text-xs rounded border transition-colors ${
@@ -411,8 +532,9 @@ export function FilamentMapping({
               <button
                 type="button"
                 onClick={handleRefresh}
+                autoFocus={requestedSlot !== null && !canPickTray}
                 className="flex items-center gap-1 px-2 py-0.5 text-xs rounded border border-bambu-gray/30 hover:border-bambu-gray hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray hover:text-white"
-                disabled={isRefreshing}
+                disabled={isRefreshing || snapshot?.isLoading}
               >
                 <RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />
                 <span>{t('printModal.reRead')}</span>
@@ -431,29 +553,7 @@ export function FilamentMapping({
             // scheduler honors the flag in both modes; only the UI was missing.
             const slotId = item.slot_id ?? 0;
             const canForceMatch = slotId > 0 && onForceColorMatchChange != null;
-            // #1718: same sub-brand + colour resolution as FilamentOverride.
-            // Indexing is safe because ``useFilamentLabels`` mirrors the input
-            // array shape; defensive fallback covers the empty-reqs render
-            // path that shouldn't reach here anyway.
-            const { resolvedName, colorLabel } = filamentLabels[idx] ?? { resolvedName: item.type, colorLabel: getColorName(item.color) };
-            // Both sides of a colour mismatch routinely resolve to the same
-            // name -- a slicer's pure blue and a spool's navy are both "Blue" --
-            // which made the warning look like it was contradicting itself
-            // (#2941). Qualify them with their hex when the names collide.
-            const [requiredColorLabel, loadedColorLabel] = disambiguateColorNames(
-              { name: colorLabel, hex: item.color },
-              { name: item.loaded?.colorName, hex: item.loaded?.color },
-            );
-            // A forced slot the dialog filled with a spool of another colour on
-            // its own waits for its colour: the job is saved asking for it, and
-            // the scheduler will not print from that spool (#3711). Picking a
-            // slot here makes its spool the slot's filament. Judged on type and
-            // colour only, the part of the scheduler's rule a user can see.
-            const waitsForForcedColor =
-              (forceColorMatch?.[slotId] ?? false) &&
-              (!item.isManual || (keptForcedSlots?.includes(slotId) ?? false)) &&
-              !!item.loaded &&
-              !(filamentTypesCompatible(item.loaded.type, item.type) && forcedColorsMatch(item.loaded.color, item.color));
+            const { resolvedName, requiredColorLabel, loadedColorLabel, waitsForForcedColor } = describeRow(item, idx);
             return (
             <div key={idx} className="space-y-1">
               {/*
@@ -546,6 +646,8 @@ export function FilamentMapping({
                   not silent.
                 */}
                 <SlotPicker
+                  openOnMount={requestedSlot === idx && !item.loaded && canPickTray}
+                  disabled={inWorkspace && !canPickTray && !item.loaded}
                   value={item.loaded?.globalTrayId != null ? String(item.loaded.globalTrayId) : ''}
                   onChange={(next) => handleSlotChange(slotId, next)}
                   placeholder={`-- ${t('printModal.selectSlot')} --`}

@@ -18,7 +18,11 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   ta.value = text;
   ta.style.position = 'fixed';
   ta.style.opacity = '0';
-  document.body.appendChild(ta);
+  // A native modal makes the rest of the body inert. The legacy selection
+  // path (including a local HTTP address) must live inside the active modal.
+  const trigger = document.activeElement;
+  const modal = trigger?.closest('dialog[open]');
+  (modal ?? document.body).appendChild(ta);
   try {
     ta.select();
     return document.execCommand('copy');
@@ -26,6 +30,7 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
     return false;
   } finally {
     if (ta.parentNode) ta.parentNode.removeChild(ta);
+    if (modal && trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
   }
 }
 

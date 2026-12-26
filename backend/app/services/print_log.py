@@ -16,6 +16,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.print_log import INCLUDE_OPEN_RUNS, RUN_OPEN, PrintLogEntry
+from backend.app.services.workshop import bind_run
 from backend.app.utils.local_time import utcnow_naive
 
 logger = logging.getLogger(__name__)
@@ -222,6 +223,7 @@ async def write_log_entry(
             (entry.filament_used_grams or 0.0) - counted_grams,
         )
     await db.flush()
+    await bind_run(db, entry)
     if archive_id is not None:
         await mirror_latest_run(db, archive_id)
     return entry
@@ -566,6 +568,7 @@ async def open_run(
     )
     db.add(entry)
     await db.flush()
+    await bind_run(db, entry)
     return entry
 
 

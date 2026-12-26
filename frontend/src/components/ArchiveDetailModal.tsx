@@ -1,17 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { MixedFilamentList } from './MixedFilamentList';
 import {
+  Archive,
+  ArrowUp,
   Box,
   Camera,
   ChevronDown,
   ChevronRight,
+  CircleAlert,
   Cog,
   Download,
   ExternalLink,
   Film,
+  History,
+  Layers,
   Loader2,
   MoreHorizontal,
   Package,
@@ -32,6 +37,8 @@ import { ConfirmModal } from './ConfirmModal';
 import { ConfirmOutcomeDialog } from './ConfirmOutcomeDialog';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 import { EditArchiveModal } from './EditArchiveModal';
+import { FinishedModelPreview } from './FinishedModelPreview';
+import { ModelThumbnail } from './ModelThumbnail';
 import { PhotoGalleryModal } from './PhotoGalleryModal';
 import { PrintModal } from './PrintModal';
 import { SliceModal } from './SliceModal';
@@ -40,12 +47,19 @@ import { TimelapseViewer } from './TimelapseViewer';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { useUiSettings } from '../hooks/useUiSettings';
+import { normalizeColor } from '../utils/amsHelpers';
 import { getCurrencySymbol } from '../utils/currency';
 import { formatDateTime, formatDuration, type TimeFormat } from '../utils/date';
 import { formatFileSize } from '../utils/file';
 import { invalidateArchiveAndProjectViews } from '../utils/projectQueries';
 import { isSlicedFile, openInSlicerWithToken, resolveDesktopSlicer } from '../utils/slicer';
 import { verdictSourceKey } from '../utils/verdictSource';
+import type { WorkspaceMode } from './workspace/WorkspaceNavigation';
+import './archiveDetailWorkspace.css';
+
+function scrollBehavior(personal: boolean): ScrollBehavior {
+  return personal && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+}
 
 const RUN_STATUS_CLASSES: Record<string, string> = {
   completed: 'bg-bambu-green/20 text-bambu-green',
@@ -93,6 +107,7 @@ function estimateDelta(seconds: number, estimate: number): string {
  */
 export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; onClose: () => void }) {
   const { t } = useTranslation();
+  const personal = !!useOutletContext<WorkspaceMode | null>()?.active;
   const [searchParams] = useSearchParams();
   const highlightRun = Number(searchParams.get('run')) || null;
   const navigate = useNavigate();
@@ -107,6 +122,7 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
   const [showEdit, setShowEdit] = useState(false);
   // The plate a reprint starts on: the archive's, a plate card's or a print's.
   const [reprintPlate, setReprintPlate] = useState<number | null | undefined>(undefined);
+  const [previewPlate, setPreviewPlate] = useState<number | null | undefined>(undefined);
   const [showSlice, setShowSlice] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
   const [deletePurgeStats, setDeletePurgeStats] = useState(false);
@@ -129,7 +145,7 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
     queryFn: () => api.getArchiveRuns(archiveId),
     enabled: archive != null && archive.id === archiveId,
   });
-  const { data: platesData } = useQuery({
+  const { data: platesData, isLoading: platesLoading } = useQuery({
     queryKey: ['archive-plates', archiveId],
     queryFn: () => api.getArchivePlates(archiveId),
     enabled: archive != null && archive.id === archiveId,
@@ -144,7 +160,8 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
 
   // Escape closes the archive, unless it closes a dialog opened from it first.
   const childOpen =
-    showEdit || reprintPlate !== undefined || showSlice || showDelete || confirmRun != null || media != null || menu != null;
+    showEdit || reprintPlate !== undefined || previewPlate !== undefined || showSlice || showDelete ||
+    confirmRun != null || media != null || menu != null;
   useEffect(() => {
     if (childOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -182,11 +199,19 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
 
   const printsRef = useRef<HTMLElement | null>(null);
   const highlightRef = useRef<HTMLDivElement | null>(null);
+  // The plate cards precede the prints. Wait for them to settle before
+  // positioning a linked run, and don't steal focus on a notes refresh.
+  const linkedRunReady = archive?.id === archiveId && (!personal || !platesLoading) && runs.some((r) => r.id === highlightRun);
   useEffect(() => {
-    if (highlightRun && runs.some((r) => r.id === highlightRun)) {
-      highlightRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-    }
-  }, [highlightRun, runs]);
+    if (!highlightRun || !linkedRunReady) return;
+    if (personal) highlightRef.current?.querySelector('button')?.focus({ preventScroll: true });
+    highlightRef.current?.scrollIntoView?.({ behavior: scrollBehavior(personal), block: personal ? 'start' : 'center' });
+  }, [highlightRun, linkedRunReady, personal]);
+
+  const showHistory = () => {
+    if (personal) printsRef.current?.focus({ preventScroll: true });
+    printsRef.current?.scrollIntoView?.({ behavior: scrollBehavior(personal), block: 'start' });
+  };
 
   const deleteMutation = useMutation({
     mutationFn: (purgeStats: boolean) => api.deleteArchive(archiveId, purgeStats),
@@ -200,7 +225,7 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
 
   if (archiveQuery.isLoading) {
     return (
-      <ModalShell onClose={onClose} label={t('nav.archives')}>
+      <ModalShell personal={personal} onClose={onClose} label={t('nav.archives')}>
         <div className="flex justify-center p-16">
           <Loader2 className="w-8 h-8 text-bambu-gray animate-spin" />
         </div>
@@ -212,7 +237,7 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
     // else (a server error, a lost connection) can be tried again.
     const missing = archiveQuery.error instanceof ApiError && archiveQuery.error.status === 404;
     return (
-      <ModalShell onClose={onClose} label={t('nav.archives')}>
+      <ModalShell personal={personal} onClose={onClose} label={t('nav.archives')}>
         <div className="py-12 flex flex-col items-center gap-3 text-bambu-gray">
           <p>{missing || !archiveQuery.error ? t('archivePage.notFound') : t('archivePage.loadFailed')}</p>
           {!missing && archiveQuery.error && (
@@ -226,6 +251,10 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
   }
 
   const name = archive.print_name || archive.filename;
+  const cover = archive.thumbnail_path ? api.getArchiveThumbnail(archive.id) : null;
+  const openPreview = archive.file_path || archive.source_3mf_path || cover
+    ? () => setPreviewPlate(archive.plate_id ?? null)
+    : undefined;
   const canUpdate = canModify('archives', 'update', archive.created_by_id);
   const canDelete = canModify('archives', 'delete', archive.created_by_id);
   // Only a sliced file prints; a source file is sliced first, as on its card.
@@ -245,6 +274,7 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
     : useSlicerApi && !canModify('archives', 'reprint', archive.created_by_id)
       ? t('archives.permission.noReprint')
       : undefined;
+  const primaryBlocked = printable ? printBlocked : sliceBlocked;
   // A video no print of the list holds is of one logged before prints kept
   // their own: the file's, offered in the actions menu.
   const fileVideo = archive.timelapse_path && !runs.some((r) => r.timelapse_path === archive.timelapse_path);
@@ -272,9 +302,9 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
     .join(' · ');
   const subtitle = [
     archive.print_name && archive.filename !== archive.print_name ? archive.filename : null,
-    archive.sliced_for_model ? t('archivePage.slicedFor', { model: archive.sliced_for_model }) : null,
-    archive.nozzle_diameter ? `${archive.nozzle_diameter} mm` : null,
-    archive.bed_type,
+    !personal && archive.sliced_for_model ? t('archivePage.slicedFor', { model: archive.sliced_for_model }) : null,
+    !personal && archive.nozzle_diameter ? `${archive.nozzle_diameter} mm` : null,
+    !personal && archive.bed_type,
   ].filter(Boolean);
 
   const slice = () => {
@@ -291,11 +321,16 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
   };
 
   const menuItems: ContextMenuItem[] = [
-    {
+    ...(openPreview ? [{
       label: t('archivePage.preview'),
       icon: <Box className="w-4 h-4" />,
+      onClick: openPreview,
+    }] : []),
+    ...(printable ? [{
+      label: t('modelViewer.toolpath'),
+      icon: <Layers className="w-4 h-4" />,
       onClick: () => navigate(`/gcode-viewer?archive=${archive.id}`),
-    },
+    }] : []),
     {
       label: t('archivePage.download'),
       icon: <Download className="w-4 h-4" />,
@@ -347,20 +382,22 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
   ].filter((f): f is { label: string; value: string } => f !== null);
 
   return (
-    <ModalShell onClose={onClose} label={name}>
-      <header className="flex flex-col md:flex-row md:flex-wrap gap-6 items-start pr-10" data-testid="archive-header">
+    <ModalShell personal={personal} onClose={onClose} label={name} onHistory={showHistory} childOpen={childOpen}>
+      <header className="ws-ad-header flex flex-col md:flex-row md:flex-wrap gap-6 items-start pr-10" data-testid="archive-header">
         <ThumbnailHoverPreview
-          src={archive.thumbnail_path ? api.getArchiveThumbnail(archive.id) : null}
+          src={cover}
           size={480}
-          className="w-full sm:w-56 aspect-[4/3] rounded-lg bg-bambu-dark overflow-hidden flex items-center justify-center shrink-0"
+          className="ws-ad-cover w-full sm:w-56 aspect-[4/3] rounded-lg bg-bambu-dark overflow-hidden flex items-center justify-center shrink-0"
         >
-          {archive.thumbnail_path ? (
-            <img src={api.getArchiveThumbnail(archive.id)} alt={name} className="w-full h-full object-contain" />
-          ) : (
-            <Package className="w-16 h-16 text-bambu-gray/50" />
-          )}
+          <ModelThumbnail name={name} onPreview={openPreview} className="w-full h-full grid place-items-center">
+            {cover ? (
+              <img src={cover} alt={name} className="w-full h-full object-contain" />
+            ) : (
+              <Package className="w-16 h-16 text-bambu-gray/50" />
+            )}
+          </ModelThumbnail>
         </ThumbnailHoverPreview>
-        <div className="flex-[999_1_24rem] min-w-0 space-y-3">
+        <div className="ws-ad-info flex-[999_1_24rem] min-w-0 space-y-3">
           <h2 id="archive-modal-title" className="text-2xl font-bold text-white break-words min-w-0">
             {name}
           </h2>
@@ -378,7 +415,7 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
               )}
             </p>
           )}
-          <div className="flex flex-wrap gap-2 text-sm">
+          <div className="ws-ad-summary flex flex-wrap gap-2 text-sm">
             {plates.length > 1 && <Chip>{t('archivePage.platesCount', { count: plates.length })}</Chip>}
             <Chip>{t('archivePage.printsCount', { count: archive.run_count ?? 0 })}</Chip>
             {goodCount > 0 && (
@@ -394,13 +431,13 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
             {estimate && <Chip>{t('archivePage.estimate', { value: estimate })}</Chip>}
           </div>
           {archive.notes && (
-            <div className="flex gap-2 text-sm text-bambu-gray-light bg-bambu-dark rounded-lg p-3">
+            <div className="ws-ad-note flex gap-2 text-sm text-bambu-gray-light bg-bambu-dark rounded-lg p-3">
               <StickyNote className="w-4 h-4 shrink-0 mt-0.5 text-bambu-gray" />
               <p className="whitespace-pre-wrap break-words">{archive.notes}</p>
             </div>
           )}
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="ws-ad-actions flex flex-wrap gap-2">
           {printable && (
             <Button onClick={() => setReprintPlate(archive.plate_id)} disabled={!canReprint} title={printBlocked}>
               <Printer className="w-4 h-4" />
@@ -457,12 +494,18 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
             />
           )}
         </div>
+        {personal && primaryBlocked && (
+          <p className="ws-ad-blocked">
+            <CircleAlert aria-hidden="true" />
+            {primaryBlocked}
+          </p>
+        )}
       </header>
 
       <Section title={t('archivePage.fileTitle')}>
         <Card>
           <CardContent className="p-4">
-            <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-3 text-sm">
+            <dl className="ws-ad-facts grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-3 text-sm">
               {fileFacts.map((fact) => (
                 <div key={fact.label} className="min-w-0">
                   <dt className="text-bambu-gray">{fact.label}</dt>
@@ -498,7 +541,7 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
 
       {plates.length > 1 && (
         <Section title={t('archivePage.plates')}>
-          <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,20rem),1fr))] gap-4">
+          <ul className="ws-ad-plates grid grid-cols-[repeat(auto-fill,minmax(min(100%,20rem),1fr))] gap-4">
             {plates.map((plate) => (
               <PlateCard
                 key={plate.index}
@@ -510,10 +553,11 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
                 onMedia={setMedia}
                 mediaOf={mediaOf}
                 name={name}
+                onPreview={() => setPreviewPlate(plate.index)}
                 onPrint={() => setReprintPlate(plate.index)}
                 onShowPrints={() => {
                   setPlateFilter(plate.index);
-                  printsRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+                  showHistory();
                 }}
               />
             ))}
@@ -521,7 +565,7 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
         </Section>
       )}
 
-      <section ref={printsRef} className="space-y-3 scroll-mt-4">
+      <section ref={printsRef} tabIndex={personal ? -1 : undefined} aria-label={personal ? t('archivePage.printsTitle') : undefined} className="ws-ad-history space-y-3 scroll-mt-4">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="mr-3 text-sm font-semibold uppercase tracking-wider text-bambu-gray">{t('archivePage.printsTitle')}</h3>
           {plates.length > 1 &&
@@ -558,7 +602,7 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
         ) : shownRuns.length === 0 ? (
           <p className="text-sm text-bambu-gray italic">{t('archivePage.noPrintsOfPlate')}</p>
         ) : (
-          <div className="rounded-lg border border-bambu-dark-tertiary bg-bambu-dark-secondary">
+          <div className="ws-ad-runs rounded-lg border border-bambu-dark-tertiary bg-bambu-dark-secondary">
             <div>
               <div
                 className={`hidden ${showPlate ? ROW_COLUMNS_WITH_PLATE : ROW_COLUMNS} gap-3 px-4 py-3 text-xs uppercase tracking-wide text-bambu-gray border-b border-bambu-dark-tertiary`}
@@ -575,6 +619,7 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
               {shownRuns.map((run) => (
                 <RunRow
                   key={run.id}
+                  personal={personal}
                   run={run}
                   archiveId={archive.id}
                   name={name}
@@ -600,6 +645,18 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
       </section>
 
       {showEdit && <EditArchiveModal archive={archive} onClose={() => setShowEdit(false)} />}
+      {previewPlate !== undefined && (
+        <FinishedModelPreview
+          source="archive"
+          id={archive.id}
+          title={name}
+          plateId={previewPlate}
+          thumbnailUrl={previewPlate != null && plates.length > 1
+            ? api.getArchivePlateThumbnail(archive.id, previewPlate)
+            : cover}
+          onClose={() => setPreviewPlate(undefined)}
+        />
+      )}
       {reprintPlate !== undefined && (
         <PrintModal
           mode="create"
@@ -685,11 +742,38 @@ export function ArchiveDetailModal({ archiveId, onClose }: { archiveId: number; 
 }
 
 /** The overlay and panel; a click on the overlay outside the panel closes it. */
-function ModalShell({ onClose, label, children }: { onClose: () => void; label: string; children: React.ReactNode }) {
+function ModalShell({ onClose, label, children, personal, onHistory, childOpen }: {
+  onClose: () => void;
+  label: string;
+  children: React.ReactNode;
+  personal: boolean;
+  onHistory?: () => void;
+  childOpen?: boolean;
+}) {
   const { t } = useTranslation();
+  const panel = useRef<HTMLDivElement>(null);
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    if (!personal) return;
+    const trigger = document.activeElement;
+    panel.current?.focus({ preventScroll: true });
+    return () => {
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, [personal]);
+  const close = (
+    <button
+      type="button"
+      onClick={onClose}
+      aria-label={t('archivePage.close')}
+      className="ws-ad-close absolute top-3 right-3 p-2 rounded-lg text-bambu-gray hover:text-white hover:bg-bambu-dark-tertiary transition-colors"
+    >
+      <X className="w-5 h-5" />
+    </button>
+  );
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 flex items-start justify-center p-2 sm:p-4 overflow-y-auto"
+      className="ws-ad-backdrop fixed inset-0 z-50 bg-black/60 flex items-start justify-center p-2 sm:p-4 overflow-y-auto"
       onMouseDown={(e) => {
         // The overlay scrolls a tall archive: a press on its scrollbar
         // (right of its content box) scrolls rather than closes.
@@ -698,19 +782,49 @@ function ModalShell({ onClose, label, children }: { onClose: () => void; label: 
       data-testid="archive-modal-backdrop"
     >
       <div
+        ref={panel}
         role="dialog"
         aria-modal="true"
         aria-label={label}
-        className="relative w-full max-w-[1600px] min-w-0 my-auto bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl shadow-2xl p-4 md:p-6 space-y-7"
+        tabIndex={personal ? -1 : undefined}
+        onScroll={personal ? e => setScrolled(e.currentTarget.scrollTop > 100) : undefined}
+        onKeyDown={e => {
+          if (!personal || childOpen || e.key !== 'Tab' || e.defaultPrevented) return;
+          const controls = e.currentTarget.querySelectorAll<HTMLElement>('button:enabled, textarea:enabled, a[href]');
+          const first = controls[0];
+          const last = controls[controls.length - 1];
+          if (e.target === e.currentTarget || e.target === (e.shiftKey ? first : last)) {
+            e.preventDefault();
+            (e.shiftKey ? last : first)?.focus();
+          }
+        }}
+        className="ws-ad-panel relative w-full max-w-[1600px] min-w-0 my-auto bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl shadow-2xl p-4 md:p-6 space-y-7"
       >
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={t('archivePage.close')}
-          className="absolute top-3 right-3 p-2 rounded-lg text-bambu-gray hover:text-white hover:bg-bambu-dark-tertiary transition-colors"
-        >
-          <X className="w-5 h-5" />
-        </button>
+        {personal ? (
+          <div className="ws-ad-bar">
+            {scrolled && onHistory ? (
+              <button
+                type="button"
+                className="ws-ad-return"
+                aria-label={`${t('archivePage.fileTitle')} · ${label}`}
+                onClick={() => {
+                  panel.current?.focus({ preventScroll: true });
+                  panel.current?.scrollTo({ top: 0, behavior: scrollBehavior(personal) });
+                }}
+              >
+                <ArrowUp /><span className="truncate">{label}</span>
+              </button>
+            ) : (
+              <span><Archive />{t('nav.archives')}</span>
+            )}
+            {onHistory && (
+              <button type="button" onClick={onHistory} className="ws-ad-jump">
+                <History />{t('archivePage.printsTitle')}
+              </button>
+            )}
+            {close}
+          </div>
+        ) : close}
         {children}
       </div>
     </div>
@@ -739,6 +853,7 @@ function PlateCard({
   onMedia,
   mediaOf,
   name,
+  onPreview,
   onPrint,
   onShowPrints,
 }: {
@@ -750,6 +865,7 @@ function PlateCard({
   onMedia: (media: Media) => void;
   mediaOf: (run: PrintLogEntry) => RunMedia;
   name: string;
+  onPreview: () => void;
   onPrint: () => void;
   onShowPrints: () => void;
 }) {
@@ -784,11 +900,13 @@ function PlateCard({
               size={400}
               className="w-28 h-28 rounded-lg bg-bambu-dark overflow-hidden flex items-center justify-center"
             >
-              {plate.has_thumbnail ? (
-                <img src={api.getArchivePlateThumbnail(archiveId, plate.index)} alt={label} className="w-full h-full object-contain" />
-              ) : (
-                <Package className="w-8 h-8 text-bambu-gray/50" />
-              )}
+              <ModelThumbnail name={label} onPreview={onPreview} className="w-full h-full grid place-items-center">
+                {plate.has_thumbnail ? (
+                  <img src={api.getArchivePlateThumbnail(archiveId, plate.index)} alt={label} className="w-full h-full object-contain" />
+                ) : (
+                  <Package className="w-8 h-8 text-bambu-gray/50" />
+                )}
+              </ModelThumbnail>
             </ThumbnailHoverPreview>
             {photos.length > 0 && (
               <button
@@ -866,6 +984,7 @@ function PlateCard({
 }
 
 function RunRow({
+  personal,
   run,
   archiveId,
   name,
@@ -884,6 +1003,7 @@ function RunRow({
   onReprint,
   onMedia,
 }: {
+  personal: boolean;
   run: PrintLogEntry;
   archiveId: number;
   name: string;
@@ -959,15 +1079,15 @@ function RunRow({
     <div
       ref={itemRef}
       data-testid={`archive-run-${run.id}`}
-      className={`border-b border-bambu-dark-tertiary last:border-b-0 ${highlighted ? 'ring-2 ring-inset ring-bambu-green' : ''}`}
+      className={`ws-ad-run border-b border-bambu-dark-tertiary last:border-b-0 ${highlighted ? 'ring-2 ring-inset ring-bambu-green' : ''}`}
     >
       <div
         onClick={onToggle}
-        className={`flex flex-wrap gap-x-4 gap-y-1.5 ${showPlate ? ROW_COLUMNS_WITH_PLATE : ROW_COLUMNS} xl:gap-3 px-4 py-3 items-center text-sm text-white cursor-pointer ${
+        className={`ws-ad-row flex flex-wrap gap-x-4 gap-y-1.5 ${showPlate ? ROW_COLUMNS_WITH_PLATE : ROW_COLUMNS} xl:gap-3 px-4 py-3 items-center text-sm text-white cursor-pointer ${
           open ? 'bg-bambu-dark-tertiary/60' : 'hover:bg-bambu-dark-tertiary/30'
         }`}
       >
-        <span className="min-w-0 basis-full xl:basis-auto">
+        <span className="ws-ad-date min-w-0 basis-full xl:basis-auto">
           <button
             type="button"
             aria-expanded={open}
@@ -988,7 +1108,7 @@ function RunRow({
         <span className="truncate">
           {run.printer_name || t('archivePage.noPrinter')}
         </span>
-        <span className="flex flex-wrap items-center gap-1.5">
+        <span className="ws-ad-result flex flex-wrap items-center gap-1.5">
           <span className={`text-xs px-2 py-0.5 rounded font-medium ${RUN_STATUS_CLASSES[run.status] ?? 'bg-bambu-dark text-bambu-gray'}`}>
             {t(`archives.runLog.status.${run.status}`, { defaultValue: run.status })}
           </span>
@@ -1026,17 +1146,21 @@ function RunRow({
             </button>
           )}
         </span>
-        <span>{time}</span>
-        <span>{grams}</span>
-        <span>{run.cost != null ? `${currency}${run.cost.toFixed(2)}` : '—'}</span>
-        <span className="flex items-center gap-2 min-w-0 text-bambu-gray-light" data-testid="run-filament">
+        <span data-missing={!duration || undefined}>{time}</span>
+        <span data-missing={run.filament_used_grams == null || undefined}>{grams}</span>
+        <span data-missing={run.cost == null || undefined}>{run.cost != null ? `${currency}${run.cost.toFixed(2)}` : '—'}</span>
+        <span
+          className="ws-ad-material flex items-center gap-2 min-w-0 text-bambu-gray-light"
+          data-testid="run-filament"
+          data-missing={(!colors.length && !types.length) || undefined}
+        >
           {colors.length > 0 && (
             <span className="flex items-center gap-0.5 flex-wrap shrink-0">
               {colors.map((color, i) => (
                 <span
                   key={i}
                   className="w-3 h-3 rounded-full border border-black/20"
-                  style={{ backgroundColor: color.startsWith('#') ? color : undefined }}
+                  style={{ backgroundColor: personal ? normalizeColor(color) : color.startsWith('#') ? color : undefined }}
                   title={color}
                 />
               ))}
@@ -1047,7 +1171,7 @@ function RunRow({
       </div>
 
       {open && (
-        <div id={detailsId} className="px-4 pt-2 pb-5 bg-bambu-dark/60 flex flex-wrap gap-6">
+        <div id={detailsId} className="ws-ad-details px-4 pt-2 pb-5 bg-bambu-dark/60 flex flex-wrap gap-6">
           {(media.video || media.photos.length > 0) && (
             <div className="flex flex-wrap gap-2.5">
               {media.photos.slice(0, 3).map((photo) => (
@@ -1076,9 +1200,9 @@ function RunRow({
 
           <dl className="flex-[1_1_22rem] grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm">
             <dt className="text-bambu-gray">{t('archivePage.startedEnded')}</dt>
-            <dd className="text-white">
-              {formatDateTime(run.started_at || run.created_at, timeFormat)}
-              {run.completed_at && ` – ${formatDateTime(run.completed_at, timeFormat)}`}
+            <dd className="ws-ad-times text-white">
+              <time dateTime={run.started_at || run.created_at}>{formatDateTime(run.started_at || run.created_at, timeFormat)}</time>
+              {run.completed_at && <> – <time dateTime={run.completed_at}>{formatDateTime(run.completed_at, timeFormat)}</time></>}
             </dd>
             {run.energy_kwh != null && (
               <>
@@ -1140,7 +1264,7 @@ function RunRow({
             </dd>
           </dl>
 
-          <div className="flex flex-col gap-2">
+          <div className="ws-ad-run-actions flex flex-col gap-2">
             {run.status === 'completed' && (
               <Button
                 size="sm"

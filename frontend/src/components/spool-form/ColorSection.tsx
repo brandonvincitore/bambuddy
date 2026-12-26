@@ -31,6 +31,7 @@ function normalizeExtraColorsInput(raw: string): { value: string; invalid: strin
 }
 
 export function ColorSection({
+  personal,
   formData,
   updateField,
   recentColors,
@@ -241,6 +242,7 @@ export function ColorSection({
                     ? 'border-bambu-green ring-1 ring-bambu-green/30 scale-110'
                     : 'border-bambu-dark-tertiary'
                 }`}
+                aria-pressed={personal ? isSelected(color.hex) : undefined}
                 style={swatchStyle(color.hex)}
                 title={color.name}
               />
@@ -255,6 +257,7 @@ export function ColorSection({
         <input
           type="text"
           className="w-full pl-9 pr-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm placeholder:text-bambu-gray/50 focus:outline-none focus:border-bambu-green"
+          aria-label={personal ? t('inventory.searchColors') : undefined}
           placeholder={t('inventory.searchColors')}
           value={colorSearch}
           onChange={(e) => setColorSearch(e.target.value)}
@@ -265,7 +268,7 @@ export function ColorSection({
       {showCatalogSection ? (
         /* Catalog colors matching selected brand/material */
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-xs text-bambu-gray">
+          <div className="ws-spool-editor-palette-tools flex items-center justify-between text-xs text-bambu-gray">
             <span>
               {colorSearch
                 ? t('inventory.searchResults')
@@ -323,6 +326,7 @@ export function ColorSection({
                     ? 'border-bambu-green ring-1 ring-bambu-green/30 scale-110'
                     : 'border-bambu-dark-tertiary'
                 }`}
+                aria-pressed={personal ? isSelected(color.hex) : undefined}
                 style={swatchStyle(color.hex)}
                 title={
                   color.manufacturer && color.material
@@ -349,7 +353,7 @@ export function ColorSection({
       ) : (
         /* Fallback: hardcoded color palette (no brand/material selected or no catalog matches) */
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-xs text-bambu-gray">
+          <div className="ws-spool-editor-palette-tools flex items-center justify-between text-xs text-bambu-gray">
             <span>{colorSearch ? t('inventory.searchResults') : (showAllColors ? t('inventory.allColors') : t('inventory.commonColors'))}</span>
             {!colorSearch && (
               <span className="flex items-center gap-3">
@@ -391,6 +395,7 @@ export function ColorSection({
                     ? 'border-bambu-green ring-1 ring-bambu-green/30 scale-110'
                     : 'border-bambu-dark-tertiary'
                 }`}
+                aria-pressed={personal ? isSelected(color.hex) : undefined}
                 style={swatchStyle(color.hex)}
                 title={color.name}
               >
@@ -407,10 +412,10 @@ export function ColorSection({
       )}
 
       {/* Manual Color Input */}
-      <div className="grid grid-cols-2 gap-3">
+      <div className="ws-spool-editor-rgb grid grid-cols-2 gap-3">
         <div>
-          <label className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.colorName')}</label>
-          <input
+          <label htmlFor={personal ? 'spool-color-name' : undefined} className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.colorName')}</label>
+          <input id={personal ? 'spool-color-name' : undefined}
             type="text"
             className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm placeholder:text-bambu-gray/50 focus:outline-none focus:border-bambu-green"
             placeholder={t('inventory.colorNamePlaceholder')}
@@ -419,11 +424,11 @@ export function ColorSection({
           />
         </div>
         <div>
-          <label className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.hexColor')}</label>
+          <label htmlFor={personal ? 'spool-hex' : undefined} className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.hexColor')}</label>
           <div className="flex gap-2">
             <div className="relative flex-1">
               <span className="absolute left-3 top-1/2 -translate-y-1/2 text-bambu-gray">#</span>
-              <input
+              <input id={personal ? 'spool-hex' : undefined}
                 type="text"
                 className="w-full pl-7 pr-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm font-mono uppercase focus:outline-none focus:border-bambu-green"
                 placeholder="RRGGBB"
@@ -485,10 +490,10 @@ export function ColorSection({
           empty values keep the spool rendering as a solid swatch. */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-bambu-dark-tertiary/50">
         <div>
-          <label className="block text-sm font-medium text-bambu-gray mb-1">
+          <label htmlFor={personal ? 'spool-gradient' : undefined} className="block text-sm font-medium text-bambu-gray mb-1">
             {t('inventory.extraColorsLabel')}
           </label>
-          <input
+          <input id={personal ? 'spool-gradient' : undefined}
             type="text"
             className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm font-mono placeholder:text-bambu-gray/50 focus:outline-none focus:border-bambu-green"
             placeholder={t('inventory.extraColorsPlaceholder')}
@@ -506,12 +511,12 @@ export function ColorSection({
           )}
         </div>
         <div>
-          <label className="block text-sm font-medium text-bambu-gray mb-1 flex items-center gap-1.5">
+          <label htmlFor={personal ? 'spool-effect' : undefined} className="block text-sm font-medium text-bambu-gray mb-1 flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5" />
             {t('inventory.colorEffectLabel')}
           </label>
           <div className="flex gap-2 items-stretch">
-            <select
+            <select id={personal ? 'spool-effect' : undefined}
               className="flex-1 px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:outline-none focus:border-bambu-green"
               value={formData.effect_type}
               onChange={(e) => updateField('effect_type', e.target.value)}

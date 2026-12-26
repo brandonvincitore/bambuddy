@@ -23,6 +23,10 @@ vi.mock('react-router-dom', async (importOriginal) => ({
 vi.mock('../../components/ModelViewerModal', () => ({
   ModelViewerModal: ({ title }: { title: string }) => <div data-testid="model-viewer-modal">{title}</div>,
 }));
+vi.mock('../../components/FinishedModelPreview', () => ({
+  FinishedModelPreview: ({ source, id }: { source: string; id: number }) =>
+    <div data-testid="finished-preview-modal">{source} {id}</div>,
+}));
 vi.mock('../../components/PdfPreviewModal', () => ({
   PdfPreviewModal: ({ filename }: { filename: string }) => <div data-testid="pdf-preview-modal">{filename}</div>,
 }));
@@ -67,6 +71,8 @@ const mockFiles = [
   }),
   libraryFile({ id: 6, filename: 'notes.md', file_type: 'md' }),
   libraryFile({ id: 7, filename: 'scan.tif', file_type: 'tif' }),
+  libraryFile({ id: 8, filename: 'toolpath.gcode', file_type: 'gcode' }),
+  libraryFile({ id: 9, filename: 'legacy.gcode.3mf', file_type: 'gcode' }),
 ];
 
 function card(name: string): HTMLElement {
@@ -85,7 +91,7 @@ function row(name: string): HTMLElement {
  * that modal yet.
  */
 async function expectNoPreviewOpened() {
-  await expect(screen.findByTestId(/^(model-viewer|pdf-preview|sheet-preview|image-preview)-modal$/)).rejects.toThrow();
+  await expect(screen.findByTestId(/^(model-viewer|finished-preview|pdf-preview|sheet-preview|image-preview)-modal$/)).rejects.toThrow();
 }
 
 describe('FileManagerPage preview opening', () => {
@@ -135,14 +141,31 @@ describe('FileManagerPage preview opening', () => {
       expect(await screen.findByTestId('model-viewer-modal')).toHaveTextContent('bracket.stl');
     });
 
-    it('sends a sliced file to the gcode viewer route', async () => {
+    it('opens the finished-model preview for sliced 3MFs without navigating away', async () => {
       const user = userEvent.setup();
       render(<FileManagerPage />);
       await screen.findByText('benchy.gcode.3mf');
 
       await user.dblClick(card('benchy.gcode.3mf'));
 
-      expect(mockNavigate).toHaveBeenCalledWith('/gcode-viewer?library_file=1');
+      expect(await screen.findByTestId('finished-preview-modal')).toHaveTextContent('library 1');
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it('opens a sliced container even when an old import labeled it raw G-code', async () => {
+      const user = userEvent.setup();
+      render(<FileManagerPage />);
+      await user.click(await screen.findByRole('button', { name: '3D Preview legacy.gcode.3mf' }));
+      expect(await screen.findByTestId('finished-preview-modal')).toHaveTextContent('library 9');
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it('keeps raw G-code on the toolpath route', async () => {
+      const user = userEvent.setup();
+      render(<FileManagerPage />);
+      await user.click(await screen.findByRole('button', { name: '3D Preview toolpath.gcode' }));
+      expect(mockNavigate).toHaveBeenCalledWith('/gcode-viewer?library_file=8');
+      expect(screen.queryByTestId('finished-preview-modal')).toBeNull();
     });
 
     it('does nothing for a file with no preview', async () => {
@@ -201,6 +224,14 @@ describe('FileManagerPage preview opening', () => {
       (localStorage.getItem as ReturnType<typeof vi.fn>).mockImplementation((key: string) =>
         key === 'library-view-mode' ? 'list' : null,
       );
+    });
+
+    it('opens the sliced model from the thumbnail without selecting the list row', async () => {
+      const user = userEvent.setup();
+      render(<FileManagerPage />);
+      await user.click(await screen.findByRole('button', { name: '3D Preview benchy.gcode.3mf' }));
+      expect(screen.getByTestId('finished-preview-modal')).toHaveTextContent('library 1');
+      expect(screen.queryByText('1 selected')).toBeNull();
     });
 
     it('opens the document preview for a PDF', async () => {
@@ -263,6 +294,15 @@ describe('FileManagerPage preview opening', () => {
 
     const columnsRow = async (name: string) =>
       (await within(screen.getByTestId('columns-files-pane')).findByText(name)).closest('[data-file-id]') as HTMLElement;
+
+    it('opens the clicked column thumbnail without selecting its row', async () => {
+      const user = userEvent.setup();
+      render(<FileManagerPage />);
+      const file = await columnsRow('benchy.gcode.3mf');
+      await user.click(within(file).getByRole('button', { name: '3D Preview benchy.gcode.3mf' }));
+      expect(screen.getByTestId('finished-preview-modal')).toHaveTextContent('library 1');
+      expect(screen.queryByText('1 selected')).toBeNull();
+    });
 
     it('opens the document preview for a PDF on double-click', async () => {
       const user = userEvent.setup();

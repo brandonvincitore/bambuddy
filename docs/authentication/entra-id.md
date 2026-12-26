@@ -68,7 +68,11 @@ Azure Entra ID does **not** include an `email_verified` claim in its ID tokens. 
 
 ## 5. (Optional) Token Lifetime
 
-Azure Entra ID issues access tokens that expire after 1 hour by default. BamBuddy exchanges the OIDC code for its own JWT at callback time, so the Entra token lifetime does not affect the BamBuddy session length. You can adjust BamBuddy's `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` env var independently.
+Bambuddy starts its own session after the OIDC exchange and any required second factor. Set the lifetime for new sign-ins under **Settings → Users → Session Policy**. The default is 24 hours. Existing sessions keep their original expiry.
+
+**Remember Me** keeps the browser signed in across restarts until that limit. Otherwise the browser uses a session cookie with a maximum lifetime of 24 hours or the configured limit, whichever is shorter. Tabs in the same browser profile share the sign-in. Use **Logout** on a shared device, since some browsers restore session cookies when reopening tabs.
+
+For HTTPS deployments, preserve the public Host and configure the trusted proxy to report the original scheme so the browser receives a Secure cookie and same-origin checks succeed.
 
 ---
 

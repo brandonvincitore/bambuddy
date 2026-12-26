@@ -74,6 +74,10 @@ class Settings(BaseSettings):
     log_dir: Path = _log_dir
     database_url: str = _external_db_url or f"sqlite+aiosqlite:///{_db_path}"
 
+    # Allow a shorter cap for standalone bearer tokens when the session
+    # policy permits longer remembered browser sign-ins.
+    bambuddy_bearer_max_hours: int | None = Field(default=None, ge=1, le=720)
+
     # Database connection pool sizing. ``None`` = use the built-in, dialect-aware
     # default (PostgreSQL: pool_size 20 + max_overflow 60; SQLite: 10 + 90).
     # Large PostgreSQL printer farms can raise these via the DB_POOL_SIZE /

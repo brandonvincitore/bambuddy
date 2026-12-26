@@ -49,7 +49,7 @@ export function CompactHistoryRow({
 }: {
   item: PrintQueueItem;
   onRequeue: () => void;
-  onRemove: () => void;
+  onRemove?: () => void;
   timeFormat?: TimeFormat;
   hasPermission: (permission: Permission) => boolean;
   canModify: (resource: 'queue' | 'archives' | 'library', action: 'update' | 'delete' | 'reprint', createdById: number | null | undefined) => boolean;
@@ -70,12 +70,12 @@ export function CompactHistoryRow({
     && (item.status === 'failed' || item.status === 'skipped');
 
   return (
-    <div className={`px-3 py-2 bg-bambu-dark-secondary rounded-lg border border-bambu-dark-tertiary border-l-[3px] ${config.border}`}>
+    <div className={`ws-q-history-card px-3 py-2 bg-bambu-dark-secondary rounded-lg border border-bambu-dark-tertiary border-l-[3px] ${config.border}`}>
       {/* Top row — status / thumb / name / time / actions */}
-      <div className="flex items-center gap-2 sm:gap-3">
-        <StatusIcon className={`w-4 h-4 shrink-0 ${config.color}`} />
+      <div className="ws-q-history-head flex items-center gap-2 sm:gap-3">
+        <StatusIcon className={`ws-q-history-icon w-4 h-4 shrink-0 ${config.color}`} />
 
-        <ThumbnailHoverPreview src={thumbnailUrl} className="w-8 h-8 shrink-0 bg-bambu-dark rounded overflow-hidden">
+        <ThumbnailHoverPreview src={thumbnailUrl} className="ws-q-thumb w-8 h-8 shrink-0 bg-bambu-dark rounded overflow-hidden">
           {thumbnailUrl ? (
             <img src={thumbnailUrl} alt="" className="w-full h-full object-cover" />
           ) : (
@@ -85,18 +85,19 @@ export function CompactHistoryRow({
           )}
         </ThumbnailHoverPreview>
 
-        <span className="text-sm text-white font-medium truncate min-w-0 flex-1">
+        <span className="ws-q-history-name text-sm text-white font-medium truncate min-w-0 flex-1" title={displayName}>
           {displayName}
         </span>
 
         <span
-          className="text-xs text-bambu-gray shrink-0"
+          className="ws-q-history-time text-xs text-bambu-gray shrink-0"
           title={completedTime ?? undefined}
         >
+          <span className="ws-q-history-state hidden">{t('queue.status.' + item.status)}</span>
           {formatRelativeTime(completedTime, timeFormat, t)}
         </span>
 
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div className="ws-q-history-controls flex items-center gap-0.5 shrink-0">
           <Button
             variant="ghost"
             size="sm"
@@ -106,8 +107,9 @@ export function CompactHistoryRow({
             className="text-bambu-green hover:text-bambu-green/80 hover:bg-bambu-green/10 p-1.5"
           >
             <RefreshCw className="w-3.5 h-3.5" />
+            {!onRemove && <span>{t('queue.actions.requeue')}</span>}
           </Button>
-          <Button
+          {onRemove && <Button
             variant="ghost"
             size="sm"
             onClick={onRemove}
@@ -116,13 +118,13 @@ export function CompactHistoryRow({
             className="p-1.5"
           >
             <Trash2 className="w-3.5 h-3.5" />
-          </Button>
+          </Button>}
         </div>
       </div>
 
       {/* Meta row — printer / filament / duration / user. Indented under the
           thumbnail so it lines up with the name. */}
-      <div className="mt-1 ml-[3.25rem] flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-bambu-gray">
+      <div className="ws-q-history-meta mt-1 ml-[3.25rem] flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-bambu-gray">
         {item.printer_name && (
           <span className="flex items-center gap-1 shrink-0">
             <Printer className="w-3 h-3" />
@@ -147,7 +149,7 @@ export function CompactHistoryRow({
             </span>
           </span>
         )}
-        {item.print_time_seconds && (
+        {!!item.print_time_seconds && (
           <span className="flex items-center gap-1 shrink-0">
             <Timer className="w-3 h-3" />
             {formatDuration(item.print_time_seconds)}

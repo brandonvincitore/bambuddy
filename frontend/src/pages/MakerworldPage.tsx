@@ -454,7 +454,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
                   {signInExpired
                     ? t('makerworld.signInExpiredBody')
                     : t('makerworld.signInRequiredBody')}{' '}
-                  <Link to="/profiles" className="underline">
+                  <Link to="/profiles" className="ws-cloud-settings underline">
                     {t('makerworld.openCloudSettings')}
                   </Link>
                 </p>
@@ -930,7 +930,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
         </aside>
       </div>
 
-      <p className="text-xs text-gray-500 dark:text-gray-400 pt-4 border-t border-gray-200 dark:border-gray-700">
+      <p className="text-xs text-gray-600 dark:text-gray-400 pt-4 border-t border-gray-200 dark:border-gray-700">
         {t('makerworld.disclaimer')}
       </p>
 

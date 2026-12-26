@@ -12,6 +12,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor, fireEvent } from '@testing-library/react';
+import { Outlet, Route, Routes } from 'react-router-dom';
 import { render } from '../utils';
 import { SpoolFormModal } from '../../components/SpoolFormModal';
 import type { InventorySpool } from '../../api/client';
@@ -44,6 +45,10 @@ vi.mock('../../api/client', () => ({
     getPrinterStatus: vi.fn().mockResolvedValue(null),
     getSpoolUsageHistory: vi.fn().mockResolvedValue([]),
     createSpool: vi.fn().mockResolvedValue({ id: 99 }),
+    getSuppliers: vi.fn().mockResolvedValue([]),
+    getSpools: vi.fn().mockResolvedValue([]),
+    getSlicerPrinterModels: vi.fn().mockResolvedValue([]),
+    bulkCreateSpools: vi.fn().mockResolvedValue([{ id: 98 }, { id: 99 }]),
     createSpoolmanInventorySpool: vi.fn().mockResolvedValue({ id: 99 }),
     updateSpool: vi.fn().mockResolvedValue({ id: 7 }),
     saveSpoolKProfiles: vi.fn().mockResolvedValue([]),
@@ -418,5 +423,134 @@ describe('SpoolFormModal relaxed edit/copy validation (#1905)', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: /Edit Spool/ })).toBeInTheDocument());
     expect(screen.getByPlaceholderText('Search filament presets...')).toBeInTheDocument();
+  });
+});
+
+describe('Personal spool editor', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(localStorage.getItem).mockReturnValue(null);
+  });
+
+  function editor(mode: 'create' | 'edit' | 'copy', spool?: InventorySpool) {
+    const close = vi.fn();
+    const result = render(
+      <Routes>
+        <Route element={<Outlet context={{ active: true }} />}>
+          <Route path="*" element={<SpoolFormModal isOpen mode={mode} spool={spool} currencySymbol="$" onClose={close} />} />
+        </Route>
+      </Routes>,
+    );
+    return { ...result, close };
+  }
+
+  it('starts at the fields, keeps disconnected setup out of the way and traps focus inside the dialog', async () => {
+    const trigger = document.createElement('button');
+    document.body.appendChild(trigger);
+    trigger.focus();
+    const { unmount } = editor('edit', quickAddedSpool);
+    const dialog = screen.getByRole('dialog', { name: /Edit Spool/ });
+    expect(dialog).toHaveFocus();
+    expect(screen.getAllByRole('combobox')[0]).toHaveAccessibleName(/Material/);
+    expect(screen.queryByRole('button', { name: 'Clear RFID Tag' })).toBeNull();
+    const connect = await screen.findByText(/Connect 3D Filament Profiles/);
+    expect(connect).not.toBeVisible();
+    fireEvent.click(screen.getByText('3D Filament Profiles'));
+    expect(connect).toBeVisible();
+    const save = screen.getByRole('button', { name: 'Save' });
+    save.focus();
+    fireEvent.keyDown(save, { key: 'Tab' });
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey: true });
+    expect(save).toHaveFocus();
+    unmount();
+    expect(trigger).toHaveFocus();
+    trigger.remove();
+  });
+
+  it('returns from another tab to the first missing field and lets the preset fill the required values', async () => {
+    editor('create');
+    const firstTab = screen.getByRole('tab', { name: 'Filament Info' });
+    fireEvent.keyDown(firstTab, { key: 'ArrowRight' });
+    expect(screen.getByRole('tab', { name: 'Color & Cost' })).toHaveFocus();
+    expect(screen.getByRole('textbox', { name: 'Color Name' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Spool' }));
+    const preset = screen.getByRole('combobox', { name: /Slicer Preset/ });
+    expect(preset).toHaveFocus();
+    expect(preset).toHaveAttribute('aria-invalid', 'true');
+    expect(preset).toHaveAccessibleDescription('Required');
+    expect(preset).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.change(preset, { target: { value: 'Bambu PLA Basic' } });
+    const choice = await screen.findByRole('option', { name: /^Bambu PLA Basic/ });
+    fireEvent.keyDown(preset, { key: 'ArrowDown' });
+    expect(preset).toHaveAttribute('aria-activedescendant', choice.id);
+    fireEvent.keyDown(preset, { key: 'Enter' });
+    expect(preset).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('combobox', { name: /Material/ })).toHaveValue('PLA');
+    expect(screen.getByRole('combobox', { name: /Subtype/ })).toHaveValue('Basic');
+    fireEvent.click(screen.getByRole('button', { name: 'Add Spool' }));
+    await waitFor(() => expect(api.createSpool).toHaveBeenCalledWith(expect.objectContaining({ material: 'PLA', subtype: 'Basic' })));
+  });
+
+  it('dismisses a picker before dismissing the dialog and supports a keyboard custom material', () => {
+    const { close } = editor('edit', elegooAsaSpool);
+    const material = screen.getByRole('combobox', { name: /Material/ });
+    fireEvent.focus(material);
+    fireEvent.keyDown(material, { key: 'Escape' });
+    expect(close).not.toHaveBeenCalled();
+    expect(material).toHaveValue('ASA');
+    fireEvent.change(material, { target: { value: 'Custom Nylon' } });
+    fireEvent.keyDown(material, { key: 'ArrowUp' });
+    fireEvent.keyDown(material, { key: 'Enter' });
+    expect(material).toHaveValue('Custom Nylon');
+    expect(screen.getByRole('combobox', { name: /Brand/ })).toHaveValue('Elegoo');
+    fireEvent.keyDown(material, { key: 'Escape' });
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the selected stock quantity on the primary action and uses the existing bulk path', async () => {
+    editor('create');
+    fireEvent.click(screen.getByRole('switch', { name: /Quick Add/ }));
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByRole('combobox', { name: /Slicer Preset/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'PETG' }));
+    expect(screen.getByRole('combobox', { name: /Material/ })).toHaveValue('PETG');
+    fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Spool × 2' }));
+    await waitFor(() => expect(api.bulkCreateSpools).toHaveBeenCalledWith(expect.objectContaining({ material: 'PETG' }), 2));
+    expect(api.createSpool).not.toHaveBeenCalled();
+  });
+
+  it('opens the real weight and location fields and keeps an unsaved weight change when switching tabs', async () => {
+    editor('edit', { ...quickAddedSpool, weight_used: 240 });
+    fireEvent.click(screen.getByRole('button', { name: 'Remaining Weight 760g' }));
+    const weight = screen.getByLabelText('Remaining Weight');
+    expect(weight).toHaveFocus();
+    expect(weight).toHaveValue(760);
+    fireEvent.change(weight, { target: { value: '430' } });
+    fireEvent.blur(weight);
+    fireEvent.click(screen.getByRole('tab', { name: 'Filament Info' }));
+    expect(screen.getByRole('button', { name: 'Remaining Weight 430g' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /Storage Location/ }));
+    expect(screen.getByLabelText('Storage Location')).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.updateSpool).toHaveBeenCalledWith(7, expect.objectContaining({ weight_used: 570 })));
+  });
+
+  it('leaves connected lookup available and separates tag tools from the live slot action', async () => {
+    vi.mocked(api.threedfpStatus).mockResolvedValueOnce({ connected: true, email: null });
+    vi.mocked(api.getAssignments).mockResolvedValueOnce([{
+      id: 11, spool_id: 7, printer_id: 9, printer_name: 'Test', ams_id: 1, tray_id: 3, configured: true,
+      fingerprint_color: null, fingerprint_type: null, created_at: '2026-01-01T00:00:00Z',
+    }]);
+    editor('edit', { ...quickAddedSpool, tray_uuid: '01'.repeat(16) });
+    expect(await screen.findByRole('textbox', { name: /Barcode/ })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Clear RFID Tag' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Actions' }));
+    expect(screen.getByRole('button', { name: 'Clear RFID Tag' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Actions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Unassign' }));
+    await waitFor(() => expect(api.unassignSpool).toHaveBeenCalledWith(9, 1, 3));
+    expect(api.updateSpool).not.toHaveBeenCalled();
   });
 });

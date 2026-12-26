@@ -1,0 +1,153 @@
+/* A native dialog keeps gestures inside a single viewer without remounting Home's camera. */
+.ws-dialog.finished-model {
+  --ws-card: var(--bg-secondary);
+  --ws-bg: var(--bg-tertiary);
+  --ws-text: var(--text-primary);
+  --ws-muted: var(--text-secondary);
+  --ws-line: var(--border-color);
+  --preview-accent: color-mix(in srgb, var(--accent-dark) 70%, #0c2919);
+  --ws-green: var(--preview-accent);
+  width: min(96vw, 1060px);
+  height: min(92dvh, 840px);
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  color: var(--ws-text);
+  background: var(--ws-card);
+  border: 1px solid var(--ws-line);
+  border-radius: 20px;
+  padding: 0;
+  overflow: hidden;
+  isolation: isolate;
+}
+.dark .finished-model { --preview-accent: var(--accent-light); }
+.ws-dialog.finished-model::backdrop { background: #05090ba8; }
+.ws-dialog.finished-model > div {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 0 16px 14px;
+  gap: 10px;
+}
+.ws-dialog.finished-model header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex: none;
+  min-height: 54px;
+  margin: 0 0 -8px;
+}
+.ws-dialog.finished-model header h2 {
+  font-size: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-dialog.finished-model header button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  color: var(--ws-text);
+  background: var(--ws-bg);
+  border-radius: 50%;
+}
+.finished-model button:focus-visible { outline: 2px solid var(--preview-accent); outline-offset: -2px; }
+.finished-stage {
+  position: relative;
+  isolation: isolate;
+  flex: 1 1 auto;
+  min-height: 0;
+  border-radius: 14px;
+  overflow: hidden;
+  background: radial-gradient(ellipse at center, #f7f8f9, #e2e7ea);
+}
+.dark .finished-stage { background: radial-gradient(ellipse at center, #343a3e, #191d21 85%); }
+.finished-stage::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(color-mix(in srgb, var(--ws-text) 10%, transparent) .8px, transparent 1px) center / 18px 18px;
+  pointer-events: none;
+}
+.finished-viewer, .finished-poster { position: absolute; inset: 0; }
+.finished-poster { display: grid; place-items: center; color: var(--ws-muted); text-align: center; }
+.finished-poster > img { position: absolute; width: 100%; height: 100%; object-fit: contain; }
+.finished-wait {
+  position: absolute;
+  bottom: 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 20px;
+  background: var(--ws-card);
+  color: var(--ws-text);
+  font-size: 13px;
+}
+.finished-footer, .finished-hint, .finished-angles, .finished-plates, .finished-toolpath {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.finished-plates { flex: none; overflow-x: auto; scrollbar-width: thin; }
+.finished-plates button, .finished-angles button, .finished-toolpath {
+  min-height: 40px;
+  flex: none;
+  padding: 0 13px;
+  border-radius: 10px;
+  font-weight: 600;
+  color: var(--ws-text);
+  background: var(--ws-bg);
+  font-size: 13px;
+}
+.finished-model :is(.finished-angles, .finished-plates) button[aria-pressed="true"] {
+  color: var(--preview-accent);
+  background: color-mix(in srgb, var(--accent) 13%, var(--ws-card));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.finished-angles, .finished-hint { font-size: 13px; color: var(--ws-muted); }
+.finished-hint span:last-child { display: none; }
+@media (pointer: coarse), (max-width: 680px) {
+  .finished-hint span:first-of-type { display: none; }
+  .finished-hint span:last-child { display: inline; }
+}
+.finished-footer { flex: none; justify-content: space-between; }
+.finished-footer svg { flex: none; width: 17px; height: 17px; }
+.finished-toolpath { margin-left: auto; }
+.finished-toolpath:hover, .finished-angles button:hover, .finished-plates button:hover { color: var(--preview-accent); }
+@media (max-width: 680px), (max-height: 540px) {
+  .ws-dialog.finished-model { margin: 0; width: 100%; height: 100dvh; border-radius: 0; border: none; }
+  .ws-dialog.finished-model > div {
+    padding: env(safe-area-inset-top) max(10px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+    gap: 7px;
+  }
+  .ws-dialog.finished-model header { min-height: 50px; margin-bottom: -4px; }
+  .finished-hint { font-size: 12px; }
+  .finished-hint svg, .finished-toolpath svg:last-child { display: none; }
+  .finished-toolpath { flex: 0 1 auto; }
+  .finished-angles { flex-wrap: wrap; gap: 4px; }
+  .finished-plates button, .finished-angles button, .finished-toolpath { padding: 0 9px; font-size: 12px; }
+}
+@media (max-height: 450px) {
+  .ws-dialog.finished-model > div { gap: 4px; padding-bottom: max(4px, env(safe-area-inset-bottom)); }
+  .ws-dialog.finished-model header { min-height: 44px; margin: 0; }
+  .finished-hint { display: none; }
+  .finished-plates button, .finished-angles button, .finished-toolpath { min-height: 34px; }
+  .finished-footer:has(.finished-hint:only-child) { display: none; }
+}
+
+.ws-job .ws-preview:has(.finished-badge) { position: relative; }
+.finished-badge {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  padding: 4px;
+  border-radius: 7px;
+  background: #101617bb;
+  color: white;
+  pointer-events: none;
+}
+.ws-job .finished-badge svg { width: 15px; height: 15px; }

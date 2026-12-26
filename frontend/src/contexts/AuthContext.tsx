@@ -1,21 +1,22 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { ADMIN_ONLY_PERMISSIONS, ApiError, api, getAuthToken, setAuthToken } from '../api/client';
+import { ADMIN_ONLY_PERMISSIONS, ApiError, api, getAuthToken, isBrowserSession, setAuthToken } from '../api/client';
+import i18n from '../i18n';
 import type { LoginResponse, Permission, TokenPersistence, UserResponse } from '../api/client';
 
 interface AuthContextType {
   user: UserResponse | null;
   authEnabled: boolean;
   loading: boolean;
-  /** A token is stored but the server could not say whether it is valid
-   *  (backend or database down). Retried in the background; the route guards
+  /** The server could not confirm the current session (backend or database
+   *  down). Retried in the background; the route guards
    *  wait instead of sending a kiosk to /login, where it can't sign in (#3360). */
   authUnconfirmed: boolean;
   isAdmin: boolean;
   /** Login with username/password. Returns LoginResponse (may include requires_2fa). */
   login: (username: string, password: string, persistence?: TokenPersistence) => Promise<LoginResponse>;
-  /** Finalise login after 2FA or OIDC — store token and set user directly. */
-  loginWithToken: (token: string, user: UserResponse, persistence?: TokenPersistence) => void;
-  logout: () => void;
+  /** Confirm browser session delivery after the final authentication step. */
+  loginWithToken: (token: string, user: UserResponse, persistence?: TokenPersistence) => Promise<void>;
+  logout: () => Promise<void>;
   refreshAuth: () => Promise<void>;
   hasPermission: (permission: Permission) => boolean;
   hasAnyPermission: (...permissions: Permission[]) => boolean;
@@ -35,9 +36,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const pendingUrlTokenRef = useRef<string | null>(null);
   const hasRedirectedRef = useRef(false);
   const mountedRef = useRef(true);
+  // Invalidate checks already in flight when a login or logout supersedes them.
+  const authGeneration = useRef(0);
+  const sessionChannel = useRef<BroadcastChannel | null>(null);
 
-  const checkAuthStatus = async () => {
-    let hasStoredToken = false;
+  const restoreBrowserSession = useCallback((marker?: string) => {
+    // An explicit kiosk key takes priority. Retire any tab-local legacy JWT
+    // that would otherwise mask a newer browser login on reload.
+    const current = getAuthToken();
+    if (marker && isBrowserSession(marker) && !pendingUrlTokenRef.current
+      && !current?.startsWith('bb_') && !isBrowserSession(current)) {
+      setAuthToken(marker);
+    }
+  }, []);
+
+  const checkAuthStatus = useCallback(async () => {
+    const generation = ++authGeneration.current;
     try {
       // Bootstrap: if URL has ?token= param, store it session-only first and
       // strip it from the URL. Allows SpoolBuddy kiosk to pass an API key via
@@ -60,13 +74,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         window.history.replaceState({}, '', cleanUrl);
       }
 
-      hasStoredToken = Boolean(getAuthToken());
       const status = await api.getAuthStatus();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || generation !== authGeneration.current) return;
       setAuthEnabled(status.auth_enabled);
       setRequiresSetup(status.requires_setup);
 
       if (status.auth_enabled) {
+        restoreBrowserSession(status.browser_session);
         const token = getAuthToken();
         if (token) {
           // Validate the stored token. A transient failure here (backend not
@@ -81,11 +95,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           let definitiveAuthFailure = false;
           const maxAttempts = 3;
           for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            if (!mountedRef.current || generation !== authGeneration.current) return;
             try {
               currentUser = await api.getCurrentUser();
               break;
             } catch (err) {
-              if (!mountedRef.current) return;
+              if (!mountedRef.current || generation !== authGeneration.current) return;
               // 401 invalid-token → genuinely logged out. `request()` has
               // already cleared the token; stop retrying.
               if (err instanceof ApiError && err.status === 401) {
@@ -99,13 +114,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               }
             }
           }
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || generation !== authGeneration.current) return;
           if (currentUser) {
             setUser(currentUser);
             setAuthUnconfirmed(false);
             // Persist kiosk token only after the server confirms it is valid.
-            if (urlToken && token === urlToken) {
-              setAuthToken(urlToken, 'persistent');
+            if (token === pendingUrlTokenRef.current) {
+              setAuthToken(token, 'persistent');
               pendingUrlTokenRef.current = null;
             }
           } else {
@@ -132,37 +147,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setAuthUnconfirmed(false);
       }
     } catch {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || generation !== authGeneration.current) return;
+      // JavaScript cannot know whether the browser has an HttpOnly cookie.
+      // Wait for the server even when there is no legacy token (#3360).
       setUser(null);
-      if (hasStoredToken) {
-        // No answer at all, but a token is stored: wait for one rather than
-        // showing the open UI or the login page (#3360).
-        setAuthUnconfirmed(true);
-        runRecheckRef.current();
-      } else {
-        setAuthEnabled(false);
-      }
+      setAuthUnconfirmed(true);
+      runRecheckRef.current();
     } finally {
-      if (mountedRef.current) {
-        setLoading(false);
-      }
+      if (mountedRef.current && generation === authGeneration.current) setLoading(false);
     }
-  };
+  }, [restoreBrowserSession]);
 
   // Like checkAuthStatus, mid-session: only a definite answer changes the
   // state. The 4401 that asks for it can come from a database failure, which
-  // the re-check may meet too; at first load an error shows the login or the
-  // open UI, but here it would sign a valid tab out or switch it to "auth
-  // off" (every admin control shown) until a reload.
+  // the re-check may meet too. Keep the last confirmed state until we
+  // know whether the server still accepts this session.
   // Returns whether it got a definite answer.
   const recheckAuthStatus = async (): Promise<boolean> => {
+    const generation = authGeneration.current;
     let status;
     try {
       status = await api.getAuthStatus();
     } catch {
       return false;
     }
-    if (!mountedRef.current) return true;
+    if (!mountedRef.current || generation !== authGeneration.current) return true;
+    if (status.auth_enabled && !getAuthToken()) restoreBrowserSession(status.browser_session);
     setAuthEnabled(status.auth_enabled);
     setRequiresSetup(status.requires_setup);
     if (!status.auth_enabled || !getAuthToken()) {
@@ -171,7 +181,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     try {
       const currentUser = await api.getCurrentUser();
-      if (mountedRef.current) {
+      if (mountedRef.current && generation === authGeneration.current) {
         setUser(currentUser);
         const pending = pendingUrlTokenRef.current;
         if (pending && getAuthToken() === pending) {
@@ -181,16 +191,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       return true;
     } catch (err) {
-      // 401: signed out. request() clears the token only for some messages,
-      // not "Token no longer valid" (a password change or reset) or "Token has
-      // been revoked", so it is cleared here, as the first load does. 403: an
+      // Any 401 from /me ends the session. A 403 can be an
       // API key (a SpoolBuddy kiosk) whose owner is deactivated or gone; a
       // user's JWT gets a 401 there. Signed out too, but the key is kept, as
       // at first load: reactivating the owner makes it work again, and the
       // kiosk would otherwise need setting up again. Anything else: no
       // answer, keep.
       if (!(err instanceof ApiError) || (err.status !== 401 && err.status !== 403)) return false;
-      if (mountedRef.current) {
+      if (mountedRef.current && generation === authGeneration.current) {
         if (err.status === 401) setAuthToken(null);
         setUser(null);
       }
@@ -236,7 +244,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // manual refresh — every request silently fails in the meantime (#1698).
     const handleAuthExpired = () => {
       if (!mountedRef.current) return;
+      authGeneration.current++;
+      pendingUrlTokenRef.current = null;
+      setLoading(false);
       setUser(null);
+      setAuthUnconfirmed(false);
     };
     window.addEventListener('auth:expired', handleAuthExpired);
     // A WebSocket closed with 4401: authentication may have been turned on, or
@@ -247,13 +259,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
     window.addEventListener('auth:recheck', handleAuthRecheck);
 
+    // A cookie belongs to the browser, while the user and query caches belong
+    // to a tab. Start with clean caches after another tab changes identity.
+    if (typeof window.BroadcastChannel === 'function') {
+      const channel = new BroadcastChannel('bambuddy-auth');
+      sessionChannel.current = channel;
+      channel.onmessage = ({ data }) => {
+        const { pathname, hash, search } = window.location;
+        const waitingForLogin = !getAuthToken() && pathname === '/login' && !hash && !search;
+        if (isBrowserSession(getAuthToken()) || (data === 'login' && waitingForLogin)) {
+          window.location.reload();
+        }
+      };
+    }
+
     return () => {
       mountedRef.current = false;
+      sessionChannel.current?.close();
+      sessionChannel.current = null;
       window.removeEventListener('auth:expired', handleAuthExpired);
       window.removeEventListener('auth:recheck', handleAuthRecheck);
       if (recheckTimerRef.current !== null) clearTimeout(recheckTimerRef.current);
     };
-  }, []);
+  }, [checkAuthStatus]);
 
   // Separate effect to handle redirect only when setup is required
   useEffect(() => {
@@ -272,28 +300,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [loading, requiresSetup, authEnabled]);
 
-  const login = async (username: string, password: string, persistence: TokenPersistence = 'session'): Promise<LoginResponse> => {
-    const response = await api.login({ username, password });
-    if (!response.requires_2fa && response.access_token) {
-      setAuthToken(response.access_token, persistence);
+  const loginWithToken = async (token: string, userObj: UserResponse, persistence: TokenPersistence = 'session') => {
+    authGeneration.current++;
+    pendingUrlTokenRef.current = null;
+    setAuthToken(token, persistence);
+    if (isBrowserSession(token)) {
+      // The browser can decline Set-Cookie. Confirm the round trip before
+      // announcing success, including after SSO or a second factor.
       await checkAuthStatus();
+      if (getAuthToken() !== token) throw new Error(i18n.t('login.cookiesRequired'));
+      sessionChannel.current?.postMessage('login');
+    } else {
+      setLoading(false);
+      setUser(userObj);
+      setAuthEnabled(true);
+      setAuthUnconfirmed(false);
+    }
+  };
+
+  const login = async (username: string, password: string, persistence: TokenPersistence = 'session'): Promise<LoginResponse> => {
+    const response = await api.login({ username, password }, persistence);
+    if (!response.requires_2fa && response.access_token && response.user) {
+      await loginWithToken(response.access_token, response.user, persistence);
     }
     return response;
   };
 
-  const loginWithToken = (token: string, userObj: UserResponse, persistence: TokenPersistence = 'session') => {
-    setAuthToken(token, persistence);
-    setUser(userObj);
-    setAuthEnabled(true);
-    setAuthUnconfirmed(false);
-  };
-
-  const logout = () => {
+  const logout = async () => {
+    const token = getAuthToken();
+    const generation = ++authGeneration.current;
+    pendingUrlTokenRef.current = null;
+    // Send the current marker/bearer, and wait for Set-Cookie before the
+    // login page can try to restore the session.
+    try {
+      await api.logout();
+    } catch (err) {
+      if (isBrowserSession(token) && !(err instanceof ApiError && err.status === 401)) {
+        // An HttpOnly cookie cannot be cleared offline. Do not claim success.
+        throw err;
+      }
+    }
+    if (generation !== authGeneration.current) return;
     setAuthToken(null);
     setUser(null);
-    api.logout().catch(() => {
-      // Ignore logout errors
-    });
+    if (isBrowserSession(token)) sessionChannel.current?.postMessage('logout');
     window.location.href = '/login';
   };
 

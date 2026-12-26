@@ -1,5 +1,5 @@
-import { useState, useRef, useCallback, useMemo, useEffect, useId, lazy, Suspense, type DragEvent } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useState, useRef, useCallback, useMemo, useEffect, useLayoutEffect, useId, lazy, Suspense, type DragEvent } from 'react';
+import { Link, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueries, useMutation, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
@@ -25,6 +25,8 @@ import {
   LayoutGrid,
   List,
   Search,
+  Weight,
+  ChevronDown,
   SortAsc,
   SortDesc,
   AlertTriangle,
@@ -68,13 +70,21 @@ import type {
   Archive,
   Permission,
 } from '../api/client';
+import { WorkspaceFileToolbar } from '../components/fileManager/WorkspaceFileToolbar';
+import { VariantSelectionBox } from '../components/fileManager/VariantSelectionBox';
+import '../components/fileManager/workspaceFiles.css';
+import type { WorkspaceMode } from '../components/workspace/WorkspaceNavigation';
+import { WorkspaceDialog } from '../components/workspace/WorkspaceDialog';
+import { WorkspaceTools } from '../components/workspace/WorkspaceTools';
 import { Button } from '../components/Button';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu';
 import { LibraryTagFilterRail } from '../components/LibraryTagFilterRail';
 import { PrintModal } from '../components/PrintModal';
+import { PreparedReview } from './fileManager/PreparedReview';
 import type { SeparateJobsProgress } from '../components/PrintModal/separateJobs';
-import { ModelViewerModal } from '../components/ModelViewerModal';
+import { FinishedModelPreview } from '../components/FinishedModelPreview';
+import { ModelThumbnail } from '../components/ModelThumbnail';
 import { SliceModal } from '../components/SliceModal';
 import { CombineFilesModal } from '../components/CombineFilesModal';
 import { RunWithPipelineModal } from '../components/RunWithPipelineModal';
@@ -95,21 +105,23 @@ import { isSlicedLibraryFile, isSliceableLibraryFile } from '../utils/libraryFil
 import { useUiSettings } from '../hooks/useUiSettings';
 import { FOLDER_DRAG_TYPE, FILES_DRAG_TYPE, isValidFilesMove, isValidFolderMove, isWritableFolder, moveDisallowedFolderIds } from '../utils/libraryFolders';
 import { PendingUploadsPanel } from '../components/PendingUploadsPanel';
-import type { SortField, SortDirection } from './fileManager/filterSort';
+import type { FileFilterOptions, SortField, SortDirection } from './fileManager/filterSort';
 import { groupLibraryRows, groupRowLedBy, rowFiles, rowLeadFile, type GroupRow, type LibraryRow } from './fileManager/variantGroups';
 import { filterFiles } from './fileManager/filterSort';
 import { VariantGroupCard } from '../components/fileManager/VariantGroupCard';
 import { VariantGroupListRow } from '../components/fileManager/VariantGroupListRow';
 import { VariantGroupColumnRow } from '../components/fileManager/VariantGroupColumnRow';
 import { draggedMemberIds, selectableMembers } from './fileManager/variantSelection';
-import { useBulkVariantPrint } from './fileManager/useBulkVariantPrint';
-import { invalidateAfterLibraryDelete } from './fileManager/invalidate';
+import { useBulkVariantPrint, type LibraryPrintTarget } from './fileManager/useBulkVariantPrint';
+import { invalidateAfterLibraryDelete, invalidateLibraryContents } from './fileManager/invalidate';
 import { useVariantGroupActions } from '../components/fileManager/useVariantGroupActions';
 
 type TFunction = (key: string, options?: Record<string, unknown>) => string;
 
-// Document previews (#2976) are code-split: pdf.js and the spreadsheet
-// parsers only load when a preview is actually opened.
+// Load Three.js and the document parsers only when a preview opens.
+const ModelViewerModal = lazy(() =>
+  import('../components/ModelViewerModal').then((m) => ({ default: m.ModelViewerModal }))
+);
 const PdfPreviewModal = lazy(() =>
   import('../components/PdfPreviewModal').then((m) => ({ default: m.PdfPreviewModal }))
 );
@@ -173,8 +185,7 @@ function combineColumnFileQueries(results: UseQueryResult<LibraryFileListItem[]>
 }
 
 // Which files have a preview at all: what a double-click opens, and what the
-// toolbar's Preview button appears for (#2976). Sliced files go to the
-// full-page gcode viewer, everything else to a modal.
+// toolbar's Preview button appears for (#2976).
 function isPreviewableLibraryFile(file: LibraryFileListItem): boolean {
   const type = file.file_type;
   return (
@@ -1206,6 +1217,7 @@ const HIGHLIGHT_CARD_STYLE = { outline: '4px solid #facc15', outlineOffset: '2px
 const HIGHLIGHT_ROW_STYLE = { outline: '2px solid #facc15', outlineOffset: '-2px' } as const;
 
 interface FileCardProps {
+  inWorkspace: boolean;
   file: LibraryFileListItem;
   isSelected: boolean;
   /** The file a ?highlight= link points at, marked for a few seconds. */
@@ -1255,7 +1267,7 @@ function ShowMoreRows({ onVisible }: { onVisible: () => void }) {
   return <div ref={ref} className="h-px" aria-hidden="true" />;
 }
 
-function FileCard({ file, isSelected, isHighlighted, onSelect, onDelete, onDownload, onPrint, onSlice, onOpenInSlicer, onRunPipeline, useSlicerApi, desktopSlicer, canSlice, onPreview, onRename, onDetails, onGenerateThumbnail, onTagClick, thumbnailVersion, hasPermission, canModify, authEnabled, showModified, t }: FileCardProps) {
+function FileCard({ inWorkspace, file, isSelected, isHighlighted, onSelect, onDelete, onDownload, onPrint, onSlice, onOpenInSlicer, onRunPipeline, useSlicerApi, desktopSlicer, canSlice, onPreview, onRename, onDetails, onGenerateThumbnail, onTagClick, thumbnailVersion, hasPermission, canModify, authEnabled, showModified, t }: FileCardProps) {
   // Viewport coordinates rather than a flag, because the menu is rendered by
   // `ContextMenu` at `position: fixed` and anchored to the button (#2846). The
   // card it belongs to is only ~270px tall for a bare STL, which is shorter
@@ -1267,6 +1279,11 @@ function FileCard({ file, isSelected, isHighlighted, onSelect, onDelete, onDownl
   const canRename = canModify('library', 'update', file.created_by_id);
   const canDelete = canModify('library', 'delete', file.created_by_id);
 
+  const displayName = file.print_name || file.filename;
+  const thumbnailUrl = file.thumbnail_path && api.getLibraryFileThumbnailUrl(file.id);
+  const image = thumbnailUrl && `${thumbnailUrl}${thumbnailVersion ? (thumbnailUrl.includes('?') ? '&' : '?') + `v=${thumbnailVersion}` : ''}`;
+  const showPrint = isSlicedLibraryFile(file) && !!onPrint && hasPermission('queue:create');
+  const showPreview = canPreview3d && !!onPreview && isPreviewableLibraryFile(file);
   const menuItems: ContextMenuItem[] = [];
   if (onPrint && isSlicedLibraryFile(file)) {
     menuItems.push({
@@ -1357,7 +1374,7 @@ function FileCard({ file, isSelected, isHighlighted, onSelect, onDelete, onDownl
     <div
       data-file-id={file.id}
       style={isHighlighted ? HIGHLIGHT_CARD_STYLE : undefined}
-      className={`group relative bg-bambu-dark-secondary rounded-lg border transition-all cursor-pointer ${
+      className={`ws-library-card group relative bg-bambu-dark-secondary rounded-lg border transition-all cursor-pointer ${
         isSelected
           ? 'border-bambu-green ring-1 ring-bambu-green'
           : 'border-bambu-dark-tertiary hover:border-bambu-green/50'
@@ -1368,19 +1385,21 @@ function FileCard({ file, isSelected, isHighlighted, onSelect, onDelete, onDownl
       onDoubleClick={() => onPreview?.(file)}
     >
       {/* Thumbnail */}
-      <div className="aspect-square bg-bambu-dark flex items-center justify-center overflow-hidden rounded-t-lg">
-        {file.thumbnail_path ? (
-          <img
-            src={`${api.getLibraryFileThumbnailUrl(file.id)}${thumbnailVersion ? ((api.getLibraryFileThumbnailUrl(file.id).includes('?') ? '&' : '?') + `v=${thumbnailVersion}`) : ''}`}
-            loading="lazy"
-            alt={file.filename}
-            className="w-full h-full object-cover"
-          />
+      <ModelThumbnail
+        name={displayName}
+        onPreview={showPreview && isModelPreview(file) ? () => onPreview(file) : undefined}
+        className="ws-library-cover relative w-full aspect-square bg-bambu-dark flex items-center justify-center overflow-hidden rounded-t-lg"
+      >
+        {image ? (
+          <>
+            {inWorkspace && <img className="ws-library-fill" src={image} loading="lazy" alt="" aria-hidden />}
+            <img src={image} loading="lazy" alt={file.filename} className="w-full h-full object-cover" />
+          </>
         ) : (
           <FileTypePlaceholderIcon fileType={file.file_type} className="w-12 h-12 text-bambu-gray/30" />
         )}
         {/* File type badge */}
-        <div className={`absolute top-2 right-2 text-xs px-1.5 py-0.5 rounded font-medium ${
+        <span className={`absolute top-2 right-2 text-xs px-1.5 py-0.5 rounded font-medium ${
           file.file_type === '3mf' ? 'bg-bambu-green/90 text-white'
           // Sliced output — share the gcode blue so users see at a glance
           // that the file is already sliced and ready to print (#1543).
@@ -1392,24 +1411,38 @@ function FileCard({ file, isSelected, isHighlighted, onSelect, onDelete, onDownl
           : 'bg-bambu-gray/90 text-white'
         }`}>
           {file.file_type.toUpperCase()}
-        </div>
-      </div>
+        </span>
+      </ModelThumbnail>
 
       {/* Info */}
-      <div className="p-3">
-        <h3 className="text-sm font-medium text-white truncate" title={file.print_name || file.filename}>
-          {file.print_name || file.filename}
+      <div className="ws-library-info p-3">
+        <h3 className="text-sm font-medium text-white truncate" title={displayName}>
+          {displayName}
         </h3>
-        <div className="flex items-center gap-3 mt-1 text-xs text-bambu-gray">
+        <div className="ws-library-facts flex items-center gap-3 mt-1 text-xs text-bambu-gray">
           <span>{formatFileSize(file.file_size)}</span>
-          {file.print_time_seconds && (
+          {inWorkspace && file.print_count > 0 && (
+            <span className="text-bambu-green">{t('fileManager.printedCount', { count: file.print_count })}</span>
+          )}
+          {!!file.print_time_seconds && (
             <span className="flex items-center gap-1">
               <Clock className="w-3 h-3" />
               {formatDuration(file.print_time_seconds)}
             </span>
           )}
+          {inWorkspace && !!file.filament_used_grams && (
+            <span className="flex items-center gap-1">
+              <Weight className="w-3 h-3" aria-hidden />
+              {Math.round(file.filament_used_grams)} g
+            </span>
+          )}
+          {inWorkspace && file.sliced_for_model && (
+            <span className="flex items-center gap-1">
+              <Printer className="w-3 h-3" aria-hidden />{file.sliced_for_model}
+            </span>
+          )}
         </div>
-        {file.sliced_for_model && (
+        {!inWorkspace && file.sliced_for_model && (
           <div className="mt-1 text-xs text-bambu-gray flex items-center gap-1">
             <Printer className="w-3 h-3" />
             {file.sliced_for_model}
@@ -1423,7 +1456,7 @@ function FileCard({ file, isSelected, isHighlighted, onSelect, onDelete, onDownl
             {t('fileManager.variants.badge', { count: file.variant_count })}
           </div>
         )}
-        {file.print_count > 0 && (
+        {!inWorkspace && file.print_count > 0 && (
           <div className="mt-1 text-xs text-bambu-green">
             {t('fileManager.printedCount', { count: file.print_count })}
           </div>
@@ -1501,9 +1534,29 @@ function FileCard({ file, isSelected, isHighlighted, onSelect, onDelete, onDownl
         )}
       </div>
 
-      {/* Actions - hover-revealed with a mouse, always there without one (#2865) */}
-      <div className="absolute bottom-2 right-2 transition-opacity can-hover:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100" {...stopRowActivation}>
+      {/* The workspace promotes the existing preview and print dialog.
+          Fleet keeps the original hover menu and bulk selection behavior. */}
+      <div className={inWorkspace ? 'ws-library-actions' : 'absolute bottom-2 right-2 transition-opacity can-hover:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'} {...stopRowActivation}>
+        {inWorkspace && showPrint && (
+          <button type="button" className="ws-library-print" aria-label={`${t('common.print')} ${displayName}`} onClick={() => onPrint(file)}>
+            <Printer size={16} aria-hidden /><span>{t('common.print')}</span>
+          </button>
+        )}
+        {inWorkspace && showPreview && (
+          <button type="button" aria-label={`${t('fileManager.preview.open')} ${displayName}`} title={t('fileManager.preview.open')}
+            onClick={() => onPreview(file)}>
+            <Eye size={16} aria-hidden />{!showPrint && <span>{t('fileManager.preview.open')}</span>}
+          </button>
+        )}
+        {inWorkspace && !showPrint && !showPreview && canPreview3d && onDetails && (
+          <button type="button" aria-label={`${t('fileManager.details.title')} ${displayName}`} onClick={() => onDetails(file)}>
+            <Info size={16} aria-hidden /><span>{t('fileManager.details.title')}</span>
+          </button>
+        )}
         <button
+          type="button"
+          aria-label={`${t('common.actions')} ${displayName}`}
+          aria-expanded={!!menuAnchor}
           onClick={(e) => {
             // No open/close toggle: the menu's own outside-mousedown handler
             // has already dismissed it by the time this click lands.
@@ -1519,14 +1572,13 @@ function FileCard({ file, isSelected, isHighlighted, onSelect, onDelete, onDownl
         )}
       </div>
 
-      {/* Selection checkbox - hover-revealed with a mouse, always there without one (#2865) */}
-      <div className={`absolute top-2 left-2 w-5 h-5 rounded border-2 flex items-center justify-center transition-all ${
-        isSelected
-          ? 'bg-bambu-green border-bambu-green'
-          : 'border-white/30 bg-black/30 can-hover:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-      }`}>
-        {isSelected && <div className="w-2 h-2 bg-white rounded-sm" />}
-      </div>
+      <VariantSelectionBox
+        selectedCount={isSelected ? 1 : 0}
+        total={1}
+        label={t('printerFiles.selectFile', { name: displayName })}
+        onToggle={() => onSelect(file.id)}
+        className={`absolute top-2 left-2 ${isSelected ? '' : 'border-white/30 bg-black/30 can-hover:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'}`}
+      />
     </div>
   );
 }
@@ -1747,7 +1799,12 @@ function ColumnFileRow({ file, isSelected, isHighlighted, isFocused, showModifie
       }`}>
         {isSelected && <div className="w-1.5 h-1.5 bg-white rounded-sm" />}
       </div>
-      <div className="w-10 h-10 rounded bg-bambu-dark flex-shrink-0 overflow-hidden flex items-center justify-center">
+      <ModelThumbnail
+        name={file.print_name || file.filename}
+        onPreview={actionProps.hasPermission('library:read') && isModelPreview(file) ? () => onOpen(file) : undefined}
+        tabIndex={-1}
+        className="w-10 h-10 rounded bg-bambu-dark flex-shrink-0 overflow-hidden flex items-center justify-center"
+      >
         {file.thumbnail_path ? (
           <img
             src={`${thumbnailUrl}${thumbnailVersion ? ((thumbnailUrl.includes('?') ? '&' : '?') + `v=${thumbnailVersion}`) : ''}`}
@@ -1758,7 +1815,7 @@ function ColumnFileRow({ file, isSelected, isHighlighted, isFocused, showModifie
         ) : (
           <FileTypePlaceholderIcon fileType={file.file_type} className="w-5 h-5 text-bambu-gray/50" />
         )}
-      </div>
+      </ModelThumbnail>
       <div className="flex-1 min-w-0">
         <div className="text-sm text-white truncate">{file.print_name || file.filename}</div>
         <div className="mt-0.5 flex items-center gap-2 text-xs text-bambu-gray">
@@ -1789,13 +1846,47 @@ function ColumnFileRow({ file, isSelected, isHighlighted, isFocused, showModifie
   );
 }
 
+const emptyFileFilters: FileFilterOptions = { query: '', filterType: 'all', filterUsername: '' };
+
+// Judge the list by the files pane. The folder tree and README can each take
+// up several hundred pixels even on a wide desktop.
+function useCompactFileList(enabled: boolean, authEnabled: boolean) {
+  const pane = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(false);
+  useLayoutEffect(() => {
+    const el = pane.current;
+    if (!enabled || !el) return;
+    const measure = () => setCompact(el.clientWidth < (authEnabled ? 1180 : 1040));
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [enabled, authEnabled]);
+  return { pane, compact: enabled && compact };
+}
+
 export function FileManagerPage() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { showToast } = useToast();
-  const { hasPermission, hasAnyPermission, canModify, authEnabled } = useAuth();
-  const [searchParams] = useSearchParams();
+  const { hasPermission, hasAnyPermission, canModify, authEnabled, user } = useAuth();
+  // A host can run the optional inbox importer for a single library owner.
+  // Only show that owner the shortcut and refresh their open All Files view.
+  const inbox = user?.id === Number(import.meta.env.VITE_BAMBUDDY_INBOX_OWNER) && hasPermission('library:upload')
+    ? import.meta.env.VITE_BAMBUDDY_INBOX as string | undefined : undefined;
+  const [showInbox, setShowInbox] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const preparedId = searchParams.get('prepared');
   const navigate = useNavigate();
+
+  const workspace = useOutletContext<WorkspaceMode | null>();
+  const inWorkspace = !!workspace?.active;
+  const [showStorage, setShowStorage] = useState(false);
+  const storageId = useId();
 
   // Read folder ID from URL query parameter
   const folderIdFromUrl = searchParams.get('folder');
@@ -1830,7 +1921,7 @@ export function FileManagerPage() {
   // inside it took the drag or the drop (#3305 review).
   const [folderDropTarget, setFolderDropTarget] = useState<string | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<{ type: 'file' | 'folder' | 'bulk'; id: number; count?: number } | null>(null);
-  const [printFile, setPrintFile] = useState<LibraryFileListItem | null>(null);
+  const [printFile, setPrintFile] = useState<LibraryPrintTarget | null>(null);
   // A separate-jobs run (#3462) that was partly queued: what is in the queue,
   // so closing the dialog after a refusal doesn't queue it again on the next
   // Print (#3471 review). Kept while the selection is exactly the files left.
@@ -1852,6 +1943,7 @@ export function FileManagerPage() {
   const [viewMode, setViewMode] = useState<'grid' | 'list' | 'columns'>(() => {
     return (localStorage.getItem('library-view-mode') as 'grid' | 'list' | 'columns') || 'grid';
   });
+  const { pane, compact } = useCompactFileList(inWorkspace && viewMode === 'list', authEnabled);
   // Miller-columns keyboard navigation (#3020): the pane itself is focusable
   // and arrow keys walk the hierarchy. The focused file is tracked separately
   // from the checkbox selection so Space can toggle a file without the arrow
@@ -1931,21 +2023,47 @@ export function FileManagerPage() {
   }, [isResizing, sidebarWidth]);
 
   // Filter and sort state (persist sort preferences to localStorage)
-  const [searchQuery, setSearchQuery] = useState('');
-  const [filterType, setFilterType] = useState<string>('all');
-  const [filterUsername, setFilterUsername] = useState('');
-  const [sortField, setSortField] = useState<SortField>(() => {
-    const saved = localStorage.getItem('library-sort-field');
-    return (saved as SortField) || 'name';
+  const [filters, setFilters] = useState<FileFilterOptions>(emptyFileFilters);
+  const changeFilters = (patch: Partial<FileFilterOptions>) => setFilters(previous => ({ ...previous, ...patch }));
+  const { query: searchQuery = '', filterType, filterUsername } = filters;
+  const rowFilters = useMemo(
+    () => inWorkspace ? filters : { query: searchQuery, filterType, filterUsername },
+    [inWorkspace, filters, searchQuery, filterType, filterUsername],
+  );
+  const hasFileFilters = !!(searchQuery.trim() || filterType !== 'all' || filterUsername.trim() ||
+    rowFilters.printedOnly || rowFilters.slicedOnly || selectedTagIds.length);
+  const clearFileFilters = () => {
+    setFilters(emptyFileFilters);
+    setSelectedTagIds([]);
+  };
+
+  // The workspace can become active after the first render, when the printer
+  // count arrives. Apply the workspace default only in the absence of a choice.
+  const [sortChoice, setSortChoice] = useState(() => {
+    const field = localStorage.getItem('library-sort-field');
+    const direction = localStorage.getItem('library-sort-direction');
+    if (!field && !direction) return null;
+    return {
+      sortField: (field || 'name') as SortField,
+      sortDirection: (direction || 'asc') as SortDirection,
+    };
   });
-  const [sortDirection, setSortDirection] = useState<SortDirection>(() => {
-    const saved = localStorage.getItem('library-sort-direction');
-    return (saved as SortDirection) || 'asc';
-  });
+  const sortField = sortChoice?.sortField ?? (inWorkspace ? 'date' : 'name');
+  const sortDirection = sortChoice?.sortDirection ?? (inWorkspace ? 'desc' : 'asc');
+  const changeSort = (field: SortField, direction: SortDirection) => {
+    setSortChoice({ sortField: field, sortDirection: direction });
+    localStorage.setItem('library-sort-field', field);
+    localStorage.setItem('library-sort-direction', direction);
+  };
   // Show/hide the last-modified date on each file card (#2680). Persisted.
   const [showModified, setShowModified] = useState<boolean>(
     () => localStorage.getItem('library-show-modified') === 'true'
   );
+
+  const toggleModified = () => {
+    setShowModified(!showModified);
+    localStorage.setItem('library-show-modified', String(!showModified));
+  };
 
   // Update selectedFolderId when URL parameter changes (e.g., navigating from Project or Archive page)
   useEffect(() => {
@@ -2138,8 +2256,10 @@ export function FileManagerPage() {
   // folder.
   const paneRootOnly = viewMode === 'columns' && selectedFolderId === null && !columnsFilterActive;
 
-  const { data: files, isLoading: filesLoading, dataUpdatedAt: filesUpdatedAt } = useQuery({
+  const inboxRefresh = inbox && selectedFolderId === null && topLevelView === 'internal' ? 10000 : false;
+  const { data: files, isLoading: filesLoading, dataUpdatedAt: filesUpdatedAt, isError: filesError, refetch: retryFiles } = useQuery({
     queryKey: ['library-files', selectedFolderId, topLevelView, searchExpandsSubfolders, tagFilterKey, paneRootOnly],
+    refetchInterval: inboxRefresh,
     // When a specific folder is selected we list its contents directly; when
     // no folder is selected the topLevelView pseudo-node decides whether the
     // server scopes the result to internal-managed-storage files or to the
@@ -2161,6 +2281,7 @@ export function FileManagerPage() {
   const { data: stats } = useQuery({
     queryKey: ['library-stats'],
     queryFn: () => api.getLibraryStats(),
+    refetchInterval: inboxRefresh,
   });
 
   // Get users for the username filter autocomplete -- names only (#1894)
@@ -2183,10 +2304,10 @@ export function FileManagerPage() {
     () =>
       groupLibraryRows(
         files ?? [],
-        { query: searchQuery, filterType, filterUsername },
+        rowFilters,
         { sortField, sortDirection },
       ),
-    [files, searchQuery, filterType, filterUsername, sortField, sortDirection],
+    [files, rowFilters, sortField, sortDirection],
   );
   const filteredAndSortedFiles = useMemo(() => rowFiles(libraryRows), [libraryRows]);
   // The grid and list draw rows a page at a time: drawing all of a large
@@ -2197,7 +2318,7 @@ export function FileManagerPage() {
   const showMoreRows = useCallback(() => setRowLimit((n) => n + ROW_PAGE_SIZE), []);
   useEffect(() => {
     setRowLimit(ROW_PAGE_SIZE);
-  }, [selectedFolderId, topLevelView, searchQuery, tagFilterKey, filterType, filterUsername, sortField, sortDirection]);
+  }, [selectedFolderId, topLevelView, rowFilters, tagFilterKey, sortField, sortDirection]);
   // Draw enough pages that a highlighted file's row exists to scroll to.
   useEffect(() => {
     if (highlightedFileId === null) return;
@@ -2512,16 +2633,15 @@ export function FileManagerPage() {
     onError: (error: Error) => showToast(error.message, 'error'),
   });
 
-  // The one way into a preview (#2976): the kebab entry, the action-strip
-  // icon, a double-click on the card or row, and the toolbar button all end
-  // up here. Sliced files open the full-page gcode viewer the archive card
-  // uses; everything else opens the modal for its type. A file with no
-  // preview does nothing.
+  // The thumbnail, action strip, menu, toolbar and double-click all use the
+  // same preview. Only raw G-code has no model container to inspect.
   const openPreview = useCallback((file: LibraryFileListItem) => {
     if (!hasPermission('library:read')) return;
-    if (isSlicedLibraryFile(file)) {
+    const name = file.filename.toLowerCase();
+    // Legacy imports may mark a zipped .gcode.3mf as plain G-code.
+    if (name.endsWith('.gcode') || (file.file_type === 'gcode' && !name.endsWith('.3mf'))) {
       navigate(`/gcode-viewer?library_file=${file.id}`);
-    } else if (file.file_type === '3mf' || file.file_type === 'stl' || isStepType(file.file_type)) {
+    } else if (isModelPreview(file)) {
       setViewerFile(file);
     } else if (file.file_type === 'pdf') {
       setPdfPreviewFile(file);
@@ -2567,12 +2687,8 @@ export function FileManagerPage() {
   // none of those may be ticked here (#3020, #3628).
   const paneSelectableFiles = useMemo(
     () =>
-      filterFiles((files ?? []).filter((f) => !f.variant_elsewhere), {
-        query: searchQuery,
-        filterType,
-        filterUsername,
-      }),
-    [files, searchQuery, filterType, filterUsername],
+      filterFiles((files ?? []).filter((f) => !f.variant_elsewhere), rowFilters),
+    [files, rowFilters],
   );
   const handleSelectAll = useCallback(() => {
     if (paneSelectableFiles.length > 0) {
@@ -2589,12 +2705,6 @@ export function FileManagerPage() {
   const handleDeselectAll = useCallback(() => {
     setSelectedFiles([]);
   }, []);
-
-  const handleUploadComplete = () => {
-    queryClient.invalidateQueries({ queryKey: ['library-files'] });
-    queryClient.invalidateQueries({ queryKey: ['library-folders'] });
-    queryClient.invalidateQueries({ queryKey: ['library-stats'] });
-  };
 
   // Page-wide drag-and-drop upload (#1510). Disabled when the user lacks
   // library:upload so a non-uploader can't accidentally show the overlay,
@@ -2625,7 +2735,7 @@ export function FileManagerPage() {
       ? t('fileManager.folderNotWritable')
       : undefined;
   const { isDraggingOver, dragHandlers } = usePageFileDrop({
-    disabled: !canUpload || showUploadModal,
+    disabled: !canUpload || showUploadModal || !!viewerFile,
     onFiles: (files) => {
       setDroppedFiles(files);
       setShowUploadModal(true);
@@ -2718,7 +2828,7 @@ export function FileManagerPage() {
       onDownload: handleDownload,
       onRename: fileActionProps.onRename,
       onDelete: fileActionProps.onDelete,
-      onPrintFile: (f: LibraryFileListItem) => bulkPrint.printVersion(f),
+      onPrintFile: (f: LibraryFileListItem) => bulkPrint.printSingleFile(f),
       previewItem: (f: LibraryFileListItem) => previewMenuItem(f, openPreview, hasPermission('library:read'), t),
     },
     groupActions: variantGroup.actions,
@@ -2738,6 +2848,9 @@ export function FileManagerPage() {
   };
 
   const isLoading = foldersLoading || filesLoading;
+  const showFolders = !inWorkspace || !!folders?.length || selectedFolderId !== null || topLevelView !== 'internal';
+  const showFileTools = !!files?.length || hasFileFilters || !!searchQuery || selectedFolderId !== null ||
+    (viewMode === 'columns' && !!folders?.length);
 
   // The chain of folders from a top-level folder down to the selected one.
   // Selection is the single source of truth — clicking a folder anywhere just
@@ -2830,7 +2943,7 @@ export function FileManagerPage() {
     const query = columnFileQueries.results[i];
     const rows = groupLibraryRows(
       query?.data ?? [],
-      { filterType, filterUsername },
+      rowFilters,
       { sortField, sortDirection },
     );
     columnFiles.set(level.key, {
@@ -3282,7 +3395,7 @@ export function FileManagerPage() {
 
   return (
     <div
-      className="p-4 md:p-8 min-h-[calc(100vh-64px)] lg:h-screen flex flex-col relative"
+      className="ws-files p-4 md:p-8 min-h-[calc(100vh-64px)] lg:h-screen flex flex-col relative"
       {...dragHandlers}
     >
       {/* Drag & Drop Overlay — page-wide file upload (#1510) */}
@@ -3297,24 +3410,30 @@ export function FileManagerPage() {
       )}
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      <div className="ws-files-header flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-2xl font-bold text-white flex items-center gap-3">
             <FolderOpen className="w-7 h-7 text-bambu-green" />
             {t('fileManager.title')}
           </h1>
-          <p className="text-bambu-gray mt-1">
-            {t('fileManager.subtitle')}
-          </p>
+          {inWorkspace ? stats && (
+            <button type="button" className="ws-library-storage" aria-controls={storageId} aria-expanded={showStorage}
+              onClick={() => setShowStorage(open => !open)} title={t('settings.storageUsage')}>
+              <span>{t('fileManager.files')} {stats.total_files}</span>
+              <span aria-hidden>·</span>
+              <span>{formatFileSize(stats.total_size_bytes)}</span>
+              <ChevronDown size={15} aria-hidden />
+            </button>
+          ) : (
+            <p className="text-bambu-gray mt-1">{t('fileManager.subtitle')}</p>
+          )}
         </div>
-        {/* Wraps: up to nine controls, which pushed the page sideways on a
-            phone (#3295). Next to the title it takes only the room left over
-            (flex-1 from zero), so the title is not squeezed to fit it. */}
-        <div className="flex flex-wrap items-center sm:justify-end sm:flex-1 gap-2 min-w-0">
+        <div className="ws-files-actions flex flex-wrap items-center sm:justify-end sm:flex-1 gap-2 min-w-0">
           {/* View mode toggle */}
           <div className="flex items-center bg-bambu-dark rounded-lg p-1">
             <button
               onClick={() => handleViewModeChange('grid')}
+              aria-pressed={viewMode === 'grid'}
               className={`p-1.5 rounded transition-colors ${
                 viewMode === 'grid' ? 'bg-bambu-dark-secondary text-white' : 'text-bambu-gray hover:text-white'
               }`}
@@ -3324,6 +3443,7 @@ export function FileManagerPage() {
             </button>
             <button
               onClick={() => handleViewModeChange('list')}
+              aria-pressed={viewMode === 'list'}
               className={`p-1.5 rounded transition-colors ${
                 viewMode === 'list' ? 'bg-bambu-dark-secondary text-white' : 'text-bambu-gray hover:text-white'
               }`}
@@ -3333,6 +3453,7 @@ export function FileManagerPage() {
             </button>
             <button
               onClick={() => handleViewModeChange('columns')}
+              aria-pressed={viewMode === 'columns'}
               className={`p-1.5 rounded transition-colors ${
                 viewMode === 'columns' ? 'bg-bambu-dark-secondary text-white' : 'text-bambu-gray hover:text-white'
               }`}
@@ -3343,28 +3464,6 @@ export function FileManagerPage() {
           </div>
           <Button
             variant="secondary"
-            onClick={() => batchThumbnailMutation.mutate()}
-            disabled={batchThumbnailMutation.isPending || !hasAnyPermission('library:update_own', 'library:update_all')}
-            title={!hasAnyPermission('library:update_own', 'library:update_all') ? t('fileManager.noPermissionGenerateThumbnail') : t('fileManager.generateThumbnailsForMissing')}
-          >
-            {batchThumbnailMutation.isPending ? (
-              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-            ) : (
-              <Image className="w-4 h-4 mr-2" />
-            )}
-            {t('fileManager.generateThumbnails')}
-          </Button>
-          <Button
-            variant="secondary"
-            onClick={() => setShowExternalFolderModal(true)}
-            disabled={!hasPermission('library:upload')}
-            title={!hasPermission('library:upload') ? t('fileManager.noPermissionCreateFolder') : t('fileManager.linkExternalFolder')}
-          >
-            <FolderSymlink className="w-4 h-4 mr-2" />
-            {t('fileManager.linkExternal')}
-          </Button>
-          <Button
-            variant="secondary"
             onClick={() => setShowNewFolderModal(true)}
             disabled={!canUpload}
             title={!hasPermission('library:upload') ? t('fileManager.noPermissionCreateFolder') : addDisabledTitle}
@@ -3373,39 +3472,6 @@ export function FileManagerPage() {
             {t('fileManager.newFolder')}
           </Button>
           <Button
-            variant="secondary"
-            onClick={() => setShowTagsModal(true)}
-            title={t('fileManager.tags.manageTitle')}
-          >
-            <TagIcon className="w-4 h-4 mr-2" />
-            {t('fileManager.tags.manage')}
-          </Button>
-          {hasPermission('library:purge') && (
-            <Button
-              variant="secondary"
-              onClick={() => setShowPurgeModal(true)}
-              title={t('libraryPurge.headerTooltip')}
-            >
-              <Trash2 className="w-4 h-4 mr-2" />
-              {t('libraryPurge.headerButton')}
-            </Button>
-          )}
-          {(hasAnyPermission('library:delete_own', 'library:delete_all')) && (
-            <Link
-              to="/files/trash"
-              className="inline-flex items-center px-3 py-1.5 text-sm rounded bg-bambu-dark-secondary text-bambu-gray hover:text-white hover:bg-bambu-dark transition-colors"
-              title={t('libraryTrash.headerTooltip')}
-            >
-              <Trash2 className="w-4 h-4 mr-2" />
-              {t('libraryTrash.headerButton')}
-              {typeof trashCount === 'number' && trashCount > 0 && (
-                <span className="ml-1.5 px-1.5 py-0.5 text-xs rounded-full bg-bambu-green/20 text-bambu-green">
-                  {trashCount}
-                </span>
-              )}
-            </Link>
-          )}
-          <Button
             onClick={() => setShowUploadModal(true)}
             disabled={!canUpload}
             title={!hasPermission('library:upload') ? t('fileManager.noPermissionUpload') : addDisabledTitle}
@@ -3413,6 +3479,67 @@ export function FileManagerPage() {
             <Upload className="w-4 h-4 mr-2" />
             {t('common.upload')}
           </Button>
+          <WorkspaceTools>
+            {inbox && <Button variant="secondary" onClick={() => setShowInbox(true)}>
+              <FolderOpen className="w-4 h-4 mr-2" />
+              {t('workspace.inbox')}
+            </Button>}
+            <Button
+              variant="secondary"
+              onClick={() => batchThumbnailMutation.mutate()}
+              disabled={batchThumbnailMutation.isPending || !hasAnyPermission('library:update_own', 'library:update_all')}
+              title={!hasAnyPermission('library:update_own', 'library:update_all') ? t('fileManager.noPermissionGenerateThumbnail') : t('fileManager.generateThumbnailsForMissing')}
+            >
+              {batchThumbnailMutation.isPending ? (
+                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+              ) : (
+                <Image className="w-4 h-4 mr-2" />
+              )}
+              {t('fileManager.generateThumbnails')}
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => setShowExternalFolderModal(true)}
+              disabled={!hasPermission('library:upload')}
+              title={!hasPermission('library:upload') ? t('fileManager.noPermissionCreateFolder') : t('fileManager.linkExternalFolder')}
+            >
+              <FolderSymlink className="w-4 h-4 mr-2" />
+              {t('fileManager.linkExternal')}
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => setShowTagsModal(true)}
+              title={t('fileManager.tags.manageTitle')}
+            >
+              <TagIcon className="w-4 h-4 mr-2" />
+              {t('fileManager.tags.manage')}
+            </Button>
+            {hasPermission('library:purge') && (
+              <Button
+                variant="secondary"
+                onClick={() => setShowPurgeModal(true)}
+                title={t('libraryPurge.headerTooltip')}
+              >
+                <Trash2 className="w-4 h-4 mr-2" />
+                {t('libraryPurge.headerButton')}
+              </Button>
+            )}
+            {(hasAnyPermission('library:delete_own', 'library:delete_all')) && (
+              <Link
+                to="/files/trash"
+                className="inline-flex items-center px-3 py-1.5 text-sm rounded bg-bambu-dark-secondary text-bambu-gray hover:text-white hover:bg-bambu-dark transition-colors"
+                title={t('libraryTrash.headerTooltip')}
+              >
+                <Trash2 className="w-4 h-4 mr-2" />
+                {t('libraryTrash.headerButton')}
+                {typeof trashCount === 'number' && trashCount > 0 && (
+                  <span className="ml-1.5 px-1.5 py-0.5 text-xs rounded-full bg-bambu-green/20 text-bambu-green">
+                    {trashCount}
+                  </span>
+                )}
+              </Link>
+            )}
+          </WorkspaceTools>
         </div>
       </div>
 
@@ -3431,7 +3558,7 @@ export function FileManagerPage() {
 
       {/* Stats bar */}
       {stats && (
-        <div className="flex flex-wrap items-center gap-3 sm:gap-6 mb-6 p-3 bg-bambu-dark-secondary rounded-lg border border-bambu-dark-tertiary">
+        <div id={storageId} hidden={inWorkspace && !showStorage} className="ws-file-summary flex flex-wrap items-center gap-3 sm:gap-6 mb-6 p-3 bg-bambu-dark-secondary rounded-lg border border-bambu-dark-tertiary">
           <div className="flex items-center gap-2 text-sm">
             <File className="w-4 h-4 text-bambu-green" />
             <span className="text-bambu-gray">{t('fileManager.files')}:</span>
@@ -3463,8 +3590,9 @@ export function FileManagerPage() {
       {/* Main content */}
       <div className="flex-1 flex flex-col lg:flex-row gap-4 lg:gap-6 min-h-0">
         {/* Mobile folder selector */}
-        <div className="lg:hidden">
+        <div hidden={!showFolders} className="ws-library-folders lg:hidden">
           <select
+            aria-label={t('fileManager.folders')}
             value={selectedFolderId !== null ? String(selectedFolderId) : `__top:${topLevelView}`}
             onChange={(e) => {
               const v = e.target.value;
@@ -3477,9 +3605,9 @@ export function FileManagerPage() {
             }}
             className="w-full bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg px-3 py-2.5 text-white focus:outline-none focus:border-bambu-green"
           >
-            <option value="__top:internal">📁 {t('fileManager.allFiles')}</option>
+            <option value="__top:internal">{!inWorkspace && '📁 '}{t('fileManager.allFiles')}</option>
             {folders?.some((f) => f.is_external) && (
-              <option value="__top:external">🔗 {t('fileManager.allExternal')}</option>
+              <option value="__top:external">{!inWorkspace && '🔗 '}{t('fileManager.allExternal')}</option>
             )}
             {sortedFolders && (() => {
               // Flatten folder tree for mobile selector
@@ -3495,7 +3623,7 @@ export function FileManagerPage() {
               };
               return flattenFolders(sortedFolders).map((folder) => (
                 <option key={folder.id} value={folder.id}>
-                  {'│ '.repeat(folder.depth)}📂 {folder.name} {folder.fileCount > 0 ? `(${folder.fileCount})` : ''}
+                  {'│ '.repeat(folder.depth)}{!inWorkspace && '📂 '}{folder.name} {folder.fileCount > 0 ? `(${folder.fileCount})` : ''}
                 </option>
               ));
             })()}
@@ -3505,8 +3633,9 @@ export function FileManagerPage() {
         {/* Folder sidebar - resizable, hidden on mobile */}
         <div
           ref={sidebarRef}
+          hidden={!showFolders}
           data-testid="folder-sidebar"
-          className="hidden lg:flex flex-shrink-0 bg-bambu-dark-secondary rounded-lg border border-bambu-dark-tertiary overflow-hidden flex-col relative"
+          className="ws-library-tree hidden lg:flex flex-shrink-0 bg-bambu-dark-secondary rounded-lg border border-bambu-dark-tertiary overflow-hidden flex-col relative"
           style={{ width: `${sidebarWidth}px` }}
         >
           {/* Resize handle - drag to resize, double-click to reset */}
@@ -3531,7 +3660,7 @@ export function FileManagerPage() {
               <div className="w-0.5 h-0.5 rounded-full bg-white/70" />
             </div>
           </div>
-          <div className="p-3 border-b border-bambu-dark-tertiary flex items-center justify-between">
+          <div className="ws-library-folder-tools p-3 border-b border-bambu-dark-tertiary flex items-center justify-between">
             <h2 className="text-sm font-medium text-white">{t('fileManager.folders')}</h2>
             <div className="flex items-center gap-1">
               {/* Folder tree sort (#1770). Dropdown drives the comparator;
@@ -3667,7 +3796,7 @@ export function FileManagerPage() {
             from the file list; on narrow screens it stacks above the list
             via `order-first` and the page itself scrolls. */}
         <div className="flex-1 flex flex-col lg:flex-row min-w-0 min-h-0 gap-4 lg:gap-6">
-        <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        <div ref={pane} className="ws-library-pane flex-1 flex flex-col min-w-0 min-h-0">
           {/* Tag filter rail (#1268, #3411). Hidden entirely when the
               catalog is empty so brand-new installs don't see a stray rail. */}
           {tagCatalog.length > 0 && (
@@ -3712,8 +3841,25 @@ export function FileManagerPage() {
               </Button>
             </div>
           )}
-          {/* Search, Filter, Sort toolbar - sticky on mobile for easier access */}
-          {files && files.length > 0 && (
+          {/* A scoped search can fetch a new listing, including an empty one.
+              Keep the workspace search mounted so the user can keep typing. */}
+          {inWorkspace ? showFileTools && (
+            <WorkspaceFileToolbar
+              filters={rowFilters}
+              changeFilters={changeFilters}
+              sort={{ sortField, sortDirection }}
+              changeSort={changeSort}
+              showModified={showModified}
+              toggleModified={toggleModified}
+              fileTypes={fileTypes}
+              users={authEnabled ? users ?? [] : undefined}
+              includingSubfolders={searchExpandsSubfolders && !selectedTagIds.length}
+              matching={paneSelectableFiles.length}
+              total={files?.filter(f => !f.variant_elsewhere).length ?? 0}
+              clear={clearFileFilters}
+              selectAll={paneSelectableFiles.length && !selectedFiles.length ? handleSelectAll : undefined}
+            />
+          ) : files && files.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 sm:gap-3 mb-4 p-2 sm:p-3 bg-bambu-dark-secondary rounded-lg border border-bambu-dark-tertiary sticky top-0 z-10 lg:static">
               {/* Search */}
               <div className="relative w-full sm:w-auto sm:flex-1 sm:max-w-xs">
@@ -3722,7 +3868,7 @@ export function FileManagerPage() {
                   type="text"
                   placeholder={t('fileManager.searchFiles')}
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => changeFilters({ query: e.target.value })}
                   className="w-full pl-9 pr-3 py-1.5 bg-bambu-dark border border-bambu-dark-tertiary rounded text-sm text-white placeholder-bambu-gray focus:outline-none focus:border-bambu-green"
                 />
                 {searchExpandsSubfolders && (
@@ -3740,7 +3886,7 @@ export function FileManagerPage() {
                 <Filter className="w-4 h-4 text-bambu-gray hidden sm:block" />
                 <select
                   value={filterType}
-                  onChange={(e) => setFilterType(e.target.value)}
+                  onChange={(e) => changeFilters({ filterType: e.target.value })}
                   className="bg-bambu-dark border border-bambu-dark-tertiary rounded px-2 py-1.5 text-sm text-white focus:outline-none focus:border-bambu-green"
                 >
                   <option value="all">{t('fileManager.allTypes')}</option>
@@ -3759,14 +3905,14 @@ export function FileManagerPage() {
                     type="text"
                     placeholder={t('fileManager.filterByUser', { defaultValue: 'Filter by user' })}
                     value={filterUsername}
-                    onChange={(e) => setFilterUsername(e.target.value)}
+                    onChange={(e) => changeFilters({ filterUsername: e.target.value })}
                     list="usernames-list"
                     className={`w-32 sm:w-40 px-2 py-1.5 bg-bambu-dark border border-bambu-dark-tertiary rounded text-sm text-white placeholder-bambu-gray focus:outline-none focus:border-bambu-green ${filterUsername ? 'pr-7' : ''}`}
                     style={filterUsername ? { WebkitAppearance: 'none', MozAppearance: 'textfield' } : undefined}
                   />
                   {filterUsername && (
                     <button
-                      onClick={() => setFilterUsername('')}
+                      onClick={() => changeFilters({ filterUsername: '' })}
                       className="absolute right-2 top-1/2 -translate-y-1/2 text-bambu-gray hover:text-white z-10"
                     >
                       <X className="w-3 h-3" />
@@ -3784,11 +3930,7 @@ export function FileManagerPage() {
               <div className="flex items-center gap-2">
                 <select
                   value={sortField}
-                  onChange={(e) => {
-                    const newField = e.target.value as SortField;
-                    setSortField(newField);
-                    localStorage.setItem('library-sort-field', newField);
-                  }}
+                  onChange={(e) => changeSort(e.target.value as SortField, sortDirection)}
                   className="bg-bambu-dark border border-bambu-dark-tertiary rounded px-2 py-1.5 text-sm text-white focus:outline-none focus:border-bambu-green"
                 >
                   <option value="name">{t('common.name')}</option>
@@ -3798,11 +3940,7 @@ export function FileManagerPage() {
                   <option value="prints">{t('fileManager.prints')}</option>
                 </select>
                 <button
-                  onClick={() => setSortDirection((d) => {
-                    const newDir = d === 'asc' ? 'desc' : 'asc';
-                    localStorage.setItem('library-sort-direction', newDir);
-                    return newDir;
-                  })}
+                  onClick={() => changeSort(sortField, sortDirection === 'asc' ? 'desc' : 'asc')}
                   className="p-1.5 rounded bg-bambu-dark border border-bambu-dark-tertiary hover:border-bambu-green transition-colors"
                   title={sortDirection === 'asc' ? t('fileManager.ascending') : t('fileManager.descending')}
                 >
@@ -3813,11 +3951,7 @@ export function FileManagerPage() {
                   )}
                 </button>
                 <button
-                  onClick={() => setShowModified((v) => {
-                    const next = !v;
-                    localStorage.setItem('library-show-modified', String(next));
-                    return next;
-                  })}
+                  onClick={toggleModified}
                   className={`p-1.5 rounded bg-bambu-dark border transition-colors ${
                     showModified ? 'border-bambu-green text-bambu-green' : 'border-bambu-dark-tertiary text-white hover:border-bambu-green'
                   }`}
@@ -3841,8 +3975,8 @@ export function FileManagerPage() {
               while anything is selected, even with the selected folder's own
               pane empty: a file ticked in an intermediate column of the
               columns view still needs its count and actions (#3020). */}
-          {(filteredAndSortedFiles.length > 0 || selectedFiles.length > 0) && (
-            <div className="flex flex-wrap items-center gap-2 mb-4 p-2 bg-bambu-dark-secondary rounded-lg border border-bambu-dark-tertiary sticky top-[52px] z-10 lg:static">
+          {((!inWorkspace && filteredAndSortedFiles.length > 0) || selectedFiles.length > 0) && (
+            <div className="ws-file-selection flex flex-wrap items-center gap-2 mb-4 p-2 bg-bambu-dark-secondary rounded-lg border border-bambu-dark-tertiary sticky top-[52px] z-10 lg:static">
               {/* Select all / Deselect all */}
               {allPaneFilesSelected ? (
                 <Button
@@ -3851,7 +3985,7 @@ export function FileManagerPage() {
                   onClick={handleDeselectAll}
                 >
                   <Square className="w-4 h-4 sm:mr-1" />
-                  <span className="hidden sm:inline">{t('fileManager.deselectAll')}</span>
+                  <span>{t('fileManager.deselectAll')}</span>
                 </Button>
               ) : (
                 <Button
@@ -3860,7 +3994,7 @@ export function FileManagerPage() {
                   onClick={handleSelectAll}
                 >
                   <CheckSquare className="w-4 h-4 sm:mr-1" />
-                  <span className="hidden sm:inline">{t('fileManager.selectAll')}</span>
+                  <span>{t('fileManager.selectAll')}</span>
                 </Button>
               )}
 
@@ -3880,7 +4014,7 @@ export function FileManagerPage() {
                         title={!hasPermission('library:read') ? t('fileManager.noPermissionPreview') : undefined}
                       >
                         <Eye className="w-4 h-4 sm:mr-1" />
-                        <span className="hidden sm:inline">{t('fileManager.preview.open')}</span>
+                        <span className="sr-only sm:not-sr-only">{t('fileManager.preview.open')}</span>
                       </Button>
                     )}
                     {/* Print used to disappear the moment a second sliced file was
@@ -3896,7 +4030,7 @@ export function FileManagerPage() {
                         title={!hasPermission('queue:create') ? t('fileManager.noPermissionAddToQueue') : undefined}
                       >
                         <Printer className="w-4 h-4 sm:mr-1" />
-                        <span className="hidden sm:inline">
+                        <span className="sr-only sm:not-sr-only">
                           {bulkPrint.printLabel}
                         </span>
                       </Button>
@@ -3913,7 +4047,7 @@ export function FileManagerPage() {
                         title={t('fileManager.variants.groupTooltip')}
                       >
                         <Layers className="w-4 h-4 sm:mr-1" />
-                        <span className="hidden sm:inline">{t('fileManager.variants.groupAction')}</span>
+                        <span className="sr-only sm:not-sr-only">{t('fileManager.variants.groupAction')}</span>
                       </Button>
                     )}
                     {selectedStlFiles.length >= 1 && (
@@ -3925,7 +4059,7 @@ export function FileManagerPage() {
                         title={t('fileManager.combine.tooltip')}
                       >
                         <Combine className="w-4 h-4 sm:mr-1" />
-                        <span className="hidden sm:inline">{t('fileManager.combine.action')}</span>
+                        <span className="sr-only sm:not-sr-only">{t('fileManager.combine.action')}</span>
                       </Button>
                     )}
                     <Button
@@ -3936,7 +4070,7 @@ export function FileManagerPage() {
                       title={!hasAnyPermission('library:update_own', 'library:update_all') ? t('fileManager.noPermissionMoveFiles') : undefined}
                     >
                       <MoveRight className="w-4 h-4 sm:mr-1" />
-                      <span className="hidden sm:inline">{t('common.move')}</span>
+                      <span className="sr-only sm:not-sr-only">{t('common.move')}</span>
                     </Button>
                     <Button
                       variant="secondary"
@@ -3946,7 +4080,7 @@ export function FileManagerPage() {
                       title={!hasAnyPermission('library:update_own', 'library:update_all') ? t('fileManager.tags.noPermission') : t('fileManager.tags.bulkTooltip')}
                     >
                       <TagIcon className="w-4 h-4 sm:mr-1" />
-                      <span className="hidden sm:inline">{t('fileManager.tags.tagAction')}</span>
+                      <span className="sr-only sm:not-sr-only">{t('fileManager.tags.tagAction')}</span>
                     </Button>
                     <Button
                       variant="danger"
@@ -3962,7 +4096,7 @@ export function FileManagerPage() {
                       title={!hasAnyPermission('library:delete_own', 'library:delete_all') ? t('fileManager.noPermissionDeleteFiles') : undefined}
                     >
                       <Trash2 className="w-4 h-4 sm:mr-1" />
-                      <span className="hidden sm:inline">{t('common.delete')}</span>
+                      <span className="sr-only sm:not-sr-only">{t('common.delete')}</span>
                     </Button>
                     <Button
                       variant="secondary"
@@ -3970,7 +4104,7 @@ export function FileManagerPage() {
                       onClick={handleDeselectAll}
                     >
                       <X className="w-4 h-4 sm:mr-1" />
-                      <span className="hidden sm:inline">{t('common.clear')}</span>
+                      <span className="sr-only sm:not-sr-only">{t('common.clear')}</span>
                     </Button>
                   </div>
                 </>
@@ -3984,7 +4118,13 @@ export function FileManagerPage() {
               would strip its tabindex mid-keystroke — the focus-fixup rule
               then drops focus to <body> and kills keyboard navigation. The
               pane stays mounted and only its files pane shows the spinner. */}
-          {isLoading && viewMode !== 'columns' ? (
+          {inWorkspace && filesError && !files ? (
+            <div role="alert" className="ws-library-empty">
+              <AlertTriangle aria-hidden />
+              <p>{t('common.errorLoading')}</p>
+              <Button variant="secondary" onClick={() => void retryFiles()}>{t('common.retry')}</Button>
+            </div>
+          ) : isLoading && viewMode !== 'columns' ? (
             <div className="flex-1 flex items-center justify-center">
               <div className="flex flex-col items-center gap-3">
                 <Loader2 className="w-8 h-8 animate-spin text-bambu-green" />
@@ -4122,7 +4262,12 @@ export function FileManagerPage() {
                     </div>
                   ) : filteredAndSortedFiles.length === 0 ? (
                     <div className="h-full flex items-center justify-center px-4 text-sm text-bambu-gray text-center">
-                      {(files?.length ?? 0) > 0
+                      {inWorkspace && hasFileFilters ? (
+                        <div className="ws-library-empty">
+                          <p>{t('fileManager.noMatchingFiles')}</p>
+                          <Button variant="secondary" onClick={clearFileFilters}>{t('fileManager.clearFilters')}</Button>
+                        </div>
+                      ) : (files?.length ?? 0) > 0
                         ? t('fileManager.noMatchingFiles')
                         : selectedFolderId !== null
                           ? t('fileManager.folderIsEmpty')
@@ -4142,8 +4287,8 @@ export function FileManagerPage() {
                 </div>
               </div>
             </div>
-          ) : files?.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center">
+          ) : files?.length === 0 && !(inWorkspace && hasFileFilters) ? (
+            <div className="ws-library-empty flex-1 flex flex-col items-center justify-center">
               <div className="p-4 bg-bambu-dark rounded-2xl mb-4">
                 <FileBox className="w-12 h-12 text-bambu-gray/50" />
               </div>
@@ -4161,17 +4306,19 @@ export function FileManagerPage() {
                     ? t('fileManager.externalEmptyDescription')
                     : t('fileManager.noFilesDescription')}
               </p>
-              <Button
-                onClick={() => setShowUploadModal(true)}
-                disabled={!canUpload}
-                title={!hasPermission('library:upload') ? t('fileManager.noPermissionUpload') : addDisabledTitle}
-              >
-                <Plus className="w-4 h-4 mr-2" />
-                {t('fileManager.uploadFiles')}
-              </Button>
+              {(!inWorkspace || canUpload) && (
+                <Button
+                  onClick={() => setShowUploadModal(true)}
+                  disabled={!canUpload}
+                  title={!hasPermission('library:upload') ? t('fileManager.noPermissionUpload') : addDisabledTitle}
+                >
+                  <Plus className="w-4 h-4 mr-2" />
+                  {t('fileManager.uploadFiles')}
+                </Button>
+              )}
             </div>
           ) : filteredAndSortedFiles.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center">
+            <div className="ws-library-empty flex-1 flex flex-col items-center justify-center">
               <div className="p-4 bg-bambu-dark rounded-2xl mb-4">
                 <Search className="w-12 h-12 text-bambu-gray/50" />
               </div>
@@ -4179,13 +4326,13 @@ export function FileManagerPage() {
               <p className="text-bambu-gray text-center max-w-md mb-6">
                 {t('fileManager.noMatchingFilesDescription')}
               </p>
-              <Button variant="secondary" onClick={() => { setSearchQuery(''); setFilterType('all'); }}>
+              <Button variant="secondary" onClick={clearFileFilters}>
                 {t('fileManager.clearFilters')}
               </Button>
             </div>
-          ) : viewMode === 'grid' ? (
+          ) : viewMode === 'grid' || compact ? (
             <div className="flex-1 lg:overflow-y-auto">
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-4">
+              <div className={`ws-library-grid ${compact ? 'ws-library-list' : ''} grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-4`}>
                 {libraryRows.slice(0, rowLimit).map((row) => {
                   if (row.kind === 'group') {
                     return <VariantGroupCard key={`group-${row.id}`} row={row} {...variantViewProps} />;
@@ -4194,6 +4341,7 @@ export function FileManagerPage() {
                   return (
                   <FileCard
                     key={file.id}
+                    inWorkspace={inWorkspace}
                     file={file}
                     isSelected={selectedFiles.includes(file.id)}
                     isHighlighted={highlightedFileId === file.id}
@@ -4201,7 +4349,7 @@ export function FileManagerPage() {
                     onSelect={handleFileSelect}
                     onDelete={(id) => setDeleteConfirm({ type: 'file', id })}
                     onDownload={handleDownload}
-                    onPrint={setPrintFile}
+                    onPrint={inWorkspace && selectedSlicedFiles.length > 1 ? undefined : setPrintFile}
                     onSlice={setSliceFile}
                     onOpenInSlicer={handleOpenInSlicer}
                     desktopSlicer={preferredSlicer}
@@ -4279,17 +4427,20 @@ export function FileManagerPage() {
                     onDoubleClick={() => openPreview(file)}
                   >
                     {/* Checkbox */}
-                    <div className={`w-5 h-5 rounded border-2 flex items-center justify-center ${
-                      selectedFiles.includes(file.id)
-                        ? 'bg-bambu-green border-bambu-green'
-                        : 'border-bambu-gray/50'
-                    }`}>
-                      {selectedFiles.includes(file.id) && <div className="w-2 h-2 bg-white rounded-sm" />}
-                    </div>
+                    <VariantSelectionBox
+                      selectedCount={selectedFiles.includes(file.id) ? 1 : 0}
+                      total={1}
+                      label={t('printerFiles.selectFile', { name: file.print_name || file.filename })}
+                      onToggle={() => handleFileSelect(file.id)}
+                    />
                     {/* Name with thumbnail */}
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="relative group/thumb">
-                        <div className="w-10 h-10 rounded bg-bambu-dark flex-shrink-0 overflow-hidden">
+                        <ModelThumbnail
+                          name={file.print_name || file.filename}
+                          onPreview={hasPermission('library:read') && isModelPreview(file) ? () => openPreview(file) : undefined}
+                          className="w-10 h-10 rounded bg-bambu-dark flex-shrink-0 overflow-hidden flex items-center justify-center"
+                        >
                           {file.thumbnail_path ? (
                             <img
                               src={`${api.getLibraryFileThumbnailUrl(file.id)}${thumbnailVersions[file.id] ? ((api.getLibraryFileThumbnailUrl(file.id).includes('?') ? '&' : '?') + `v=${thumbnailVersions[file.id]}`) : ''}`}
@@ -4298,11 +4449,9 @@ export function FileManagerPage() {
                               className="w-full h-full object-cover"
                             />
                           ) : (
-                            <div className="w-full h-full flex items-center justify-center">
-                              <FileTypePlaceholderIcon fileType={file.file_type} className="w-5 h-5 text-bambu-gray/50" />
-                            </div>
+                            <FileTypePlaceholderIcon fileType={file.file_type} className="w-5 h-5 text-bambu-gray/50" />
                           )}
-                        </div>
+                        </ModelThumbnail>
                         {/* Hover preview */}
                         {file.thumbnail_path && (
                           <div className="absolute left-0 top-full mt-2 z-50 hidden group-hover/thumb:block">
@@ -4430,6 +4579,10 @@ export function FileManagerPage() {
         />
       )}
 
+      {showInbox && inbox && <WorkspaceDialog title={t('workspace.inbox')} close={() => setShowInbox(false)}>
+        <code dir="ltr" className="my-3 block select-all break-all rounded-xl bg-bambu-green/10 p-3 text-sm">{inbox}</code>
+        <p className="text-sm leading-relaxed">{t('workspace.inboxHint')}</p>
+      </WorkspaceDialog>}
       {showExternalFolderModal && (
         <ExternalFolderModal
           onClose={() => setShowExternalFolderModal(false)}
@@ -4469,7 +4622,12 @@ export function FileManagerPage() {
             setShowUploadModal(false);
             setDroppedFiles([]);
           }}
-          onUploadComplete={handleUploadComplete}
+          onUploadComplete={() => invalidateLibraryContents(queryClient)}
+          onFileUploaded={(file) => {
+            if (isSlicedLibraryFile(file) && hasPermission('queue:create')) {
+              bulkPrint.printSingleFile({ id: file.id, filename: file.filename, print_name: null });
+            }
+          }}
           initialFiles={droppedFiles.length > 0 ? droppedFiles : undefined}
         />
       )}
@@ -4559,10 +4717,18 @@ export function FileManagerPage() {
         </ConfirmModal>
       )}
 
+      {preparedId !== null && (
+        <PreparedReview key={preparedId} id={preparedId} onClose={() => {
+          const remaining = new URLSearchParams(searchParams);
+          remaining.delete('prepared');
+          setSearchParams(remaining, { replace: true });
+        }} />
+      )}
+
       {/* Held back until the variant group has loaded. The modal reads its
           candidate list once, on mount, so opening before the group arrives
           would show a single-file print for a file that has alternatives. */}
-      {printFile && (printOverride || !printFile.variant_group_id || printFileGroup !== undefined) && (
+      {preparedId === null && printFile && (printOverride || !printFile.variant_group_id || printFileGroup !== undefined) && (
         <PrintModal
           key={`${printFile.id}-${printOverride ? 'group' : 'files'}`}
           mode="create"
@@ -4646,27 +4812,39 @@ export function FileManagerPage() {
         />
       )}
 
-      {viewerFile && (
-        <ModelViewerModal
-          libraryFileId={viewerFile.id}
+      {viewerFile && isSlicedLibraryFile(viewerFile) && (
+        <FinishedModelPreview
+          source="library"
+          id={viewerFile.id}
           title={viewerFile.print_name || viewerFile.filename}
-          fileType={viewerFile.file_type}
+          thumbnailUrl={viewerFile.thumbnail_path ? api.getLibraryFileThumbnailUrl(viewerFile.id) : null}
           onClose={() => setViewerFile(null)}
-          // STEP has no server-side renderer; persist the first client render
-          // as the grid thumbnail (#2976).
-          onSnapshot={isStepType(viewerFile.file_type) ? previewSnapshotHandler(viewerFile) : undefined}
-          onSliceWithBambuddy={
-            // Only offer in-app slicing on files the SliceModal can actually
-            // handle (matches the file-row Cog visibility check at :2127).
-            isSliceableLibraryFile(viewerFile, true, preferredSlicer) && hasPermission('library:upload')
-              ? () => {
-                  const f = viewerFile;
-                  setViewerFile(null);
-                  setSliceFile(f);
-                }
-              : undefined
-          }
         />
+      )}
+
+      {viewerFile && !isSlicedLibraryFile(viewerFile) && (
+        <Suspense fallback={null}>
+          <ModelViewerModal
+            libraryFileId={viewerFile.id}
+            title={viewerFile.print_name || viewerFile.filename}
+            fileType={viewerFile.file_type}
+            onClose={() => setViewerFile(null)}
+            // STEP has no server-side renderer; persist the first client render
+            // as the grid thumbnail (#2976).
+            onSnapshot={isStepType(viewerFile.file_type) ? previewSnapshotHandler(viewerFile) : undefined}
+            onSliceWithBambuddy={
+              // Only offer in-app slicing on files the SliceModal can actually
+              // handle (matches the file-row Cog visibility check at :2127).
+              isSliceableLibraryFile(viewerFile, true, preferredSlicer) && hasPermission('library:upload')
+                ? () => {
+                    const f = viewerFile;
+                    setViewerFile(null);
+                    setSliceFile(f);
+                  }
+                : undefined
+            }
+          />
+        </Suspense>
       )}
 
       {(pdfPreviewFile || sheetPreviewFile || imagePreviewFile) && (

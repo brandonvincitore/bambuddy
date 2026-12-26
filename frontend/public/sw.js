@@ -100,6 +100,22 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
 
+  // An installed PWA can receive a model without putting the shared text
+  // into server logs or the navigation cache. Only the editor sees the
+  // fragment. An ordinary navigation never creates a workshop request.
+  if (request.method === 'POST' && request.mode === 'navigate' &&
+      url.origin === self.location.origin && url.pathname === '/share-make') {
+    event.respondWith((async () => {
+      const home = new URL('/', self.location.origin);
+      const data = await request.formData();
+      const make = String(data.get('url') || '');
+      const text = String(data.get('text') || '');
+      home.hash = new URLSearchParams({ make, text }).toString();
+      return Response.redirect(home.href, 303);
+    })());
+    return;
+  }
+
   // Skip non-GET requests
   if (request.method !== 'GET') {
     return;

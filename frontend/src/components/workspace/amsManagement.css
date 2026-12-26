@@ -1,0 +1,44 @@
+.ws-ams-name, .ws-ams-dry, .ws-ams-slot, .ws-ams-confirm {
+  display: flex; align-items: center; gap: 9px;
+}
+.ws-ams-name {
+  gap: 1px; justify-content: center; min-height: 30px; max-width: 100%; border-radius: 7px; padding-inline: 3px 0;
+}
+.ws-ams-name svg { width: 14px; height: 14px; flex: none; color: var(--ws-muted); }
+.ws-ams-name:hover { color: var(--ws-green); background: var(--ws-tint); }
+.ws-ams-manager { text-align: left; }
+.ws-ams-dry {
+  background: var(--ws-tint); color: var(--ws-green); margin-top: 8px; font-weight: 640;
+  padding: 10px 12px; min-height: 46px; border-radius: 11px; width: 100%;
+}
+.ws-ams-dry svg:last-child { margin-left: auto; }
+.ws-ams-manager p, .ws-ams-tag, .ws-ams-slot span span { font-size: 13px; color: var(--ws-muted); }
+.ws-ams-manager p { margin-top: 6px; }
+.ws-ams-manager ul { margin-top: 10px; }
+.ws-ams-manager li + li { border-top: 1px solid var(--ws-line); }
+.ws-ams-slot, .ws-ams-confirm { min-height: 54px; font-size: 14px; }
+.ws-ams-slot code { min-width: 23px; font-weight: 650; }
+.ws-ams-slot i {
+  flex: none; width: 17px; height: 17px; border-radius: 50%; border: 1px solid var(--ws-line);
+}
+.ws-ams-slot > span:first-of-type { flex: 1; min-width: 0; }
+.ws-ams-manager li button {
+  color: var(--ws-green); font-weight: 610; min-height: 42px; max-width: 39%; padding: 5px 7px; border-radius: 8px;
+}
+.ws-ams-manager li .ws-ams-remove, .ws-ams-confirm button:first-of-type { color: var(--ws-muted); }
+.ws-ams-manager li button:hover, .ws-ams-dry:enabled:hover { background: var(--ws-track); }
+.ws-ams-confirm { justify-content: flex-end; flex-wrap: wrap; }
+.ws-ams-confirm span { margin-right: auto; }
+
+/* From the workspace the user has already left the enclosure dialog.
+   Keep the settings centered, even when its original trigger is near an edge. */
+[role=dialog][data-workspace-dryer] {
+  --pc-t10: 12px; --pc-t11: 14px; --pc-i35: 17px; --pc-i4: 18px;
+  width: min(410px, 100% - 16px); max-height: calc(100dvh - 32px);
+  top: 50%; left: 50%; transform: translate(-50%, -50%); border-radius: 18px;
+}
+[role=dialog][data-workspace-dryer] :is(button:not([role=switch]), select, input:not([type=range])) { min-height: 36px; }
+@media (pointer: coarse) {
+  [role=dialog][data-workspace-dryer] :is(button:not([role=switch]), select, input:not([type=range])) { min-height: 42px; }
+  [role=dialog][data-workspace-dryer] :is(select, input) { font-size: 16px; }
+}

@@ -1,7 +1,15 @@
-import { Suspense, useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { Suspense, useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
+import { WorkspaceCameraHost } from './workspace/WorkspaceCameraHost';
+import { WorkspaceFeedback } from './workspace/WorkspaceFeedback';
+import { ChangePasswordDialog } from './ChangePasswordDialog';
+import { WorkspaceThemePicker } from './workspace/WorkspaceStyle';
+import { WorkspaceFinder } from './workspace/WorkspaceFinder';
+import { useWorkspaceStyle } from './workspace/useWorkspaceStyle';
+import { useWorkspacePrinter } from './workspace/useWorkspacePrinter';
+import { WorkspaceNavigation, WorkspaceSections, type WorkspaceMode } from './workspace/WorkspaceNavigation';
 import { PageLoading } from './PageLoading';
-import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { Printer, Archive, ListOrdered, BarChart3, Cloud, Settings, Sun, Moon, Monitor, ChevronLeft, ChevronRight, Keyboard, Github, ArrowUpCircle, Wrench, FolderKanban, FolderOpen, X, Menu, Info, Plug, Bug, LogOut, Key, Loader2, Disc3, ShieldAlert, Globe, Bell, Receipt, Megaphone, type LucideIcon } from 'lucide-react';
+import { NavLink, Outlet, useNavigate, useLocation, useNavigationType, useOutlet } from 'react-router-dom';
+import { MessageSquareText, Printer, Archive, ListOrdered, BarChart3, Cloud, Settings, Sun, Moon, Monitor, ChevronLeft, ChevronRight, Keyboard, Github, ArrowUpCircle, Wrench, FolderKanban, FolderOpen, X, Search, Menu, Info, Plug, Bug, LogOut, Disc3, ShieldAlert, Globe, Bell, Receipt, Megaphone, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from '../contexts/ThemeContext';
 import { KeyboardShortcutsModal } from './KeyboardShortcutsModal';
@@ -21,9 +29,7 @@ import { UnknownSpoolModal } from './UnknownSpoolModal';
 import { ConfirmOutcomeDialog } from './ConfirmOutcomeDialog';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
-import { Card, CardHeader, CardContent } from './Card';
 import { parseUTCDate } from '../utils/date';
-import { Button } from './Button';
 import { BugReportBubble } from './BugReportBubble';
 import { AnnouncementsPanel } from './AnnouncementsPanel';
 import { AccountMenu } from './AccountMenu';
@@ -39,7 +45,6 @@ import {
   saveSidebarOrder,
   SIDEBAR_LAYOUT_CHANGED_EVENT,
 } from '../utils/sidebarLayout';
-import { ScrollableModalOverlay } from './ScrollableModalOverlay';
 
 
 interface NavItem {
@@ -85,9 +90,10 @@ export function setDefaultView(path: string) {
 export function Layout() {
   const navigate = useNavigate();
   const location = useLocation();
+  const navigationType = useNavigationType();
   const { mode, resolvedMode, toggleMode } = useTheme();
   const { t } = useTranslation();
-  const isSidebarCompact = useIsSidebarCompact();
+  const compactViewport = useIsSidebarCompact();
 
   // Bug-report panel state lives here because the trigger moves (#2750,
   // reporter @goodjaltman). Below the sidebar-compact breakpoint the floating
@@ -117,21 +123,90 @@ export function Layout() {
   // render — refresh with the real catalog names. See #857.
   useColorCatalogVersion();
   const { user, authEnabled, logout, hasPermission, hasAnyPermission, loading: authLoading } = useAuth();
+  // Start the printer list while the Home bundle loads. The page shares
+  // this query, and deep links use it to choose the same navigation.
+  const hasPage = useOutlet() !== null;
+  const { data: workspacePrinters } = useQuery({
+    queryKey: ['printers'], queryFn: api.getPrinters,
+    enabled: hasPage && !authLoading && hasPermission('printers:read'),
+    staleTime: 60_000,
+  });
+  const printerCount = workspacePrinters?.length ?? 0;
+  const preferenceKey = `workspace:${user?.id ?? 'local'}`;
+  const workspaceStyle = useWorkspaceStyle(preferenceKey);
+  // Authentication can finish after this component mounts. A previously
+  // selected view belongs only to the account that chose it.
+  const [choice, setWorkspaceChoice] = useState<{ key: string; active: boolean }>();
+  // A shared model needs Home even when the saved default is fleet view.
+  // Honor the link for this visit without changing the user's preference.
+  useEffect(() => {
+    if (import.meta.env.VITE_BAMBUDDY_WORKSHOP === '1' && location.pathname === '/' && location.hash.startsWith('#make=') &&
+        !authLoading && authEnabled && user && hasPermission('printers:read') && hasPermission('library:upload')) {
+      setWorkspaceChoice({ key: preferenceKey, active: true });
+    }
+  }, [location.pathname, location.hash, authLoading, authEnabled, user, hasPermission, preferenceKey]);
+  const saved = localStorage.getItem(preferenceKey);
+  const workspaceChoice = choice?.key === preferenceKey ? choice.active :
+    saved === 'true' ? true : saved === 'false' ? false : null;
+  const workspaceActive = hasPage && printerCount > 0 &&
+    (workspaceChoice ?? (printerCount <= 3 && localStorage.getItem('printerPageView') !== 'camwall'));
+  const isSidebarCompact = compactViewport || workspaceActive;
+  const { currentPrinter, selectPrinter } = useWorkspacePrinter(preferenceKey, workspaceActive ? workspacePrinters : undefined);
+  // Pages share the document scroller. A long inventory should not push
+  // Home's controls above the viewport. Preserve Back and in-page filters.
+  const previousPath = useRef(location.pathname);
+  useLayoutEffect(() => {
+    const changed = previousPath.current !== location.pathname;
+    previousPath.current = location.pathname;
+    if (!workspaceActive || !changed || navigationType === 'POP') return;
+    if (location.hash && !location.hash.startsWith('#printer-card-')) return;
+    if (window.scrollY) window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [workspaceActive, location.pathname, location.hash, navigationType]);
+  const [finderOpen, setFinderOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const openFinder = useCallback(() => {
+    setMobileDrawerOpen(false);
+    setFinderOpen(true);
+  }, []);
   const { showToast } = useToast();
+  const handleLogout = async () => {
+    try {
+      await logout();
+    } catch {
+      showToast(t('login.logoutFailed'), 'error');
+    }
+  };
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
-  const [changePasswordData, setChangePasswordData] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
-  const [changePasswordLoading, setChangePasswordLoading] = useState(false);
   const [sidebarExpanded, setSidebarExpanded] = useState(() => {
     const stored = localStorage.getItem('sidebarExpanded');
     return stored !== 'false';
   });
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const drawerClose = useRef<HTMLButtonElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  // Focus the drawer before the camera picker takes focus on the C shortcut.
+  // Restore only after the underlying navigation is no longer inert.
+  useLayoutEffect(() => {
+    if (!workspaceActive || !mobileDrawerOpen) return;
+    const drawer = drawerClose.current?.closest('aside');
+    const list = drawer?.querySelector('nav');
+    if (drawer) drawer.scrollTop = 0;
+    if (list) list.scrollTop = 0;
+    drawerClose.current?.focus({ preventScroll: true });
+  }, [workspaceActive, mobileDrawerOpen]);
+  useEffect(() => {
+    if (!workspaceActive || !mobileDrawerOpen) return;
+    const trigger = moreButton.current;
+    return () => {
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, [workspaceActive, mobileDrawerOpen]);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showSwitchbar, setShowSwitchbar] = useState(false);
   const defaultSidebarOrder = useMemo(() => defaultNavItems.map(i => i.id), []);
   const [sidebarOrder, setSidebarOrder] = useState<string[]>(() => getSidebarOrder(defaultNavItems.map(i => i.id)));
   const [hiddenSystemItemIds, setHiddenSystemItemIds] = useState<string[]>(getHiddenSidebarSystemItemIds);
-  const hasRedirected = useRef(false);
+  const checkedDefaultView = useRef(false);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(() =>
     sessionStorage.getItem('dismissedUpdateVersion')
   );
@@ -451,14 +526,12 @@ export function Layout() {
 
   // Redirect to default view on initial load
   useEffect(() => {
-    if (!hasRedirected.current && location.pathname === '/') {
-      const defaultView = getDefaultView();
-      if (defaultView !== '/') {
-        hasRedirected.current = true;
-        navigate(defaultView, { replace: true });
-      }
-    }
-  }, [location.pathname, navigate]);
+    if (checkedDefaultView.current) return;
+    checkedDefaultView.current = true;
+    if (location.pathname !== '/' || location.hash || location.search) return;
+    const defaultView = getDefaultView();
+    if (defaultView !== '/') navigate(defaultView, { replace: true });
+  }, [location.pathname, location.hash, location.search, navigate]);
 
   useEffect(() => {
     localStorage.setItem('sidebarExpanded', String(sidebarExpanded));
@@ -566,9 +639,16 @@ export function Layout() {
 
   // Global keyboard shortcuts for navigation
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
-    const target = e.target as HTMLElement;
-    // Ignore if typing in an input/textarea
-    if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
+    if (e.defaultPrevented) return;
+    const target = e.target;
+    // Let native controls and modal dialogs handle their own keys.
+    if (target instanceof HTMLElement && (target.matches('input, textarea, select') || target.closest('dialog, [role="dialog"]:not(aside), [role="alertdialog"]') || target.isContentEditable)) {
+      return;
+    }
+
+    if (workspaceActive && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      openFinder();
       return;
     }
 
@@ -578,6 +658,7 @@ export function Layout() {
       if (keyNum >= 1 && keyNum <= orderedSidebarIds.length && keyNum <= 9) {
         const id = orderedSidebarIds[keyNum - 1];
         e.preventDefault();
+        if (workspaceActive) setMobileDrawerOpen(false);
 
         if (isExternalSidebarItemId(id)) {
           // External link
@@ -606,14 +687,21 @@ export function Layout() {
         case 'c':
         case 'C':
           e.preventDefault();
+          if (workspaceActive) {
+            if (!hasPermission('camera:view') || !orderedSidebarIds.includes('printers')) break;
+            setMobileDrawerOpen(true);
+          }
           setCameraListOpen(open => !open);
           break;
         case 'Escape':
+          // The camera picker restores focus to its own trigger first.
+          if (workspaceActive && cameraListOpen) break;
+          setMobileDrawerOpen(false);
           setShowShortcuts(false);
           break;
       }
     }
-  }, [navigate, orderedSidebarIds, navItemsMap, extLinksMap]);
+  }, [navigate, orderedSidebarIds, navItemsMap, extLinksMap, workspaceActive, openFinder, cameraListOpen, hasPermission]);
 
   useEffect(() => {
     document.addEventListener('keydown', handleKeyDown);
@@ -621,9 +709,18 @@ export function Layout() {
   }, [handleKeyDown]);
 
   return (
-    <div className="flex min-h-screen">
+    <div className={workspaceActive ? 'ws-shell' : 'flex min-h-screen'} data-style={workspaceActive ? workspaceStyle.style : undefined}>
+      {workspaceActive && <WorkspaceNavigation moreButton={moreButton} visible={orderedSidebarIds} pending={pendingQueueCount}
+        uploads={pendingUploadsCount} printer={hasPermission('printers:read') ? currentPrinter : undefined}
+        onMore={() => setMobileDrawerOpen(true)} onFind={openFinder} moreOpen={mobileDrawerOpen} />}
+      {workspaceActive && finderOpen && <WorkspaceFinder close={() => setFinderOpen(false)}
+        pages={orderedSidebarIds.flatMap(id => navItemsMap.get(id) ?? [])} />}
+      {workspaceActive && feedbackOpen && <WorkspaceFeedback
+        page={location.pathname === '/' ? t('workspace.home')
+          : t(defaultNavItems.find(item => item.to === '/' + location.pathname.split('/')[1])?.labelKey ?? 'workspace.title')}
+        version={versionInfo?.version} style={workspaceStyle.style} close={() => setFeedbackOpen(false)} />}
       {/* Compact Header */}
-      {isSidebarCompact && (
+      {isSidebarCompact && !workspaceActive && (
         <header className="fixed top-0 left-0 right-0 z-40 h-14 bg-bambu-dark-secondary border-b border-bambu-dark-tertiary flex items-center px-4">
           <button
             onClick={() => setMobileDrawerOpen(true)}
@@ -667,25 +764,37 @@ export function Layout() {
 
       {/* Sidebar / Mobile Drawer */}
       <aside
+        inert={isSidebarCompact && !mobileDrawerOpen}
+        role={workspaceActive && mobileDrawerOpen ? 'dialog' : undefined}
+        aria-label={workspaceActive ? t('workspace.more') : undefined}
+        aria-modal={workspaceActive && mobileDrawerOpen ? true : undefined}
         className={`bg-bambu-dark-secondary border-r border-bambu-dark-tertiary flex flex-col transition-all duration-300 ${
           isSidebarCompact
             ? `fixed inset-y-0 left-0 z-50 w-72 transform ${mobileDrawerOpen ? 'translate-x-0' : '-translate-x-full'}`
             : `fixed inset-y-0 left-0 z-30 ${sidebarExpanded ? 'w-64' : 'w-16'}`
         }`}
       >
+        {workspaceActive && <button ref={drawerClose} aria-label={t('common.close')} className="ws-drawer-close absolute top-2 right-2 p-2" onClick={() => setMobileDrawerOpen(false)}>
+          <X size={18} />
+        </button>}
         {/* Logo */}
         <div className={`border-b border-bambu-dark-tertiary flex items-center justify-center ${isSidebarCompact || sidebarExpanded ? 'p-4' : 'p-2'}`}>
-          <img
+          {workspaceActive ? <h2 className="text-lg font-semibold">{t('workspace.more')}</h2> : <img
             src={resolvedMode === 'dark' ? '/img/bambuddy_logo_dark_transparent.png' : '/img/bambuddy_logo_light.png'}
             alt="Bambuddy"
             className={isSidebarCompact || sidebarExpanded ? 'h-16 w-auto' : 'h-8 w-8 object-cover object-left'}
-          />
+          />}
         </div>
 
+        {workspaceActive && <button className="ws-drawer-find" onClick={openFinder} aria-haspopup="dialog">
+          <Search size={17} />{t('workspace.findPage')}
+        </button>}
         {/* Navigation */}
         <nav className="flex-1 p-2 overflow-y-auto">
           <ul className="space-y-2">
             {orderedSidebarIds.map((id) => {
+              // Keep Printers for the camera launcher and Archives for upload alerts.
+              if (workspaceActive && ['files', 'inventory', 'queue'].includes(id)) return null;
               const isExternal = isExternalSidebarItemId(id);
 
               if (isExternal) {
@@ -769,17 +878,18 @@ export function Layout() {
                   // Collapsed, the row is 48px wide and the nav clips anything
                   // past it: a 16px corner button, shown on hover or focus.
                   <div
-                    className={`absolute ${
+                    className={workspaceActive ? 'ws-camera-link' : `absolute ${
                       expanded
                         ? 'right-2 top-1/2 -translate-y-1/2'
                         : `right-0 top-0.5 ${cameraListOpen ? '' : 'opacity-0 group-hover/printers:opacity-100 focus-within:opacity-100'}`
                     }`}
                   >
                     <CameraLauncher
-                      placement="side"
-                      size={expanded ? 'sm' : 'xs'}
-                      onAccent={location.pathname === '/'}
-                      {...(isSidebarCompact ? {} : { open: cameraListOpen, onOpenChange: setCameraListOpen })}
+                      placement={workspaceActive ? "inline" : "side"}
+                      onCameraOpen={workspaceActive ? () => setMobileDrawerOpen(false) : undefined}
+                      size={workspaceActive ? 'md' : expanded ? 'sm' : 'xs'}
+                      onAccent={!workspaceActive && location.pathname === '/'}
+                      {...(isSidebarCompact && !workspaceActive ? {} : { open: cameraListOpen, onOpenChange: setCameraListOpen })}
                     />
                   </div>
                 );
@@ -788,10 +898,11 @@ export function Layout() {
                   <li key={id} className={id === 'printers' ? 'relative group/printers' : undefined}>
                     <NavLink
                       to={to}
+                      onClick={() => setMobileDrawerOpen(false)}
                       className={({ isActive }) =>
                         `flex items-center ${isSidebarCompact || sidebarExpanded ? 'gap-3 px-4' : 'justify-center px-2'} py-3 rounded-lg transition-colors group ${
                           isActive
-                            ? 'bg-bambu-green text-white'
+                            ? workspaceActive ? '' : 'bg-bambu-green text-white'
                             : 'text-bambu-gray-light hover:bg-bambu-dark-tertiary hover:text-white'
                         }`
                       }
@@ -818,8 +929,17 @@ export function Layout() {
               }
             })}
           </ul>
+          {workspaceActive && <WorkspaceThemePicker />}
         </nav>
 
+        {workspaceActive && <div className="ws-drawer-support">
+          <button type="button" aria-haspopup="dialog" onClick={() => { setMobileDrawerOpen(false); setFeedbackOpen(true); }}>
+            <MessageSquareText size={17} />{t('workspace.feedback')}
+          </button>
+          <button type="button" onClick={() => { setMobileDrawerOpen(false); setBugReportOpen(true); }}>
+            <Bug size={17} />{t('bugReport.title')}
+          </button>
+        </div>}
         {/* Collapse toggle - hide on compact sidebar */}
         {!isSidebarCompact && (
           <button
@@ -836,7 +956,7 @@ export function Layout() {
         )}
 
         {/* Footer */}
-        <div className="flex-shrink-0 p-2 border-t border-bambu-dark-tertiary">
+        <div className="sidebar-tools flex-shrink-0 p-2 border-t border-bambu-dark-tertiary">
           {isSidebarCompact || sidebarExpanded ? (
             <div className="flex flex-col gap-2">
               {/* Top row: icons, 32px each with no gap. Up to eight (to do,
@@ -917,20 +1037,20 @@ export function Layout() {
                 >
                   <Keyboard className="w-5 h-5" />
                 </button>
-                <button
+                {!workspaceActive && <button
                   onClick={toggleMode}
                   className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
                   title={themeSwitchTitle}
                 >
                   <ThemeIcon className="w-5 h-5" />
-                </button>
+                </button>}
                 {/* Auth off: no account menu, so the language gets its own button (#3623). */}
                 {!authEnabled && <LanguageMenu />}
                 {authEnabled && user && (
                   <>
                     <AccountMenu username={user.username} onChangePassword={() => setShowChangePasswordModal(true)} />
                     <button
-                      onClick={logout}
+                      onClick={handleLogout}
                       className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
                       title={t('nav.logout', { defaultValue: 'Logout' })}
                     >
@@ -1049,7 +1169,7 @@ export function Layout() {
                 <>
                   <AccountMenu username={user.username} onChangePassword={() => setShowChangePasswordModal(true)} />
                   <button
-                    onClick={logout}
+                    onClick={handleLogout}
                     className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
                     title={t('nav.logout', { defaultValue: 'Logout' })}
                   >
@@ -1063,8 +1183,8 @@ export function Layout() {
       </aside>
 
       {/* Main content */}
-      <main className={`flex-1 bg-bambu-dark overflow-auto transition-all duration-300 ${
-        isSidebarCompact ? 'mt-14' : sidebarExpanded ? 'ml-64' : 'ml-16'
+      <main inert={workspaceActive && mobileDrawerOpen} className={`flex-1 bg-bambu-dark overflow-auto transition-all duration-300 ${
+        workspaceActive ? 'ws-main' : isSidebarCompact ? 'mt-14' : sidebarExpanded ? 'ml-64' : 'ml-16'
       }`}>
         {/* Debug logging indicator */}
         {debugLoggingState?.enabled && (
@@ -1146,10 +1266,23 @@ export function Layout() {
             </button>
           </div>
         )}
+        {workspaceActive && <WorkspaceSections visible={orderedSidebarIds} />}
         {/* Pages load on first open (#3175); the sidebar stays meanwhile. */}
-        <Suspense fallback={<PageLoading />}>
-          <Outlet />
-        </Suspense>
+        <WorkspaceCameraHost key={preferenceKey} home={location.pathname === '/'}
+          printerId={workspaceActive && !authLoading && currentPrinter?.is_active !== false && hasPermission('camera:view') && hasPermission('printers:read')
+            ? currentPrinter?.id : undefined}>
+          <Suspense fallback={<PageLoading />}>
+            <Outlet context={{
+              active: workspaceActive, preferenceKey, visible: orderedSidebarIds, ...workspaceStyle,
+              selectedPrinterId: currentPrinter?.id, selectPrinter,
+              setActive: (active) => {
+                setWorkspaceChoice({ key: preferenceKey, active });
+                setMobileDrawerOpen(false);
+                localStorage.setItem(preferenceKey, String(active));
+              },
+            } satisfies WorkspaceMode} />
+          </Suspense>
+        </WorkspaceCameraHost>
       </main>
       <AnnouncementsPanel
         open={announcementsOpen}
@@ -1173,6 +1306,7 @@ export function Layout() {
       {/* Keyboard Shortcuts Modal */}
       {showShortcuts && (
         <KeyboardShortcutsModal
+          workspace={workspaceActive}
           onClose={() => setShowShortcuts(false)}
           sidebarItems={orderedSidebarIds.map(id => {
             if (isExternalSidebarItemId(id)) {
@@ -1225,155 +1359,15 @@ export function Layout() {
           then would drop it for everybody. */}
       {canConfirmOutcome && confirmOutcomeArchiveId !== null && (
         <ConfirmOutcomeDialog
+          key={`${confirmOutcomeArchiveId}:${confirmOutcomeRunId}`}
           archiveId={confirmOutcomeArchiveId}
           runId={confirmOutcomeRunId}
           onClose={() => setConfirmOutcomeArchiveId(null)}
         />
       )}
 
-      {/* Change Password Modal */}
       {showChangePasswordModal && (
-        <ScrollableModalOverlay
-          className="bg-black/70"
-          onClick={() => {
-            setShowChangePasswordModal(false);
-            setChangePasswordData({ currentPassword: '', newPassword: '', confirmPassword: '' });
-          }}
-        >
-          <Card
-            className="w-full max-w-md"
-            onClick={(e: React.MouseEvent) => e.stopPropagation()}
-          >
-            <CardHeader>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Key className="w-5 h-5 text-bambu-green" />
-                  <h2 className="text-lg font-semibold text-white">{t('changePassword.title')}</h2>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setShowChangePasswordModal(false);
-                    setChangePasswordData({ currentPassword: '', newPassword: '', confirmPassword: '' });
-                  }}
-                >
-                  <X className="w-5 h-5" />
-                </Button>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-4">
-                <input
-                  type="text"
-                  name="username"
-                  autoComplete="username"
-                  value={user?.username ?? ''}
-                  readOnly
-                  hidden
-                  aria-hidden="true"
-                  tabIndex={-1}
-                />
-                <div>
-                  <label className="block text-sm font-medium text-white mb-2">
-                    {t('changePassword.currentPassword')}
-                  </label>
-                  <input
-                    type="password"
-                    value={changePasswordData.currentPassword}
-                    onChange={(e) => setChangePasswordData({ ...changePasswordData, currentPassword: e.target.value })}
-                    className="w-full px-4 py-3 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:outline-none focus:ring-2 focus:ring-bambu-green/50 focus:border-bambu-green transition-colors"
-                    placeholder={t('changePassword.currentPasswordPlaceholder')}
-                    autoComplete="current-password"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-white mb-2">
-                    {t('changePassword.newPassword')}
-                  </label>
-                  <input
-                    type="password"
-                    value={changePasswordData.newPassword}
-                    onChange={(e) => setChangePasswordData({ ...changePasswordData, newPassword: e.target.value })}
-                    className="w-full px-4 py-3 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:outline-none focus:ring-2 focus:ring-bambu-green/50 focus:border-bambu-green transition-colors"
-                    placeholder={t('changePassword.newPasswordPlaceholder')}
-                    autoComplete="new-password"
-                    minLength={6}
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-white mb-2">
-                    {t('changePassword.confirmPassword')}
-                  </label>
-                  <input
-                    type="password"
-                    value={changePasswordData.confirmPassword}
-                    onChange={(e) => setChangePasswordData({ ...changePasswordData, confirmPassword: e.target.value })}
-                    className={`w-full px-4 py-3 bg-bambu-dark-secondary border rounded-lg text-white placeholder-bambu-gray focus:outline-none focus:ring-2 focus:ring-bambu-green/50 focus:border-bambu-green transition-colors ${
-                      changePasswordData.confirmPassword && changePasswordData.newPassword !== changePasswordData.confirmPassword
-                        ? 'border-red-500'
-                        : 'border-bambu-dark-tertiary'
-                    }`}
-                    placeholder={t('changePassword.confirmPasswordPlaceholder')}
-                    autoComplete="new-password"
-                    minLength={6}
-                  />
-                  {changePasswordData.confirmPassword && changePasswordData.newPassword !== changePasswordData.confirmPassword && (
-                    <p className="text-red-700 dark:text-red-400 text-xs mt-1">{t('changePassword.passwordsDoNotMatch')}</p>
-                  )}
-                </div>
-              </div>
-              <div className="mt-6 flex justify-end gap-3">
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    setShowChangePasswordModal(false);
-                    setChangePasswordData({ currentPassword: '', newPassword: '', confirmPassword: '' });
-                  }}
-                >
-                  {t('common.cancel')}
-                </Button>
-                <Button
-                  onClick={async () => {
-                    if (changePasswordData.newPassword !== changePasswordData.confirmPassword) {
-                      showToast(t('changePassword.passwordsDoNotMatch'), 'error');
-                      return;
-                    }
-                    if (changePasswordData.newPassword.length < 6) {
-                      showToast(t('changePassword.passwordTooShort'), 'error');
-                      return;
-                    }
-                    setChangePasswordLoading(true);
-                    try {
-                      await api.changePassword(changePasswordData.currentPassword, changePasswordData.newPassword);
-                      showToast(t('changePassword.success'), 'success');
-                      setShowChangePasswordModal(false);
-                      setChangePasswordData({ currentPassword: '', newPassword: '', confirmPassword: '' });
-                    } catch (error: unknown) {
-                      const message = error instanceof Error ? error.message : t('changePassword.failed');
-                      showToast(message, 'error');
-                    } finally {
-                      setChangePasswordLoading(false);
-                    }
-                  }}
-                  disabled={changePasswordLoading || !changePasswordData.currentPassword || !changePasswordData.newPassword || changePasswordData.newPassword !== changePasswordData.confirmPassword || changePasswordData.newPassword.length < 6}
-                >
-                  {changePasswordLoading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      {t('changePassword.changing')}
-                    </>
-                  ) : (
-                    <>
-                      <Key className="w-4 h-4" />
-                      {t('changePassword.title')}
-                    </>
-                  )}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </ScrollableModalOverlay>
+        <ChangePasswordDialog username={user?.username ?? ''} onClose={() => setShowChangePasswordModal(false)} />
       )}
       {/* The panel always mounts here, at the Layout root. It must not move
           into the header alongside its compact-layout trigger: the header is

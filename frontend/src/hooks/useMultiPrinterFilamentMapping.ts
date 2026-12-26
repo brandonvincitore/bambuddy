@@ -303,16 +303,19 @@ export function useMultiPrinterFilamentMapping(
   defaultMappingsPrinterId?: number | null,
   /** The signed-in user's filament rules (#3522), from `useFilamentPolicies` */
   policies?: FilamentPolicy[] | null,
+  /** Per-selection snapshots owned by the dialog, in the same order as selectedPrinterIds. */
+  snapshots?: readonly { status?: PrinterStatus; isLoading: boolean }[],
 ): UseMultiPrinterFilamentMappingResult {
   // Fetch printer status for all selected printers in parallel
-  const statusQueries = useQueries({
-    queries: selectedPrinterIds.map((printerId) => ({
+  const liveQueries = useQueries({
+    queries: snapshots ? [] : selectedPrinterIds.map((printerId) => ({
       queryKey: ['printer-status', printerId],
       queryFn: () => api.getPrinterStatus(printerId),
       enabled: selectedPrinterIds.length > 0,
       staleTime: 5000, // Consider data fresh for 5 seconds
     })),
   });
+  const statusQueries = snapshots?.map(({ status, isLoading }) => ({ data: status, isLoading })) ?? liveQueries;
   // The printers' external input names (#3874): display only, for the slot labels.
   const externalSlotQueries = useQueries({
     queries: selectedPrinterIds.map((printerId) => ({

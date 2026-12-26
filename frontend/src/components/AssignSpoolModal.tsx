@@ -12,6 +12,7 @@ import { findMaterialMismatch, normalizeValue, stripProfileQualifier, type Mater
 import { exactSpoolIdQuery, filterSpoolsByQuery } from '../utils/inventorySearch';
 import { getSwatchStyle, resolveSpoolColorName } from '../utils/colors';
 import { parseSpoolQr, scannedSpoolId } from '../utils/qrAssignTarget';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useUiSettings } from '../hooks/useUiSettings';
 
 interface AssignSpoolModalProps {
@@ -222,6 +223,8 @@ export function AssignSpoolModal({ isOpen, onClose, printerId, amsId, trayId, tr
     },
   });
 
+  const isAssigning = assignMutation.isPending || assignSpoolmanMutation.isPending;
+  const dialog = useDialogFocus(isOpen && !mismatch, isAssigning, onClose);
   if (!isOpen) return null;
 
   // Searching is what the dialog is usually opened for, so the search box
@@ -388,7 +391,6 @@ export function AssignSpoolModal({ isOpen, onClose, printerId, amsId, trayId, tr
     scanInFlightRef.current = false;
   };
 
-  const isAssigning = assignMutation.isPending || assignSpoolmanMutation.isPending;
 
   // What the slot holds now, for the context box: the spool assigned to it,
   // else what the printer reports there.
@@ -412,7 +414,8 @@ export function AssignSpoolModal({ isOpen, onClose, printerId, amsId, trayId, tr
           onClick={onClose}
         />
 
-      <div className="relative w-full max-w-2xl bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl shadow-2xl max-h-[90vh] overflow-hidden flex flex-col my-auto">
+      <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t('inventory.assignSpool')}
+        className="relative outline-none w-full max-w-2xl bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl shadow-2xl max-h-[90dvh] overflow-hidden flex flex-col my-auto">
         {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
           <div className="flex items-center gap-2">
@@ -423,7 +426,8 @@ export function AssignSpoolModal({ isOpen, onClose, printerId, amsId, trayId, tr
           </div>
           <button
             onClick={onClose}
-            className="p-1 text-bambu-gray hover:text-white rounded transition-colors"
+            aria-label={t('common.close')}
+            className="p-2 text-bambu-gray hover:text-white rounded transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
@@ -436,7 +440,7 @@ export function AssignSpoolModal({ isOpen, onClose, printerId, amsId, trayId, tr
           {trayInfo && (
             <div className="p-3 bg-bambu-dark rounded-lg border border-bambu-dark-tertiary">
               <p className="text-xs text-bambu-gray mb-1">{t('inventory.selectSpool')}:</p>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {trayInfo.color && (
                   <span
                     className="w-4 h-4 rounded-full border border-black/20"
@@ -515,7 +519,7 @@ export function AssignSpoolModal({ isOpen, onClose, printerId, amsId, trayId, tr
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <p className="text-white text-sm font-medium truncate">
+                      <p className="text-white text-sm font-medium break-words min-w-0">
                         {spool.brand ? `${spool.brand} ` : ''}{spool.material}{spool.subtype ? ` ${spool.subtype}` : ''}
                       </p>
                       <span className="text-[10px] font-mono text-bambu-gray shrink-0">#{spool.id}</span>
@@ -610,7 +614,7 @@ export function AssignSpoolModal({ isOpen, onClose, printerId, amsId, trayId, tr
                             }`}
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <p className="text-white text-sm font-medium truncate">
+                              <p className="text-white text-sm font-medium break-words min-w-0">
                                 {spool.brand ? `${spool.brand} ` : ''}{spool.material}{spool.subtype ? ` ${spool.subtype}` : ''}
                               </p>
                               <span className="text-[10px] font-mono text-bambu-gray shrink-0">#{spool.id}</span>
@@ -659,7 +663,7 @@ export function AssignSpoolModal({ isOpen, onClose, printerId, amsId, trayId, tr
           </div>
         ) : (
         /* Footer with filtering toggle */
-        <div className="flex justify-between items-center p-4 border-t border-bambu-dark-tertiary">
+        <div className="flex flex-wrap gap-2 justify-between items-center p-4 border-t border-bambu-dark-tertiary">
           <div className="flex items-center gap-2">
             <input
               id="disable-filtering-toggle"

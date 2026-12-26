@@ -65,6 +65,9 @@ interface ScheduleEvent {
 
 interface QueueTimelineViewProps {
   queueItems: PrintQueueItem[];
+  /** Limit visible bars after computing the schedule, so filtering out the
+   *  current print or an intervening job cannot move a later job earlier. */
+  visibleItemIds?: ReadonlySet<number>;
   printers: Printer[];
   printerStatuses: Record<number, { progress?: number; remaining_time?: number; state?: string }>;
   /** `queue_shortest_first`. The bars chain in dispatch order, and dispatch
@@ -96,6 +99,7 @@ function formatTooltipTime(date: Date): string {
 
 export function QueueTimelineView({
   queueItems,
+  visibleItemIds,
   printers,
   printerStatuses,
   sjfEnabled,
@@ -222,8 +226,8 @@ export function QueueTimelineView({
         chainEnd += duration;
       }
     }
-    return result;
-  }, [queueItems, printerStatuses, nowMs, sjfEnabled]);
+    return visibleItemIds ? result.filter(event => visibleItemIds.has(event.item.id)) : result;
+  }, [queueItems, printerStatuses, nowMs, sjfEnabled, visibleItemIds]);
 
   // Lanes: every printer + every distinct target_model with queue activity
   // + an "unassigned" lane if needed. Printers that have NO events queued

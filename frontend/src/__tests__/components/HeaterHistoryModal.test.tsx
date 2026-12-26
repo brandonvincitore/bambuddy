@@ -17,7 +17,8 @@ vi.mock('../../api/client', () => ({
 }));
 
 vi.mock('recharts', () => ({
-  LineChart: ({ children }: { children: React.ReactNode }) => <div data-testid="line-chart">{children}</div>,
+  LineChart: ({ children, data }: { children: React.ReactNode; data: unknown }) =>
+    <div data-testid="line-chart" data-series={JSON.stringify(data)}>{children}</div>,
   Line: () => null,
   XAxis: () => null,
   YAxis: () => null,
@@ -95,6 +96,24 @@ describe('HeaterHistoryModal', () => {
       // current=220, target=220, max=220 — multiple matches are expected.
       expect(screen.getAllByText(/220°C/).length).toBeGreaterThan(0);
     });
+  });
+
+  it('leaves disconnected periods blank without stretching the first and last sample to fill the day', async () => {
+    render(<HeaterHistoryModal {...defaultProps} />);
+    const series = JSON.parse((await screen.findByTestId('line-chart')).dataset.series!);
+    expect(series.map((point: { value: number | null }) => point.value)).toEqual([210, null, 215, null, 220]);
+    expect(series[0].time).toBe(Date.parse('2024-12-11T10:00:00Z'));
+    expect(series.at(-1).time).toBe(Date.parse('2024-12-11T10:10:00Z'));
+    expect(screen.queryByText('Current')).not.toBeInTheDocument();
+  });
+
+  it('focuses the history dialog, closes on Escape and does not pass the key on to page shortcuts', () => {
+    const onClose = vi.fn();
+    render(<HeaterHistoryModal {...defaultProps} onClose={onClose} />);
+    const modal = screen.getByRole('dialog', { name: 'Heater History' });
+    expect(modal).toHaveFocus();
+    fireEvent.keyDown(modal, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('switches series when bed mode button clicked', async () => {

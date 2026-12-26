@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import type { QueuePreheat } from '../api/client';
 
 /** What a tile needs of the preheat stage: the kiosk feed sends no job name. */
@@ -7,9 +7,11 @@ export type CameraTilePreheat = Pick<QueuePreheat, 'stage' | 'soak_seconds' | 's
 };
 import { formatCountdown, useSoakSecondsLeft } from '../utils/queuePreheat';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, Box, Flame, RectangleHorizontal, VideoOff, WifiOff } from 'lucide-react';
+import { AlertTriangle, Box, Flame, Loader2, RectangleHorizontal, RefreshCw, VideoOff, WifiOff } from 'lucide-react';
 import { getAuthToken, withStreamToken } from '../api/client';
 import { formatDuration, formatETA, type TimeFormat } from '../utils/date';
+import { useWorkspaceCamera } from '../hooks/useWorkspaceCamera';
+import type { CameraQuality, CameraStreamStats } from '../utils/cameraQuality';
 import { useStreamImgRef } from '../hooks/useStreamImgRef';
 import { useFrozenFrame } from '../hooks/useFrozenFrame';
 import { useCameraViewerId } from '../hooks/useCameraViewerId';
@@ -36,6 +38,11 @@ interface CameraTileProps {
   onClick?: () => void;
   // Optional status overlay — wired by CameraWall from the shared
   // ['printerStatus', id] query. All optional so existing tests don't break.
+  minimal?: boolean;
+  actionLabel?: string;
+  quality?: CameraQuality;
+  retryVideoRef?: RefObject<(() => void) | null>;
+  onStreamStats?: (stats: CameraStreamStats | null) => void;
   statusMode?: CameraTileStatusMode;
   printerState?: string | null;
   progress?: number | null;
@@ -102,7 +109,78 @@ const BUCKET_CHIP_CLASS: Record<StatusBucket, string> = {
   heatSoak: 'bg-orange-500/85 text-black',
 };
 
-export function CameraTile({
+function useTileLayout(cameraRotation: number, interactive: boolean) {
+  // A sideways camera is laid out at the tile's sides swapped and centred, or
+  // the rotated picture is cut off at the tile's top and bottom (#3362).
+  // One ref for either root: the tile is a button when it can be clicked.
+  const tileRef = useRef<HTMLDivElement & HTMLButtonElement>(null);
+  const sideways = isSideways(cameraRotation);
+  const tile = useSidewaysBox(tileRef, sideways);
+  const imgStyle: CSSProperties | undefined =
+    sideways && tile
+      ? {
+          position: 'absolute',
+          left: '50%',
+          top: '50%',
+          width: tile.height,
+          height: tile.width,
+          maxWidth: 'none',
+          transform: `translate(-50%, -50%) rotate(${cameraRotation}deg)`,
+        }
+      : cameraRotation
+        ? { transform: `rotate(${cameraRotation}deg)` }
+        : undefined;
+
+  const rootClass = `group relative aspect-video w-full overflow-hidden rounded-lg border border-bambu-dark-tertiary bg-black text-left ${
+    interactive ? 'focus:outline-none focus:ring-2 focus:ring-bambu-green' : 'cursor-default'
+  }`;
+
+  return { tileRef, rootClass, imgStyle };
+}
+
+// The one live workspace preview stays connected as it grows to fill the
+// phone. Wall tiles retain their live cap, lazy loading and snapshot fallback.
+export function CameraTile(props: CameraTileProps) {
+  if (props.minimal && props.mode === 'live' && props.connected) {
+    return <WorkspaceLiveTile key={props.printerId} {...props} />;
+  }
+  return <WallTile {...props} />;
+}
+
+function WorkspaceLiveTile({ printerId, printerName, cameraRotation = 0, onClick, actionLabel, quality, onStreamStats, retryVideoRef }: CameraTileProps) {
+  const { t } = useTranslation();
+  const { canvas, video, standby, state, retry } = useWorkspaceCamera(printerId, LIVE_FPS, quality, onStreamStats, retryVideoRef);
+  const { tileRef, rootClass, imgStyle } = useTileLayout(cameraRotation, !!onClick);
+  const unavailable = state === 'unavailable';
+  const content = <>
+    <span className="ws-camera-picture absolute inset-0" role="img" aria-label={printerName}>
+      <video ref={video} muted playsInline disablePictureInPicture style={imgStyle}
+        className="pointer-events-none absolute inset-0 h-full w-full select-none object-contain" />
+      <video ref={standby} muted playsInline disablePictureInPicture style={imgStyle}
+        className="pointer-events-none absolute inset-0 h-full w-full select-none object-contain" />
+      <canvas ref={canvas} style={imgStyle}
+        className="absolute inset-0 h-full w-full select-none object-contain" />
+    </span>
+    {state === 'live' ? <span className="ws-live">{t('printers.camWall.live')}</span> :
+      state === 'preview' ? <span className="ws-waiting" role="status" aria-label={t('camera.connectingToCamera')}>
+        <Loader2 className="h-5 w-5 motion-safe:animate-spin" />
+      </span> :
+      <span role="status" className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80 px-2 text-center text-xs text-white">
+        {unavailable ? <VideoOff aria-hidden className="h-5 w-5" /> : <Loader2 aria-hidden className="h-5 w-5 motion-safe:animate-spin" />}
+        {t(state === 'connecting' ? 'camera.connectingToCamera' : 'camera.connectionLost')}
+        {unavailable && onClick && <span className="inline-flex items-center gap-1.5 rounded-lg border border-white/40 px-3 py-1.5">
+          <RefreshCw aria-hidden className="h-4 w-4" />{t('camera.reconnectNow')}
+        </span>}
+      </span>}
+  </>;
+
+  if (!onClick) return <div ref={tileRef} className={rootClass}>{content}</div>;
+  return <button ref={tileRef} type="button" onClick={unavailable ? retry : onClick}
+    aria-label={unavailable ? t('camera.reconnectNow') : actionLabel ?? t('printers.openCameraOverlay') + ' · ' + printerName}
+    className={rootClass}>{content}</button>;
+}
+
+function WallTile({
   printerId,
   printerName,
   cameraRotation = 0,
@@ -110,6 +188,7 @@ export function CameraTile({
   snapshotIntervalMs,
   connected,
   onClick,
+  minimal = false,
   statusMode = 'off',
   printerState = null,
   progress = null,
@@ -280,26 +359,7 @@ export function CameraTile({
   // clickable and then does nothing.
   const interactive = onClick != null;
 
-  // A sideways camera is laid out at the tile's sides swapped and centred, or
-  // the rotated picture is cut off at the tile's top and bottom (#3362).
-  // One ref for either root: the tile is a button when it can be clicked.
-  const tileRef = useRef<HTMLDivElement & HTMLButtonElement>(null);
-  const sideways = isSideways(cameraRotation);
-  const tile = useSidewaysBox(tileRef, sideways);
-  const imgStyle: CSSProperties | undefined =
-    sideways && tile
-      ? {
-          position: 'absolute',
-          left: '50%',
-          top: '50%',
-          width: tile.height,
-          height: tile.width,
-          maxWidth: 'none',
-          transform: `translate(-50%, -50%) rotate(${cameraRotation}deg)`,
-        }
-      : cameraRotation
-        ? { transform: `rotate(${cameraRotation}deg)` }
-        : undefined;
+  const { tileRef, rootClass, imgStyle } = useTileLayout(cameraRotation, interactive);
 
   const bucket = classifyState(printerState, hmsErrorCount, queuePreheat);
   const isPreheat = bucket === 'preheating' || bucket === 'heatSoak';
@@ -318,10 +378,6 @@ export function CameraTile({
   const nozzleTemps = [temperatures?.nozzle, temperatures?.nozzle_2].filter(
     (v): v is number => v != null,
   );
-
-  const rootClass = `group relative aspect-video w-full overflow-hidden rounded-lg border border-bambu-dark-tertiary bg-black text-left ${
-    interactive ? 'focus:outline-none focus:ring-2 focus:ring-bambu-green' : 'cursor-default'
-  }`;
 
   const content = (
     <>
@@ -389,6 +445,9 @@ export function CameraTile({
         </span>
       )}
 
+      {minimal ? (
+        !errored && mode === 'live' && <span className="ws-live">{t('printers.camWall.live')}</span>
+      ) : <>
       {/* Mode indicator (top-right) */}
       <span
         className={`absolute right-2 top-2 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
@@ -472,6 +531,7 @@ export function CameraTile({
         )}
         <span className="block truncate text-xs font-medium">{printerName}</span>
       </div>
+      </>}
     </>
   );
 

@@ -1,0 +1,283 @@
+/* Only the personal workspace mounts this overlay. Leave the same usable width for
+   multi-plate and nozzle-rack pickers and keep the submit button below every warning. */
+.ws-print-overlay {
+  --print-space: 20px;
+  padding: 18px; overscroll-behavior: contain;
+}
+.ws-print-overlay > .ws-print-dialog.card-shadow {
+  max-height: calc(100dvh - 36px); overscroll-behavior: contain; scrollbar-width: thin;
+  border-radius: 20px; background: var(--ws-card); color: var(--ws-text); box-shadow: 0 24px 90px #0004;
+}
+/* The sheet receives initial focus. Keep the ring on its interactive controls. */
+.ws-print-overlay > .ws-print-dialog:focus { outline: 2px solid transparent; outline-offset: -2px; }
+.ws-print-overlay .ws-print-dialog.card-shadow > .app-card-content { padding: 0; }
+.ws-print-overlay .ws-print-heading { gap: 12px; padding: 14px var(--print-space); }
+.ws-print-overlay .ws-print-heading > div { min-width: 0; gap: 12px; }
+.ws-print-overlay .ws-print-heading > div > svg {
+  flex: none; width: 42px; height: 42px; padding: 10px;
+  border-radius: 12px; background: var(--ws-tint); color: var(--ws-green);
+}
+.ws-print-overlay .ws-print-heading h2 {
+  font-size: 13px; font-weight: 550; line-height: 1.4; color: var(--ws-muted); overflow-wrap: anywhere;
+}
+.ws-print-overlay .ws-print-heading h2 span {
+  display: block; font-size: 18px; font-weight: 670; line-height: 1.35;
+  color: var(--ws-text); letter-spacing: -.02em;
+}
+.ws-print-overlay .ws-print-heading > button { min-width: 40px; padding: 6px; color: var(--ws-muted); }
+.ws-print-overlay .ws-print-form {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center;
+  gap: 12px; padding: 16px var(--print-space) var(--print-space);
+}
+.ws-print-overlay .ws-print-fields { display: contents; }
+.ws-print-overlay :is(.ws-print-form,.ws-print-fields) > * { grid-column: 1/-1; margin-block: 0; min-width: 0; overflow-wrap: anywhere; }
+.ws-print-overlay .ws-print-form svg { flex-shrink: 0; }
+.ws-print-overlay .ws-print-destination {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--ws-muted); font-size: 14px;
+}
+.ws-print-overlay .ws-print-destination strong { color: var(--ws-text); }
+.ws-print-overlay :is(.ws-print-assignment,.ws-print-timing) {
+  margin-block: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr);
+  gap: 4px; padding: 3px; border-radius: 12px; background: var(--ws-bg); border: 1px solid var(--ws-line);
+}
+.ws-print-overlay :is(.ws-print-assignment,.ws-print-timing) button {
+  min-width: 0; gap: 6px; padding: 6px 8px; min-height: 34px; font-weight: 550;
+  border: 1px solid transparent; border-radius: 9px; color: var(--ws-muted); background: transparent;
+}
+.ws-print-overlay :is(.ws-print-assignment,.ws-print-timing) button:hover { color: var(--ws-text); }
+.ws-print-overlay .ws-print-assignment [aria-pressed=true] {
+  color: var(--ws-text); background: var(--ws-card); border-color: var(--ws-line); box-shadow: 0 1px 3px #0001;
+}
+.ws-print-overlay .ws-print-timing button[aria-pressed=true] { background: var(--ws-fill); color: white; }
+.ws-print-overlay .ws-print-printers { display: grid; gap: 8px; grid-template-columns: minmax(0,1fr); }
+.ws-print-overlay .ws-print-printers > * { margin-block: 0; }
+.ws-print-overlay .ws-print-printer { padding: 10px 12px; gap: 10px; border-radius: 12px; }
+.ws-print-overlay .ws-print-printer > div { min-width: 0; }
+.ws-print-overlay .ws-print-printer > :last-child { flex-shrink: 0; }
+.ws-print-overlay .ws-print-printer[aria-pressed=true]:enabled {
+  background: var(--ws-tint); border-color: color-mix(in srgb,var(--ws-green) 42%,var(--ws-line));
+}
+.ws-print-overlay .ws-print-printer[aria-pressed=true]:enabled svg.text-bambu-green { color: var(--ws-green); }
+.ws-print-overlay .ws-print-printer[aria-pressed=true]:enabled .bg-bambu-green { background: var(--ws-fill); border-color: var(--ws-fill); }
+.ws-print-overlay .ws-print-printer[aria-pressed=true]:enabled .bg-bambu-green .text-white { color: white; }
+/* An opaque badge keeps its contrast on both the selected and plain rows. */
+.ws-print-overlay .ws-print-printer .ws-print-state {
+  --print-tone: var(--ws-green);
+  background: color-mix(in srgb, var(--print-tone) 15%, var(--ws-card));
+  color: color-mix(in srgb, var(--print-tone) 68%, var(--ws-text));
+  max-width: 40%; font-size: 12px; line-height: 1.45; font-weight: 600;
+}
+.ws-print-overlay .ws-print-printer .ws-print-state[data-busy=true] { --print-tone: var(--ws-amber); }
+
+/* One disclosure shows the actual mapping. Its full picker keeps its own positioning. */
+.ws-print-overlay .ws-print-mapping { padding: 0 12px; border: 1px solid var(--ws-line); border-radius: 12px; }
+.ws-print-overlay .ws-print-mapping > button[aria-expanded] {
+  flex-wrap: wrap; gap: 5px 8px; min-height: 42px; padding-block: 10px; font-weight: 610; text-align: start;
+}
+.ws-print-overlay .ws-print-mapping > button[aria-expanded] > span:first-of-type { color: var(--ws-text); }
+.ws-print-overlay .ws-print-mapping > button > span.text-bambu-green { color: var(--ws-green); }
+.ws-print-overlay .ws-print-mapping :is(.text-orange-700,.text-orange-600,.text-yellow-700) { color: var(--ws-amber); }
+.ws-print-overlay .ws-print-mapping [role=combobox].text-bambu-green { color: var(--ws-green); }
+.ws-print-overlay .ws-print-mapping > :not(button) { margin: 0 0 10px; }
+.ws-print-overlay .ws-print-mapping [role=combobox] { min-height: 36px; }
+.ws-print-overlay .ws-print-mapping > div .text-xs { font-size: 13px; line-height: 1.4; }
+[data-ws-print-slots] { overscroll-behavior: contain; }
+[data-ws-print-slots] [role=option] { min-height: 36px; font-size: 13px; line-height: 1.4; }
+[data-ws-print-slots] [role=option][aria-selected=true],
+[data-ws-print-slots] [role=option][aria-selected=true] .text-bambu-gray { color: var(--text-primary); }
+[data-ws-print-slots] [role=option] .font-mono { font-size: 11px; }
+.ws-print-overlay .ws-print-trays { flex-basis: 100%; min-width: 0; color: var(--ws-muted); }
+.ws-print-overlay .ws-print-tray {
+  display: grid; grid-template-columns: fit-content(41%) auto minmax(0,1fr);
+  gap: 4px 8px; align-items: center; font-size: 13px; font-weight: 450; line-height: 1.4;
+}
+.ws-print-overlay .ws-print-tray + .ws-print-tray { border-top: 1px solid var(--ws-line); margin-top: 7px; padding-top: 7px; }
+.ws-print-overlay .ws-print-tray > span { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ws-print-overlay .ws-print-tray > span > span { min-width: 0; }
+
+.ws-print-overlay .ws-print-tray i { flex: none; width: 14px; height: 14px; border: 1px solid #8886; border-radius: 50%; }
+.ws-print-overlay .ws-print-tray > span strong { color: var(--ws-text); font-weight: 600; }
+.ws-print-overlay .ws-print-tray > span > strong { flex: none; white-space: nowrap; }
+.ws-print-overlay .ws-print-tray small { grid-column: 1/-1; font-size: 12px; }
+.ws-print-overlay .ws-print-missing {
+  width: 100%; min-height: 44px; color: var(--ws-muted); text-align: start;
+  padding-block: 6px; border-top: 1px solid var(--ws-line);
+}
+.ws-print-overlay .ws-print-missing > strong {
+  color: color-mix(in srgb, var(--ws-amber) 82%, var(--ws-text)); font-weight: 650;
+  text-decoration: underline; text-underline-offset: 3px;
+}
+.ws-print-overlay .ws-print-missing:is(:hover,:focus-visible) > strong { color: var(--ws-text); }
+
+.ws-print-overlay .ws-print-options > button, .ws-print-overlay .ws-print-extra-toggle {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 11px;
+  min-height: 40px; text-align: start; border: 1px solid var(--ws-line); border-radius: 10px;
+  color: var(--ws-text); font-size: 14px; font-weight: 570;
+}
+.ws-print-overlay :is(.ws-print-options > button,.ws-print-extra-toggle):is(:hover,[aria-expanded=true]) {
+  background: var(--ws-bg);
+}
+.ws-print-overlay .ws-print-extra-toggle svg:last-child { margin-left: auto; }
+.ws-print-overlay .ws-print-extra-toggle strong {
+  display: block; color: var(--ws-muted); font-weight: 500; font-size: 13px;
+}
+.ws-print-overlay .ws-print-options:has(> button[aria-expanded=false]):has(+ .ws-print-quantity:not([data-batch])) { grid-column: 1; }
+.ws-print-overlay .ws-print-options:has(> button[aria-expanded=false]) + .ws-print-quantity:not([data-batch]) { grid-column: 2; }
+.ws-print-overlay .ws-print-option-row {
+  display: grid; grid-template-columns: minmax(0,1fr) clamp(145px,28%,235px);
+}
+.ws-print-overlay .ws-print-choice {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: 3px; padding: 3px;
+  border-radius: 10px; border: 1px solid var(--ws-line); background: var(--ws-card);
+}
+.ws-print-overlay .ws-print-choice > button {
+  min-width: 0; min-height: 34px; padding: 4px; color: var(--ws-muted);
+  font-size: 13px; font-weight: 570; border-radius: 7px; background: transparent;
+}
+.ws-print-overlay .ws-print-choice > button[aria-pressed=true] { color: white; background: var(--ws-fill); }
+.ws-print-overlay .ws-print-choice > button[data-mode=off][aria-pressed=true] {
+  color: var(--ws-text); background: var(--ws-track); box-shadow: inset 0 0 0 1px var(--ws-line);
+}
+.ws-print-overlay .ws-print-quantity { gap: 8px; flex-wrap: wrap; }
+.ws-print-overlay .ws-print-quantity label { color: var(--ws-text); font-weight: 550; }
+.ws-print-overlay .ws-print-quantity input { width: 72px; min-height: 40px; text-align: center; border-radius: 10px; }
+.ws-print-overlay .ws-print-schedule {
+  display: flex; flex-direction: column; gap: 10px; padding-top: 12px; border-top: 1px solid var(--ws-line);
+}
+.ws-print-overlay .ws-print-schedule > *, .ws-print-overlay .ws-print-extras > * { margin-block: 0; }
+.ws-print-overlay .ws-print-schedule > :first-child > label { color: var(--ws-text); font-weight: 600; }
+.ws-print-overlay .ws-print-help { font-size: 13px; line-height: 1.45; }
+.ws-print-overlay .ws-print-extras:not([hidden]) { display: grid; gap: 8px; padding: 12px; border-radius: 10px; background: var(--ws-bg); }
+.ws-print-overlay .ws-print-datetime > div { min-width: 0; }
+.ws-print-overlay .ws-print-datetime > div:last-child { width: 38%; max-width: 145px; }
+.ws-print-overlay .ws-print-datetime button { min-height: 34px; display: grid; place-items: center; min-width: 32px; right: 4px; }
+.ws-schedule-shortcuts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.ws-schedule-shortcuts button {
+  flex: 1; min-height: 38px; background: var(--ws-track); color: var(--ws-text);
+  border-radius: 9px; font-size: 13px; font-weight: 550;
+}
+.ws-schedule-shortcuts button:hover { background: var(--ws-tint); color: var(--ws-green); }
+.ws-print-overlay .ws-print-form input[type=checkbox] { width: 17px; height: 17px; flex: none; accent-color: var(--ws-fill); }
+.ws-print-overlay .ws-print-schedule input[type=checkbox] + label { cursor: pointer; min-height: 32px; display: flex; align-items: center; }
+.ws-print-overlay .ws-print-feedback > button { min-height: 38px; border-radius: 10px; padding: 6px 10px; text-align: start; }
+.ws-print-overlay .ws-print-feedback > button[aria-pressed=true] {
+  background: var(--ws-tint); border-color: var(--ws-green); color: var(--ws-green);
+}
+.ws-print-overlay .ws-print-actions {
+  padding-top: 14px; border-top: 1px solid var(--ws-line); flex-wrap: wrap; row-gap: 6px;
+}
+.ws-print-overlay .ws-print-material-note {
+  display: flex; align-items: center; gap: 6px; flex: 0 0 100%; min-width: 0;
+  color: color-mix(in srgb, var(--ws-amber) 76%, var(--ws-text)); font-size: 13px; font-weight: 550;
+}
+.ws-print-overlay .ws-print-material-note span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-print-overlay .ws-print-actions button { min-height: 44px; }
+.ws-print-overlay .ws-print-actions button[type=submit] { flex-grow: 1.65; }
+/* Give the actions their own row instead of floating over warnings and inputs.
+   Only the middle section scrolls. The desktop form retains its normal grid. */
+@media (max-width: 639px), (max-width: 1024px) and (max-height: 540px) {
+  .ws-print-overlay {
+    --print-space: 16px; align-items: end;
+    padding: max(10px,env(safe-area-inset-top)) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  }
+  .ws-print-overlay > .ws-print-dialog.card-shadow {
+    display: flex; flex-direction: column; max-height: 100%; border: 0; border-radius: 22px 22px 0 0; overflow: hidden;
+  }
+  .ws-print-overlay .ws-print-dialog > .app-card-content, .ws-print-overlay .ws-print-form {
+    display: flex; flex-direction: column; min-height: 0; align-items: stretch; gap: 0; padding: 0;
+  }
+  .ws-print-overlay .ws-print-heading { flex: none; padding-block: 12px; }
+  .ws-print-overlay .ws-print-heading h2 span {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  }
+  .ws-print-overlay .ws-print-fields {
+    display: grid; grid-template-columns: minmax(0,1fr) auto; grid-auto-rows: max-content;
+    align-items: center; gap: 10px; padding: 12px var(--print-space); min-height: 0;
+    overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scroll-padding-block: 10px;
+  }
+  .ws-print-overlay .ws-print-actions {
+    flex: none; padding: 10px var(--print-space) max(10px, env(safe-area-inset-bottom)); column-gap: 10px;
+  }
+  .ws-print-overlay .ws-print-actions button { min-width: 0; padding-inline: 8px; }
+  .ws-print-overlay .ws-print-mapping > div > div:first-child button { min-height: 40px; }
+  .ws-print-overlay .ws-print-mapping [role=combobox] { min-height: 44px; scroll-margin-block-start: 32px; }
+  /* Keep the weight intact when the tray name takes the first line. */
+  .ws-print-overlay .ws-print-mapping [role=combobox] > span.truncate { white-space: normal; overflow-wrap: anywhere; }
+  .ws-print-overlay .ws-print-mapping [role=combobox] .truncate .text-bambu-gray { display: inline-block; font-size: 12px; }
+  [data-ws-print-slots] [role=option] { min-height: 44px; }
+}
+@media (max-width: 1024px) and (max-height: 540px) {
+  .ws-print-overlay .ws-print-heading { padding-block: 4px; }
+  .ws-print-overlay .ws-print-heading h2 span { -webkit-line-clamp: 1; font-size: 15px; }
+  .ws-print-overlay .ws-print-actions { padding-block: 6px max(6px,env(safe-area-inset-bottom)); }
+}
+@media (max-width: 639px) {
+  .ws-print-overlay .ws-print-heading > button { min-width: 44px; min-height: 44px; }
+  .ws-print-overlay .ws-print-heading h2 span { font-size: 16px; }
+  .ws-print-overlay .ws-print-form :is(input[type=text],input[type=number]) { font-size: 16px; min-height: 44px; }
+  .ws-print-overlay :is(.ws-print-assignment,.ws-print-timing) > button { min-height: 40px; padding-inline: 4px; }
+  .ws-print-overlay :is(.ws-print-options > button,.ws-print-extra-toggle,.ws-print-feedback > button) { min-height: 44px; }
+  .ws-print-overlay .ws-print-quantity input { width: 60px; }
+  .ws-print-overlay .ws-print-feedback { gap: 6px; }
+  .ws-print-overlay .ws-print-feedback button { flex: 1 1 40%; font-size: 13px; justify-content: center; max-width: 100%; padding-inline: 7px; }
+  .ws-print-overlay .ws-print-feedback button:last-child { flex-basis: 53%; }
+  .ws-print-overlay .ws-print-printer { padding: 9px; }
+  .ws-print-overlay .ws-print-option-row { gap: 8px; }
+  .ws-print-overlay .ws-print-options > div button { min-height: 40px; }
+  .ws-print-overlay .ws-print-datetime button { min-width: 42px; min-height: 42px; right: 1px; }
+  .ws-print-overlay .ws-print-schedule input[type=checkbox] + label { flex: 1; min-height: 40px; }
+  .ws-print-overlay .ws-print-schedule input[type=checkbox]:disabled + label { cursor: not-allowed; }
+  .ws-print-overlay .ws-print-mapping > div > div:first-child { flex-wrap: wrap; gap: 6px; }
+  .ws-print-overlay .ws-print-mapping label:has(input[type=checkbox]) { min-height: 40px; }
+}
+@media (max-width: 375px) {
+  .ws-print-overlay { --print-space: 12px; }
+  .ws-print-overlay .ws-print-quantity { gap: 5px; }
+  .ws-print-overlay .ws-print-quantity input { width: 52px; }
+  .ws-print-overlay :is(.ws-print-timing,.ws-print-assignment) > button > svg { display: none; }
+  .ws-print-overlay .ws-print-tray { font-size: 12px; gap: 5px; }
+  .ws-print-overlay .ws-print-option-row { grid-template-columns: minmax(0,1fr); gap: 4px; }
+  .ws-print-overlay .ws-print-options > button { padding-inline: 7px; gap: 5px; font-size: 13px; }
+}
+
+/* Keep the agent's estimates visually separate from the live tray mapping. */
+.prepared-summary {
+  display: grid; gap: 5px; padding: 10px 14px 0; border-radius: 12px;
+  background: var(--ws-bg, var(--bg-primary)); color: var(--text-primary);
+  font-size: 14px; line-height: 1.45; overflow-wrap: anywhere;
+}
+.prepared-summary .prepared-line {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 0 14px;
+}
+.prepared-summary .prepared-line span, .prepared-summary .prepared-facts {
+  color: var(--ws-muted, var(--text-secondary)); font-size: 13px;
+}
+.prepared-summary .prepared-line :is(a,button) {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 42px; text-align: start;
+  color: var(--ws-green, var(--text-primary)); font-weight: 600; font-size: 13px;
+}
+.prepared-summary .prepared-line :is(a,button):hover { text-decoration: underline; }
+.prepared-summary .prepared-warnings li {
+  display: flex; align-items: baseline; gap: 7px; padding-top: 4px;
+  color: var(--ws-amber, var(--text-primary)); font-size: 13px;
+}
+.prepared-summary .prepared-warnings svg { flex-shrink: 0; transform: translateY(2px); }
+
+/* Keep the review actions reachable even with lengthy notes or expanded settings.
+   On smaller screens the existing bottom sheet already scrolls just the fields. */
+@media (min-width: 640px) and (min-height: 541px), (min-width: 1025px) {
+  .ws-print-overlay[data-prepared-print] > .ws-print-dialog.card-shadow {
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .ws-print-overlay[data-prepared-print] :is(.app-card-content, .ws-print-form) {
+    display: flex; flex-direction: column; min-height: 0; align-items: stretch; gap: 0; padding: 0;
+  }
+  .ws-print-overlay[data-prepared-print] .ws-print-fields {
+    min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+    display: grid; grid-template-columns: minmax(0,1fr) auto; grid-auto-rows: max-content;
+    align-items: center; gap: 12px; padding: 16px var(--print-space);
+  }
+  .ws-print-overlay[data-prepared-print] .ws-print-actions {
+    flex: none; padding: 14px var(--print-space);
+  }
+}

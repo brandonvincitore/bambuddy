@@ -1,0 +1,150 @@
+/* Group physical trays by enclosure. Keep four slots plus a single-spool
+   dryer in sight on phones. Larger setups scroll inside the panel. */
+.ws-feed-state, .ws-installed,
+.ws-reel-detail, .ws-reel-detail > div, .ws-reel-detail button {
+  display: flex; align-items: center;
+}
+.ws-filament > header button.ws-feed-state {
+  min-height: 26px; gap: 5px; color: var(--ws-green); font-weight: 600; font-size: 12px; line-height: 1.25;
+  border-radius: 7px; padding: 4px 7px; margin: 0 auto 0 8px; background: var(--ws-tint); overflow-wrap: anywhere;
+}
+.ws-filament > header button.ws-feed-state:hover { box-shadow: inset 0 0 0 1px var(--ws-green); }
+.ws-filament > header:has(.ws-feed-state) .ws-panel-title { margin-right: 0; }
+.ws-installed {
+  gap: 2px; min-height: 36px; min-width: 36px; justify-content: center; padding-inline: 5px;
+  color: var(--ws-text); font-size: 13px; font-weight: 540; border-radius: 7px; overflow-wrap: anywhere;
+}
+.ws-installed:hover { color: var(--ws-green); background: var(--ws-tint); }
+.ws-panel .ws-installed svg { width: 15px; height: 15px; color: var(--ws-muted); }
+.ws-stock {
+  position: relative;
+  --ws-reel-height: clamp(55px, 14cqw, 105px);
+  --ws-slot-min: clamp(45px, 15cqw, 86px);
+  --ws-bay-min: 145px;
+  padding: 12px; flex: 1; display: flex; justify-content: center; flex-direction: column;
+}
+.ws-reels {
+  display: flex; gap: 10px; overflow-x: auto; overscroll-behavior-x: contain;
+  scrollbar-width: thin; scrollbar-color: var(--ws-line) transparent;
+}
+.ws-bay {
+  flex: var(--ws-slots) 0 0; display: flex; flex-direction: column; justify-content: space-between;
+  min-width: max(var(--ws-bay-min), calc(var(--ws-slots) * var(--ws-slot-min) + 10px));
+  background: color-mix(in srgb, var(--ws-bg) 63%, var(--ws-card)); border: 1px solid var(--ws-line);
+  padding: 8px 5px 5px; border-radius: 13px; gap: 5px;
+}
+.ws-bay-heading {
+  display: flex; flex-direction: column; align-items: center; text-align: center; gap: 2px;
+  line-height: 1.3; font-size: 14px; overflow-wrap: anywhere;
+}
+.ws-bay-heading > [data-covered] { visibility: hidden; }
+.ws-bay-heading > strong { font-weight: 660; }
+.ws-bay-heading > small { color: var(--ws-amber); font-size: 12px; }
+.ws-bay-slots {
+  display: grid; grid-template-columns: repeat(var(--ws-slots), minmax(0, 1fr));
+  gap: 4px; width: 100%; max-width: calc(var(--ws-slots) * 156px); align-self: center;
+}
+.ws-bay-slots button {
+  display: flex; flex-direction: column; align-items: center; min-width: 0;
+  padding: 3px 1px 6px; border: 1px solid transparent; border-radius: 10px;
+  font-size: 13px; line-height: 1.3; overflow-wrap: anywhere;
+}
+.ws-bay-slots button:hover { background: var(--ws-track); }
+.ws-bay-slots button[aria-pressed=true] { border-color: var(--ws-green); background: var(--ws-tint); }
+.ws-reel-art {
+  position: relative; width: 100%; height: var(--ws-reel-height); display: grid; place-items: center;
+}
+.ws-reel-art canvas { height: 100%; width: 100%; object-fit: contain; position: absolute; inset: 0; }
+.ws-reel-art > svg { color: var(--ws-faint); width: 34%; height: auto; max-height: 45%; stroke-width: 1.4; }
+.ws-slot-name {
+  position: absolute; top: 0; left: 1px; padding: 1px 5px;
+  font-size: 12px; font-weight: 600; line-height: 1.4; border-radius: 6px; background: var(--ws-track);
+}
+.ws-reels [aria-current=true] .ws-slot-name { color: white; background: var(--ws-fill); }
+.ws-reel-material { margin-top: 3px; font-weight: 640; container-type: inline-size; width: 100%; }
+@container (max-width: 81px) {
+  .ws-reel-material > span { display: none; }
+}
+.ws-bay-slots button small { color: var(--ws-muted); font-size: 12px; margin-top: 1px; min-height: 1.3em; }
+.ws-bay-slots button[aria-pressed=true] small { color: var(--ws-green); }
+.ws-bay-slots button[data-expected=true] {
+  color: var(--ws-amber); border-color: var(--ws-amber); background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.ws-bay-slots button small[data-low] { display: inline-flex; align-items: center; gap: 2px; color: var(--ws-amber); }
+.ws-bay-slots small svg { width: 1em; height: 1em; flex: none; }
+.ws-filament:has(.ws-reel-detail) { z-index: 1; }
+.ws-reel-detail {
+  --reel-surface: var(--ws-card);
+  --reel-line: color-mix(in srgb, var(--ws-muted) 20%, var(--ws-line));
+  position: absolute; z-index: 1; width: max-content; max-width: min(286px, 100% - 12px);
+  gap: 8px; padding: 9px 6px 9px 11px; border: 1px solid var(--reel-line); border-radius: 15px;
+  color: var(--ws-text); background: var(--reel-surface); box-shadow: 0 4px 9px #0b1c2912, 0 9px 24px #0b1c291a;
+  font-size: 14px; line-height: 1.35; overflow-wrap: anywhere;
+}
+.dark .ws-reel-detail {
+  --reel-surface: color-mix(in srgb, var(--ws-card) 70%, var(--ws-track));
+  box-shadow: 0 3px 9px #0004, 0 10px 24px #0006;
+}
+.ws-reel-detail::after {
+  content: ''; position: absolute; width: 12px; height: 12px; left: clamp(15px, var(--reel-x), 100% - 15px);
+  bottom: -7px; background: var(--reel-surface); border: solid var(--reel-line); border-width: 0 1px 1px 0;
+  transform: translateX(-50%) rotate(45deg);
+}
+.ws-reel-detail[data-side=below]::after { top: -7px; bottom: auto; transform: translateX(-50%) rotate(225deg); }
+.ws-reel-detail > div { gap: 10px; min-width: 0; }
+.ws-reel-detail i { flex: none; width: 34px; height: 34px; box-shadow: inset 0 0 0 1px #80808055; border-radius: 10px; }
+.ws-reel-copy { min-width: 0; }
+.ws-reel-copy > div { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; }
+.ws-reel-copy > div + div { margin-top: 3px; font-size: 13px; }
+.ws-reel-copy strong { font-weight: 650; }
+.ws-reel-copy b {
+  font-size: 11px; font-weight: 650; background: var(--ws-track); padding: 2px 5px; border-radius: 5px;
+}
+.ws-reel-detail code { color: var(--ws-muted); font-size: 12px; }
+.ws-reel-detail button { width: 36px; height: 36px; flex: none; justify-content: center; border-radius: 50%; color: var(--ws-muted); }
+.ws-reel-detail button:hover { background: var(--ws-track); color: var(--ws-text); }
+.ws-reel-detail button svg { width: 18px; height: 18px; }
+@media (prefers-reduced-motion: no-preference) {
+  .ws-reel-detail { animation: ws-fade 120ms var(--ws-ease); }
+}
+[data-style="studio"] .ws-bay { border-radius: 16px; background: color-mix(in srgb, var(--ws-studio-bg) 72%, var(--ws-card)); }
+@container (max-width: 520px) {
+  .ws-stock { --ws-bay-min: 110px; --ws-slot-min: 12.5cqw; padding: 8px; }
+  .ws-reels { gap: 6px; }
+  .ws-bay { padding: 6px 3px 3px; gap: 4px; }
+  .ws-bay-slots { gap: 2px; }
+  .ws-bay-heading { font-size: 13px; }
+  .ws-reel-detail { padding: 7px 3px 7px 8px; gap: 4px; font-size: 13px; border-radius: 13px; }
+  .ws-reel-detail > div { gap: 7px; }
+  .ws-reel-detail i { width: 28px; height: 28px; border-radius: 8px; }
+  .ws-reel-copy > div + div { gap: 2px 5px; font-size: 12px; }
+  .ws-reel-detail code { font-size: 11px; }
+  .ws-slot-name { font-size: 10px; padding-inline: 3px; left: 0; }
+  .ws-bay-slots button { font-size: 12px; padding: 2px 0 3px; border-radius: 8px; }
+  .ws-bay-slots button small { font-size: 11px; }
+}
+@container (max-width: 410px) {
+  .ws-filament > header button.ws-feed-state { font-size: 11px; gap: 4px; padding: 4px 6px; margin-left: 5px; }
+  .ws-installed { font-size: 12px; padding-inline: 3px; }
+  .ws-bay { --ws-bay-min: 107px; }
+  .ws-stock { --ws-reel-height: 14cqw; }
+}
+@container (max-width: 349px) {
+  .ws-filament > header .ws-module-icon { display: none; }
+  .ws-stock { padding-inline: 5px; }
+  .ws-reels { gap: 4px; }
+  .ws-bay { --ws-bay-min: 104px; }
+  .ws-bay-slots button { font-size: 11px; }
+}
+@container (max-width: 290px) {
+  .ws-installed span { display: none; }
+  .ws-panel .ws-installed svg { width: 22px; height: 22px; border: 1px solid var(--ws-line); border-radius: 50%; }
+}
+
+@media (min-width: 1100px) and (max-height: 960px) {
+  .ws-stock { padding-block: 8px; }
+}
+@media (min-width: 1100px) and (max-height: 800px) {
+  .ws-stock { --ws-reel-height: clamp(54px, 9dvh, 72px); padding-block: 6px; }
+  .ws-bay { padding-block: 4px; gap: 2px; }
+}

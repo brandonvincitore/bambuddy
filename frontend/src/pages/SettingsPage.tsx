@@ -1,12 +1,15 @@
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Plus, Plug, AlertTriangle, RotateCcw, Bell, Download, RefreshCw, ExternalLink, Globe, Droplets, Thermometer, FileText, Edit2, Pencil, Send, CheckCircle, XCircle, History, Trash2, Zap, TrendingUp, Calendar, DollarSign, Receipt, Power, PowerOff, Key, Copy, Database, X, Shield, Printer, Cylinder, Wifi, Home, Video, Users, Lock, Unlock, ChevronDown, Save, Mail, Flame, Layers, ListOrdered, Nfc, Code, Search, Scale, Settings as SettingsIcon, ScanEye, Cog, QrCode, Heart, Briefcase, Workflow, UploadCloud, MonitorPlay, Info, Lightbulb, Bot } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
+import { SettingsGroup } from '../components/workspace/SettingsGroup';
+import { WorkspaceStylePicker, WorkspaceThemePicker } from '../components/workspace/WorkspaceStyle';
+import type { WorkspaceMode } from '../components/workspace/WorkspaceNavigation';
 import { api } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
 import { formatDateOnly } from '../utils/date';
 import { getCurrencySymbol, SUPPORTED_CURRENCIES } from '../utils/currency';
-import { checkPasswordComplexity } from '../utils/password';
+import { checkPasswordComplexity, passwordIssueLabels } from '../utils/password';
 import { fleetAudience, sponsorHref } from '../utils/fleetAudience';
 import { PRESET_CATEGORIES, parsePresetTriple } from '../utils/temperatureFanPresets';
 import { CALIBRATION_MODES, CALIBRATION_MODE_ACTIVE, CALIBRATION_MODE_INACTIVE } from '../utils/calibrationMode';
@@ -67,15 +70,17 @@ import { virtualPrinterApi, spoolbuddyApi } from '../api/client';
 import { defaultNavItems, getDefaultView, setDefaultView } from '../components/Layout';
 import { availableLanguages } from '../i18n/languages';
 import { useToast } from '../contexts/ToastContext';
+import { useIsSidebarCompact } from '../hooks/useIsSidebarCompact';
 import { useTheme, type ThemeStyle, type DarkBackground, type LightBackground, type ThemeAccent } from '../contexts/ThemeContext';
 import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from 'react';
-import { Gauge, Link2, Palette, type LucideIcon } from 'lucide-react';
+import { Archive, Gauge, Link2, Palette, type LucideIcon } from 'lucide-react';
 import { registerSettingsSearch, getSettingsSearchEntries } from '../lib/settingsSearch';
 import type { UsersSubTab } from '../lib/settingsSearch';
 import { availableEngines, hasEngineChoice, resolveEngine, type SliceEngineId } from '../lib/sliceEngines';
 import { NumberInput } from '../components/NumberInput';
 import { PrinterSearchPicker } from '../components/PrinterSearchPicker';
 import { UsbCameraDevicePicker } from '../components/UsbCameraDevicePicker';
+import { ChangePasswordDialog } from '../components/ChangePasswordDialog';
 import { ScrollableModalOverlay } from '../components/ScrollableModalOverlay';
 
 const validTabs = ['general', 'plugs', 'sensors', 'notifications', 'queue', 'filament', 'camera', 'network', 'wled', 'apikeys', 'virtual-printer', 'spoolbuddy', 'failure-detection', 'users', 'backup'] as const;
@@ -86,7 +91,7 @@ interface SettingsTabEntry { tab: TabType; icon: LucideIcon; label: string; extr
 // Adding a new settings card? Register it here (or, if the card lives in its
 // own component file, call registerSettingsSearch at that file's module scope).
 registerSettingsSearch({ labelKey: 'settings.general', tab: 'general', keywords: 'language date time format printer model printers cards', anchor: 'card-general' });
-registerSettingsSearch({ labelKey: 'settings.appearance', tab: 'general', keywords: 'theme dark light mode colors', anchor: 'card-appearance' });
+registerSettingsSearch({ labelKey: 'settings.appearance', tab: 'general', keywords: 'theme dark light mode colors graphite workspace style focus studio', anchor: 'card-appearance' });
 registerSettingsSearch({ labelKey: 'settings.archiveSettings', tab: 'general', keywords: 'archive auto save thumbnails captures', anchor: 'card-archive' });
 registerSettingsSearch({ labelKey: 'settings.camera', tab: 'camera', keywords: 'camera external video stream rtsp mjpeg usb snapshot rotation chamber light led lamp', anchor: 'card-camera' });
 registerSettingsSearch({ labelKey: 'settings.costTracking', tab: 'general', keywords: 'currency filament cost energy kwh price', anchor: 'card-cost' });
@@ -315,7 +320,19 @@ function clampPauseWarningMinutes(minutes: number | undefined): number {
   return Math.min(120, Math.max(1, Math.round(minutes || 5)));
 }
 
+function revealSetting(element: HTMLElement) {
+  const group = element.closest<HTMLDetailsElement>('details.ws-settings-group');
+  if (group) {
+    group.open = true;
+    group.querySelector('summary')?.focus({ preventScroll: true });
+  }
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  element.scrollIntoView?.({ behavior: reduced ? 'instant' : 'smooth', block: 'start' });
+}
+
 export function SettingsPage() {
+  const workspace = useOutletContext<WorkspaceMode | null>();
+  const compactSettings = useIsSidebarCompact();
   const [cameraTokenRevision, setCameraTokenRevision] = useState(0);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -368,6 +385,8 @@ export function SettingsPage() {
   const [editingTemplate, setEditingTemplate] = useState<NotificationTemplate | null>(null);
   const [templateFilter, setTemplateFilter] = useState('');
   const [settingsSearch, setSettingsSearch] = useState('');
+  const [matchIndex, setMatchIndex] = useState(-1);
+  const searchList = useRef<HTMLDivElement>(null);
   const [showLogViewer, setShowLogViewer] = useState(false);
   const [showRebuildConfirm, setShowRebuildConfirm] = useState(false);
   const [isRebuildLoading, setIsRebuildLoading] = useState(false);
@@ -395,7 +414,7 @@ export function SettingsPage() {
     if (sub === 'printer-access') {
       searchParams.set('sub', 'printer-access');
     } else {
-      for (const key of ['sub', 'view', 'group', 'printer']) searchParams.delete(key);
+      for (const key of ['sub', 'view', 'group', 'printer', 'section']) searchParams.delete(key);
     }
     setSearchParams(searchParams, { replace: true });
   };
@@ -424,7 +443,7 @@ export function SettingsPage() {
       setUsersSubTab('users');
     }
     // Sub-tab state belongs to the tab being left
-    for (const key of ['sub', 'view', 'group', 'printer']) searchParams.delete(key);
+    for (const key of ['sub', 'view', 'group', 'printer', 'section']) searchParams.delete(key);
     if (tab === 'queue') {
       setQueueSubTab('dispatch');
     }
@@ -482,8 +501,6 @@ export function SettingsPage() {
   const [showReleaseNotes, setShowReleaseNotes] = useState(false);
   const [showDisableAuthConfirm, setShowDisableAuthConfirm] = useState(false);
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
-  const [changePasswordData, setChangePasswordData] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
-  const [changePasswordLoading, setChangePasswordLoading] = useState(false);
   const [storageUsageRefreshing, setStorageUsageRefreshing] = useState(false);
 
   // User management state
@@ -1069,14 +1086,7 @@ export function SettingsPage() {
       }
       const complexityIssue = checkPasswordComplexity(userFormData.password);
       if (complexityIssue) {
-        const issueToKey = {
-          tooShort: 'settings.toast.passwordTooShort',
-          needsUppercase: 'settings.toast.passwordNeedsUppercase',
-          needsLowercase: 'settings.toast.passwordNeedsLowercase',
-          needsDigit: 'settings.toast.passwordNeedsDigit',
-          needsSpecial: 'settings.toast.passwordNeedsSpecial',
-        } as const;
-        showToast(t(issueToKey[complexityIssue]), 'error');
+        showToast(t(passwordIssueLabels[complexityIssue]), 'error');
         return;
       }
     }
@@ -1098,14 +1108,7 @@ export function SettingsPage() {
       }
       const complexityIssue = checkPasswordComplexity(userFormData.password);
       if (complexityIssue) {
-        const issueToKey = {
-          tooShort: 'settings.toast.passwordTooShort',
-          needsUppercase: 'settings.toast.passwordNeedsUppercase',
-          needsLowercase: 'settings.toast.passwordNeedsLowercase',
-          needsDigit: 'settings.toast.passwordNeedsDigit',
-          needsSpecial: 'settings.toast.passwordNeedsSpecial',
-        } as const;
-        showToast(t(issueToKey[complexityIssue]), 'error');
+        showToast(t(passwordIssueLabels[complexityIssue]), 'error');
         return;
       }
     }
@@ -1773,6 +1776,26 @@ export function SettingsPage() {
     updatePrinterMutation.mutate({ id: printerId, data });
   };
 
+  // A direct jump from the page finder waits for the asynchronous settings
+  // response. Subsequent auto-saves should never scroll a field out of view.
+  const readyForJump = !isLoading && !!localSettings;
+  const navigationKey = useLocation().key;
+  const section = searchParams.get('section');
+  useEffect(() => {
+    if (!readyForJump || !workspace?.active || activeTab !== 'general') return;
+    if (section === 'workspace') {
+      const picker = document.getElementById('workspace-style');
+      if (picker) {
+        revealSetting(picker);
+        picker.querySelector<HTMLButtonElement>('[data-look][aria-pressed=true]')?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (section !== 'appearance') return;
+    const target = document.getElementById('card-appearance');
+    if (target) revealSetting(target);
+  }, [readyForJump, section, activeTab, workspace?.active, navigationKey]);
+
   if (isLoading || !localSettings) {
     return (
       <div className="p-4 md:p-8 flex justify-center">
@@ -1814,11 +1837,12 @@ export function SettingsPage() {
       handleQueueSubTabChange(queueSub);
     }
     setSettingsSearch('');
+    setMatchIndex(-1);
     // Scroll to the card after the tab has rendered
     setTimeout(() => {
       const el = document.getElementById(entry.anchor);
       if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        revealSetting(el);
         el.classList.add('ring-2', 'ring-bambu-green');
         setTimeout(() => el.classList.remove('ring-2', 'ring-bambu-green'), 1500);
       }
@@ -1875,6 +1899,46 @@ export function SettingsPage() {
     { tab: 'backup', icon: Database, label: t('settings.tabs.backup'), extra: statusDot(!!((cloudAuthStatus?.is_authenticated && githubBackupStatus?.configured && githubBackupStatus?.enabled) || settings?.local_backup_enabled)) },
   ] as SettingsTabEntry[]).sort((x, y) => x.label.localeCompare(y.label, i18n.language));
 
+  const sponsor = (
+    <a
+      href={sponsorHref(sponsorAudience, 'app-settings')}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="ws-support group block mb-4 lg:mb-6 rounded-xl border border-bambu-green/30 bg-gradient-to-br from-bambu-green/15 via-bambu-green/5 to-transparent hover:border-bambu-green/50 hover:from-bambu-green/20 transition-colors"
+    >
+      <div className="flex flex-col md:flex-row items-start md:items-center gap-4 p-4 md:p-5">
+        <div className="p-3 rounded-lg bg-bambu-green/20 text-bambu-green flex-shrink-0">
+          {sponsorAudience === 'business' ? <Briefcase className="w-6 h-6" /> : <Heart className="w-6 h-6" />}
+        </div>
+        <div className="flex-1 min-w-0">
+          <p className="text-base font-semibold text-white">
+            {sponsorAudience === 'business'
+              ? t('sponsors.businessTitle', 'Bambuddy for business')
+              : t('sponsors.sectionTitle', 'Independent & community-funded')}
+          </p>
+          <p className="text-sm text-bambu-gray mt-0.5">
+            {sponsorAudience === 'business'
+              ? t(
+                  'sponsors.businessTagline',
+                  "You're running {{count}} printers. Priority support, commercial licensing and invoicing are available for teams and print farms.",
+                  { count: printers?.length ?? 0 }
+                )
+              : t(
+                  'sponsors.tagline',
+                  'Bambuddy is free and stays that way because people choose to support it. No VC, no cloud lock-in.'
+                )}
+          </p>
+        </div>
+        <div className="flex items-center gap-2 px-4 py-2 rounded-lg bg-bambu-green/20 text-bambu-green group-hover:bg-bambu-green/30 text-sm font-medium whitespace-nowrap self-start md:self-auto">
+          {sponsorAudience === 'business'
+            ? t('sponsors.businessCta', 'Bambuddy for business')
+            : t('sponsors.viewSupporters', 'View supporters')}
+          <ExternalLink className="w-4 h-4" />
+        </div>
+      </div>
+    </a>
+  );
+
   return (
     <CardDensityProvider density="dense">
     <div className="p-4 md:p-8">
@@ -1887,18 +1951,41 @@ export function SettingsPage() {
           <p className="text-bambu-gray mt-1">{t('settings.configureBambuddy')}</p>
         </div>
         {/* Cross-tab search */}
-        <div className="relative sm:w-72">
+        <div className="ws-settings-search relative sm:w-72">
           <Search className="w-4 h-4 text-bambu-gray absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={settingsSearch}
-            onChange={(e) => setSettingsSearch(e.target.value)}
+            aria-label={t('settings.searchPlaceholder')}
+            aria-expanded={!!searchResults.length} aria-controls={searchResults.length ? 'settings-results' : undefined}
+            aria-autocomplete="list" role="combobox"
+            aria-activedescendant={searchResults[matchIndex] ? 'settings-result-' + matchIndex : undefined}
+            onChange={(e) => { setSettingsSearch(e.target.value); setMatchIndex(-1); }}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === 'Escape') {
+                setSettingsSearch('');
+                setMatchIndex(-1);
+              }
+              if (!searchResults.length) return;
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                jumpToSetting(searchResults[matchIndex] ?? searchResults[0]);
+              } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                const count = searchResults.length;
+                const next = event.key === 'ArrowDown' ? (matchIndex + 1) % count
+                  : matchIndex <= 0 ? count - 1 : matchIndex - 1;
+                setMatchIndex(next);
+                searchList.current?.children[next]?.scrollIntoView?.({ block: 'nearest' });
+              }
+            }}
             placeholder={t('settings.searchPlaceholder', 'Search settings…')}
             className="w-full pl-9 pr-8 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:outline-none focus:border-bambu-green"
           />
           {settingsSearch && (
             <button
-              onClick={() => setSettingsSearch('')}
+              onClick={() => { setSettingsSearch(''); setMatchIndex(-1); }}
               className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-bambu-gray hover:text-white"
               aria-label={t('common.clear')}
             >
@@ -1906,9 +1993,11 @@ export function SettingsPage() {
             </button>
           )}
           {searchResults.length > 0 && (
-            <div className="absolute top-full left-0 right-0 mt-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl z-30 overflow-hidden">
-              {searchResults.map((entry) => (
-                <button
+            <div ref={searchList} id="settings-results" role="listbox" aria-label={t('settings.title')}
+              className="absolute top-full left-0 right-0 mt-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl z-30 overflow-hidden">
+              {searchResults.map((entry, index) => (
+                <button role="option" aria-selected={index === matchIndex} data-highlighted={index === matchIndex}
+                  id={'settings-result-' + index}
                   key={entry.anchor}
                   onClick={() => jumpToSetting(entry)}
                   className="w-full px-3 py-2 text-left hover:bg-bambu-dark-tertiary transition-colors border-b border-bambu-dark-tertiary last:border-b-0"
@@ -1930,75 +2019,55 @@ export function SettingsPage() {
         </div>
       </div>
 
-      {/* Tab Navigation + content: horizontal tabs on mobile, vertical rail on lg+ */}
-      <div className="flex flex-col lg:flex-row gap-4 lg:gap-6">
-      <nav className="flex flex-wrap gap-1 border-b border-bambu-dark-tertiary lg:flex-col lg:flex-nowrap lg:gap-0 lg:border-b-0 lg:border-r lg:w-60 lg:flex-shrink-0 lg:self-start lg:sticky lg:top-4">
-        {[generalTab, ...otherTabs].map(({ tab, icon: Icon, label, extra }) => (
-          <button
-            key={tab}
-            onClick={() => handleTabChange(tab)}
-            className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 -mb-px lg:border-b-0 lg:border-l-2 lg:-ml-px lg:mb-0 lg:justify-start flex items-center gap-2 ${
-              activeTab === tab
-                ? 'text-bambu-green border-bambu-green'
-                : 'text-bambu-gray hover:text-gray-900 dark:hover:text-white border-transparent'
-            }`}
-          >
-            <Icon className="w-4 h-4 shrink-0" />
-            {label}
-            {extra}
-          </button>
-        ))}
-      </nav>
-      <div className="flex-1 min-w-0">
+      {/* Section picker on narrow screens, searchable navigation on desktop. */}
+      <div className="flex flex-col min-[1144px]:flex-row gap-4 lg:gap-6">
+      {compactSettings ? (
+        <select
+          className="w-full min-h-11 px-3 rounded-xl border border-bambu-dark-tertiary bg-bambu-dark-secondary text-white"
+          aria-label={t('settings.title')}
+          value={activeTab}
+          onChange={event => handleTabChange(event.target.value as TabType)}
+        >
+          {[generalTab, ...otherTabs].map(({ tab, label }) => <option key={tab} value={tab}>{label}</option>)}
+        </select>
+      ) : (
+        <nav className="ws-settings-nav flex flex-wrap gap-1 border-b border-bambu-dark-tertiary lg:flex-col lg:flex-nowrap lg:gap-0 lg:border-b-0 lg:border-r lg:w-60 lg:flex-shrink-0 lg:self-start lg:sticky lg:top-4">
+          {[generalTab, ...otherTabs].map(({ tab, icon: Icon, label, extra }) => (
+            <button
+              key={tab}
+              aria-current={activeTab === tab ? 'page' : undefined}
+              onClick={() => handleTabChange(tab)}
+              className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 -mb-px lg:border-b-0 lg:border-l-2 lg:-ml-px lg:mb-0 lg:justify-start flex items-center gap-2 ${
+                activeTab === tab
+                  ? 'text-bambu-green border-bambu-green'
+                  : 'text-bambu-gray hover:text-gray-900 dark:hover:text-white border-transparent'
+              }`}
+            >
+              <Icon className="w-4 h-4 shrink-0" />
+              {label}
+              {extra}
+            </button>
+          ))}
+        </nav>
+      )}
+      <div className="ws-settings-body flex-1 min-w-0">
       {activeTab === 'general' && (
       <>
-      {/* Sponsor banner — independence callout, or the commercial ask on a
-          business-sized fleet (see utils/fleetAudience). */}
-      <a
-        href={sponsorHref(sponsorAudience, 'app-settings')}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="group block mb-4 lg:mb-6 rounded-xl border border-bambu-green/30 bg-gradient-to-br from-bambu-green/15 via-bambu-green/5 to-transparent hover:border-bambu-green/50 hover:from-bambu-green/20 transition-colors"
-      >
-        <div className="flex flex-col md:flex-row items-start md:items-center gap-4 p-4 md:p-5">
-          <div className="p-3 rounded-lg bg-bambu-green/20 text-bambu-green flex-shrink-0">
-            {sponsorAudience === 'business' ? <Briefcase className="w-6 h-6" /> : <Heart className="w-6 h-6" />}
-          </div>
-          <div className="flex-1 min-w-0">
-            <p className="text-base font-semibold text-white">
-              {sponsorAudience === 'business'
-                ? t('sponsors.businessTitle', 'Bambuddy for business')
-                : t('sponsors.sectionTitle', 'Independent & community-funded')}
-            </p>
-            <p className="text-sm text-bambu-gray mt-0.5">
-              {sponsorAudience === 'business'
-                ? t(
-                    'sponsors.businessTagline',
-                    "You're running {{count}} printers. Priority support, commercial licensing and invoicing are available for teams and print farms.",
-                    { count: printers?.length ?? 0 }
-                  )
-                : t(
-                    'sponsors.tagline',
-                    'Bambuddy is free and stays that way because people choose to support it. No VC, no cloud lock-in.'
-                  )}
-            </p>
-          </div>
-          <div className="flex items-center gap-2 px-4 py-2 rounded-lg bg-bambu-green/20 text-bambu-green group-hover:bg-bambu-green/30 text-sm font-medium whitespace-nowrap self-start md:self-auto">
-            {sponsorAudience === 'business'
-              ? t('sponsors.businessCta', 'Bambuddy for business')
-              : t('sponsors.viewSupporters', 'View supporters')}
-            <ExternalLink className="w-4 h-4" />
+      {workspace?.active ? (
+        <div className="ws-appearance" id="workspace-style">
+          <WorkspaceStylePicker style={workspace.style} setStyle={workspace.setStyle} />
+          <div>
+            <span>{t('settings.theme')}</span>
+            <WorkspaceThemePicker />
           </div>
         </div>
-      </a>
+      ) : sponsor}
 
-      <div className="flex flex-col lg:flex-row gap-4 lg:gap-6">
+      <div className="ws-settings-columns flex flex-col lg:flex-row gap-4 lg:gap-6">
         {/* Left Column - General Settings */}
         <div className="space-y-3 flex-1 lg:max-w-xl">
-          <Card id="card-general">
-            <CardHeader>
-              <h2 className="text-lg font-semibold text-white">{t('settings.general')}</h2>
-            </CardHeader>
+          <SettingsGroup id="card-general" icon={Globe} title={t('settings.general')}
+            hint={t('settings.defaultPrinter') + ' · ' + t('settings.dateFormat') + ' · ' + t('settings.timeFormat')}>
             <CardContent className="space-y-3">
               <div>
                 <label className="block text-sm text-bambu-gray mb-1">
@@ -2117,18 +2186,12 @@ export function SettingsPage() {
                 </p>
               </div>
             </CardContent>
-          </Card>
+          </SettingsGroup>
 
-          <Card id="card-appearance">
-            <CardHeader>
-              <h2 className="text-lg font-semibold text-white flex items-center gap-2">
-                <Palette className="w-5 h-5" />
-                {t('settings.appearance')}
-              </h2>
-            </CardHeader>
+          <SettingsGroup id="card-appearance" icon={Palette} title={t('settings.appearance')} showFleetIcon
+            hint={t('settings.background') + ' · ' + t('settings.accent') + ' · ' + t('settings.style')}>
             <CardContent className="space-y-3">
-              {/* Theme Mode Selector */}
-              <div className="flex items-center gap-2 mb-2">
+              {!workspace?.active && <div className="flex flex-wrap items-center gap-2 mb-2">
                 <label className="text-sm text-bambu-gray">{t('settings.theme')}:</label>
                 <div className="flex gap-1">
                   {([
@@ -2145,7 +2208,7 @@ export function SettingsPage() {
                     </button>
                   ))}
                 </div>
-              </div>
+              </div>}
 
               {/* Dark Mode Settings */}
               <div className={`space-y-3 p-4 rounded-lg border ${resolvedMode === 'dark' ? 'border-bambu-green bg-bambu-green/5' : 'border-bambu-dark-tertiary'}`}>
@@ -2161,6 +2224,7 @@ export function SettingsPage() {
                       onChange={(e) => { setDarkBackground(e.target.value as DarkBackground); showToast(t('settings.toast.settingsSaved'), 'success'); }}
                       className="w-full px-2 py-1.5 text-sm bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
                     >
+                      <option value="graphite">{t('settings.bgGraphite')}</option>
                       <option value="neutral">{t('settings.bgNeutral')}</option>
                       <option value="warm">{t('settings.bgWarm')}</option>
                       <option value="cool">{t('settings.bgCool')}</option>
@@ -2291,12 +2355,10 @@ export function SettingsPage() {
                 </div>
               )}
             </CardContent>
-          </Card>
+          </SettingsGroup>
 
-          <Card id="card-archive">
-            <CardHeader>
-              <h2 className="text-lg font-semibold text-white">{t('settings.archiveSettings')}</h2>
-            </CardHeader>
+          <SettingsGroup id="card-archive" icon={Archive} title={t('settings.archiveSettings')}
+            hint={t('settings.autoArchivePrints') + ' · ' + t('settings.captureFinishPhoto')}>
             <CardContent className="space-y-3">
               <div className="flex items-center justify-between">
                 <div>
@@ -2431,16 +2493,14 @@ export function SettingsPage() {
                 </div>
               )}
             </CardContent>
-          </Card>
+          </SettingsGroup>
 
         </div>
 
         {/* Second Column - Cost, AMS & Spoolman */}
         <div className="space-y-3 flex-1 lg:max-w-md">
-          <Card id="card-cost">
-            <CardHeader>
-              <h2 className="text-lg font-semibold text-white">{t('settings.costTracking')}</h2>
-            </CardHeader>
+          <SettingsGroup id="card-cost" icon={DollarSign} title={t('settings.costTracking')}
+            hint={t('settings.currency') + ' · ' + t('settings.energyPriceSource')}>
             <CardContent className="space-y-3">
               <div>
                 <label className="block text-sm text-bambu-gray mb-1">{t('settings.currency')}</label>
@@ -2802,16 +2862,11 @@ export function SettingsPage() {
                 )}
               </div>
             </CardContent>
-          </Card>
+          </SettingsGroup>
 
           {/* File Manager Settings */}
-          <Card id="card-filemanager">
-            <CardHeader>
-              <h2 className="text-lg font-semibold text-white flex items-center gap-2">
-                <FileText className="w-5 h-5 text-bambu-green" />
-                {t('settings.fileManager')}
-              </h2>
-            </CardHeader>
+          <SettingsGroup id="card-filemanager" icon={FileText} title={t('settings.fileManager')} showFleetIcon
+            hint={t('settings.lowDiskSpaceWarning')}>
             <CardContent className="space-y-3">
               {/* Disk Space Warning Threshold */}
               <div>
@@ -2895,13 +2950,11 @@ export function SettingsPage() {
                 </div>
               )}
             </CardContent>
-          </Card>
+          </SettingsGroup>
 
           {/* Data Management */}
-          <Card id="card-data">
-            <CardHeader>
-              <h2 className="text-lg font-semibold text-white">{t('settings.dataManagement')}</h2>
-            </CardHeader>
+          <SettingsGroup id="card-data" icon={Database} title={t('settings.dataManagement')}
+            hint={t('settings.storageUsage') + ' · ' + t('settings.backupRestore')}>
             <CardContent className="space-y-3">
               <div className="flex items-center justify-between">
                 <div>
@@ -3053,15 +3106,13 @@ export function SettingsPage() {
                 </Button>
               </div>
             </CardContent>
-          </Card>
+          </SettingsGroup>
         </div>
 
         {/* Third Column - Updates & Sidebar Links */}
         <div className="space-y-3 flex-1 lg:max-w-sm">
-          <Card id="card-updates">
-            <CardHeader>
-              <h2 className="text-lg font-semibold text-white">{t('settings.updates')}</h2>
-            </CardHeader>
+          <SettingsGroup id="card-updates" icon={RefreshCw} title={t('settings.updates')}
+            hint={t('settings.printerFirmware') + ' · ' + t('settings.bambuddySoftware')}>
             <CardContent className="space-y-3">
               <p className="text-xs font-medium text-bambu-gray uppercase tracking-wider">{t('settings.printerFirmware')}</p>
               <div className="flex items-center justify-between">
@@ -3321,12 +3372,18 @@ export function SettingsPage() {
                 </label>
               </div>
             </CardContent>
-          </Card>
+          </SettingsGroup>
 
           {/* Sidebar Links */}
-          <ExternalLinksSettings />
+          {workspace?.active ? (
+            <SettingsGroup id="ws-links" icon={Link2} title={t('externalLinks.sidebarLayout')}
+              hint={t('settings.sidebarOrderDescription')}>
+              <ExternalLinksSettings />
+            </SettingsGroup>
+          ) : <ExternalLinksSettings />}
         </div>
       </div>
+      {workspace?.active && sponsor}
       </>
       )}
 
@@ -8568,139 +8625,8 @@ export function SettingsPage() {
         />
       )}
 
-      {/* Change Password Modal */}
       {showChangePasswordModal && (
-        <ScrollableModalOverlay
-          className="bg-black/70"
-          onClick={() => {
-            setShowChangePasswordModal(false);
-            setChangePasswordData({ currentPassword: '', newPassword: '', confirmPassword: '' });
-          }}
-        >
-          <Card
-            className="w-full max-w-md"
-            onClick={(e: React.MouseEvent) => e.stopPropagation()}
-          >
-            <CardHeader>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Key className="w-5 h-5 text-bambu-green" />
-                  <h2 className="text-lg font-semibold text-white">{t('settings.changePassword')}</h2>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setShowChangePasswordModal(false);
-                    setChangePasswordData({ currentPassword: '', newPassword: '', confirmPassword: '' });
-                  }}
-                >
-                  <X className="w-5 h-5" />
-                </Button>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-sm font-medium text-white mb-2">
-                    {t('changePassword.currentPassword')}
-                  </label>
-                  <input
-                    type="password"
-                    value={changePasswordData.currentPassword}
-                    onChange={(e) => setChangePasswordData({ ...changePasswordData, currentPassword: e.target.value })}
-                    className="w-full px-4 py-3 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:outline-none focus:ring-2 focus:ring-bambu-green/50 focus:border-bambu-green transition-colors"
-                    placeholder={t('settings.enterCurrentPassword')}
-                    autoComplete="current-password"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-white mb-2">
-                    {t('changePassword.newPassword')}
-                  </label>
-                  <input
-                    type="password"
-                    value={changePasswordData.newPassword}
-                    onChange={(e) => setChangePasswordData({ ...changePasswordData, newPassword: e.target.value })}
-                    className="w-full px-4 py-3 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:outline-none focus:ring-2 focus:ring-bambu-green/50 focus:border-bambu-green transition-colors"
-                    placeholder={t('settings.enterNewPasswordMin6')}
-                    autoComplete="new-password"
-                    minLength={6}
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-white mb-2">
-                    {t('changePassword.confirmPassword')}
-                  </label>
-                  <input
-                    type="password"
-                    value={changePasswordData.confirmPassword}
-                    onChange={(e) => setChangePasswordData({ ...changePasswordData, confirmPassword: e.target.value })}
-                    className={`w-full px-4 py-3 bg-bambu-dark-secondary border rounded-lg text-white placeholder-bambu-gray focus:outline-none focus:ring-2 focus:ring-bambu-green/50 focus:border-bambu-green transition-colors ${
-                      changePasswordData.confirmPassword && changePasswordData.newPassword !== changePasswordData.confirmPassword
-                        ? 'border-red-500'
-                        : 'border-bambu-dark-tertiary'
-                    }`}
-                    placeholder={t('settings.confirmNewPassword')}
-                    autoComplete="new-password"
-                    minLength={6}
-                  />
-                  {changePasswordData.confirmPassword && changePasswordData.newPassword !== changePasswordData.confirmPassword && (
-                    <p className="text-red-700 dark:text-red-400 text-xs mt-1">{t('settings.passwordsDoNotMatch')}</p>
-                  )}
-                </div>
-              </div>
-              <div className="mt-6 flex justify-end gap-3">
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    setShowChangePasswordModal(false);
-                    setChangePasswordData({ currentPassword: '', newPassword: '', confirmPassword: '' });
-                  }}
-                >
-                  {t('common.cancel')}
-                </Button>
-                <Button
-                  onClick={async () => {
-                    if (changePasswordData.newPassword !== changePasswordData.confirmPassword) {
-                      showToast(t('settings.toast.passwordsDoNotMatch'), 'error');
-                      return;
-                    }
-                    if (changePasswordData.newPassword.length < 6) {
-                      showToast(t('settings.toast.passwordTooShort'), 'error');
-                      return;
-                    }
-                    setChangePasswordLoading(true);
-                    try {
-                      await api.changePassword(changePasswordData.currentPassword, changePasswordData.newPassword);
-                      showToast(t('settings.toast.passwordChanged'), 'success');
-                      setShowChangePasswordModal(false);
-                      setChangePasswordData({ currentPassword: '', newPassword: '', confirmPassword: '' });
-                    } catch (error: unknown) {
-                      const message = error instanceof Error ? error.message : t('changePassword.failed');
-                      showToast(message, 'error');
-                    } finally {
-                      setChangePasswordLoading(false);
-                    }
-                  }}
-                  disabled={changePasswordLoading || !changePasswordData.currentPassword || !changePasswordData.newPassword || changePasswordData.newPassword !== changePasswordData.confirmPassword || changePasswordData.newPassword.length < 6}
-                >
-                  {changePasswordLoading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      {t('settings.changing')}
-                    </>
-                  ) : (
-                    <>
-                      <Key className="w-4 h-4" />
-                      {t('settings.changePassword')}
-                    </>
-                  )}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </ScrollableModalOverlay>
+        <ChangePasswordDialog username={user?.username ?? ''} onClose={() => setShowChangePasswordModal(false)} />
       )}
       </div>
       </div>

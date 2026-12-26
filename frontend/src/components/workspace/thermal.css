@@ -1,0 +1,139 @@
+.ws-sensors button { --ws-series: var(--ws-green); }
+.ws-sensors button[data-heater=bed] { --ws-series: var(--ws-amber); }
+.ws-thermal-choice { gap: 10px; }
+.ws-thermal-choice select { max-width: 62%; text-overflow: ellipsis; }
+@media (min-width: 761px) {
+  .ws-custom-dialog:has(.ws-thermal-choice) { width: 510px; }
+}
+.ws-thermal {
+  --ws-meter: var(--ws-mint, #067969);
+  --ws-heat: var(--ws-apricot, #b95320);
+  --ws-panel-icon: var(--ws-heat);
+}
+.dark .ws-thermal {
+  --ws-meter: var(--ws-mint, #61d4be);
+  --ws-heat: var(--ws-apricot, #ffad79);
+}
+
+/* Leave the generic header in place when collapsed. Open panels have a
+   small disclosure and grip alongside the readings instead of a title row. */
+.ws-shell .ws-thermal:not(.ws-collapsed) > header {
+  position: absolute; z-index: 1; right: 6px; top: 50%; transform: translateY(-50%);
+  flex-direction: column; margin: 0; min-height: 0; border: 0;
+}
+.ws-thermal:not(.ws-collapsed) > header button {
+  min-width: 32px; min-height: 32px; justify-content: center;
+}
+.ws-thermal:not(.ws-collapsed) > header .ws-disclosure { transform: rotate(180deg); }
+.ws-thermal:not(.ws-collapsed) > header .ws-drag { opacity: 1; }
+.ws-shell .ws-thermal[data-thermal=side]:not(.ws-collapsed) > header {
+  flex-direction: row; top: 10px; right: 10px; transform: none;
+}
+
+.ws-readings { display: grid; padding: 9px 42px 9px 9px; }
+.ws-readings > [role=group] { display: flex; min-width: 0; flex-direction: column; }
+.ws-reading-heading {
+  display: flex; align-items: center; gap: 9px; font-size: 14px; letter-spacing: -.02em; font-weight: 650;
+}
+.ws-reading-heading svg {
+  flex: none; border-radius: 8px; padding: 5px; width: 26px; height: 26px; color: var(--ws-heat);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.ws-readings > :last-child .ws-reading-heading svg { color: var(--ws-meter); }
+.ws-reading-heading small { margin-left: auto; color: var(--ws-muted); font-weight: 500; font-size: 12px; }
+.ws-readings :is(.ws-sensors, .ws-fans) { padding: 0; gap: 0; min-width: 0; align-items: stretch; }
+.ws-readings :is(.ws-sensors, .ws-fans) > button {
+  min-width: 0; font-size: 13px; font-weight: 520; line-height: 1.25; letter-spacing: -.016em;
+  text-align: left; padding: 5px 7px; gap: 0 10px; border: 0; border-radius: 8px;
+}
+.ws-readings .ws-sensors button > span:first-child {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+}
+.ws-readings .ws-sensors button[aria-current] > span:first-child::after {
+  content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--ws-green); flex: none;
+}
+.ws-readings .ws-sensors:has([aria-current]) button[data-heater^=nozzle]:not([aria-current]) {
+  --ws-series: var(--ws-muted);
+}
+.ws-readings .ws-heat-value { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+.ws-readings .ws-heat-value b, .ws-readings .ws-dial b { font-size: 16px; font-weight: 660; letter-spacing: -.036em; }
+.ws-readings .ws-heat-value small { font-size: 12px; }
+.ws-readings .ws-trend { height: 26px; }
+.ws-readings .ws-fans button > span { margin: 0; }
+.ws-readings .ws-dial[data-running=false] { color: var(--ws-muted); }
+
+/* Row and strip layouts use a linear meter with the same live value as
+   the dial. Keep a dedicated column for the entire percentage. */
+.ws-thermal:not([data-thermal=gauges]) .ws-fans button {
+  display: grid; align-items: center; grid-template-columns: clamp(116px, 10cqw, 138px) 1fr 46px;
+}
+.ws-thermal:not([data-thermal=gauges]) .ws-dial {
+  grid-area: 1/3; text-align: right; aspect-ratio: auto; container-type: normal;
+}
+.ws-thermal:not([data-thermal=gauges]) .ws-dial b { position: static; }
+.ws-fan-meter { grid-area: 1/2; height: 6px; border-radius: 6px; background: var(--ws-track); }
+.ws-fan-meter::after {
+  content: ''; display: block; height: 100%; width: clamp(0%, var(--fan-speed), 100%);
+  background: var(--ws-meter); border-radius: inherit;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ws-fan-meter::after { transition: width 240ms var(--ws-ease); }
+}
+
+/* Focus */
+[data-thermal=side] .ws-readings { grid-template-columns: 1.08fr 1fr; padding: 13px 0; }
+[data-thermal=side] .ws-readings > div { padding: 0 14px; }
+[data-thermal=side] .ws-readings > div + div { border-left: 1px solid var(--ws-line); }
+[data-thermal=side] .ws-reading-heading { padding: 0 7px 8px; }
+[data-thermal=side] .ws-readings > :last-child .ws-reading-heading { padding-right: 64px; }
+[data-thermal=side] .ws-fans { flex-direction: column; }
+[data-thermal=side] :is(.ws-fans, .ws-sensors) > button { min-height: 38px; position: relative; }
+[data-thermal=side] :is(.ws-fans, .ws-sensors) > button + button::before {
+  content: ''; position: absolute; inset: 0 7px auto; height: 1px; background: var(--ws-line); opacity: .65;
+}
+[data-thermal=side] .ws-sensors button { grid-template-columns: clamp(104px, 10cqw, 120px) minmax(0, 1fr) 100px; }
+[data-thermal=side] .ws-trend { grid-area: 1/2; }
+[data-thermal=side] .ws-heat-value { grid-area: 1/3; justify-content: flex-end; }
+
+/* Studio */
+[data-thermal=gauges] .ws-readings > div + div {
+  border-top: 1px solid var(--ws-line); margin-top: 3px; padding-top: 7px;
+}
+[data-thermal=gauges] .ws-sensors { flex-direction: row; }
+[data-thermal=gauges] .ws-sensors button {
+  display: flex; flex-direction: column; align-items: stretch; padding: 7px 12px 9px;
+}
+[data-thermal=gauges] .ws-sensors button > span:first-child { color: var(--ws-muted); }
+[data-thermal=gauges] .ws-sensors svg[aria-hidden] { width: 16px; height: 16px; flex: none; color: var(--ws-series); }
+[data-thermal=gauges] .ws-heat-value { gap: 7px; margin: 5px 0 3px; }
+[data-thermal=gauges] .ws-heat-value b { font-size: 23px; letter-spacing: -.048em; }
+[data-thermal=gauges] .ws-fans > button {
+  display: flex; align-items: center; flex-direction: column; text-align: center; gap: 6px;
+}
+[data-thermal=gauges] .ws-readings .ws-fans .ws-dial { margin: 0; max-width: 79px; aspect-ratio: 100/74; }
+[data-thermal=gauges] .ws-fans .ws-dial svg.lucide { width: 16px; height: 16px; top: 21%; color: var(--ws-meter); }
+[data-thermal=gauges] .ws-fans .ws-dial[data-running=false] svg.lucide { color: var(--ws-muted); }
+[data-thermal=gauges] .ws-fans .ws-dial b { top: auto; bottom: 4%; font-size: 17px; }
+
+/* Status strip. Stack the two groups before targets crowd the meters. */
+[data-thermal=strip] .ws-readings { padding-block: 8px; }
+[data-thermal=strip] .ws-readings > div { flex-direction: row; align-items: center; padding: 0 6px; gap: 6px; }
+[data-thermal=strip] .ws-sensors { flex-direction: row; }
+[data-thermal=strip] .ws-sensors button { display: flex; flex-direction: column; align-items: flex-start; }
+[data-thermal=strip] .ws-readings :is(.ws-fans, .ws-sensors) button { gap: 5px; padding: 6px; }
+[data-thermal=strip] .ws-readings :is(.ws-fans, .ws-sensors) button > span:first-of-type {
+  font-size: 12px; color: var(--ws-muted); text-wrap: balance;
+}
+[data-thermal=strip] .ws-heat-value { gap: 3px; }
+[data-thermal=strip] .ws-heat-value small { font-size: 11px; }
+.ws-thermal[data-thermal=strip] .ws-fans button { grid-template-columns: auto 1fr; }
+[data-thermal=strip] .ws-fans button > span:first-of-type { grid-column: 1 / -1; }
+.ws-thermal[data-thermal=strip] .ws-fans .ws-dial { grid-area: 2/1; text-align: left; }
+[data-thermal=strip] .ws-fan-meter { grid-area: 2/2; height: 5px; }
+@container (min-width: 960px) {
+  [data-thermal=strip] .ws-readings { grid-template-columns: 1.06fr 1fr; }
+  [data-thermal=strip] .ws-readings > div + div { border-left: 1px solid var(--ws-line); padding-left: 14px; }
+}
+@container (max-width: 959px) {
+  [data-thermal=strip] .ws-readings > div + div { border-top: 1px solid var(--ws-line); padding-top: 4px; margin-top: 4px; }
+}

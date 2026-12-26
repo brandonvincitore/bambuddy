@@ -107,6 +107,13 @@ describe('formatTimeInput', () => {
 });
 
 describe('parseDateInput', () => {
+  it('rejects a calendar rollover or a number followed by letters', () => {
+    expect(parseDateInput('2026-02-29', 'iso')).toBeNull();
+    expect(parseDateInput('02/29/2028', 'us')?.getDate()).toBe(29);
+    expect(parseDateInput('31/04/2028', 'eu')).toBeNull();
+    expect(parseDateInput('01/01/2028x', 'us')).toBeNull();
+  });
+
   it('parses us format MM/DD/YYYY', () => {
     const result = parseDateInput('06/15/2025', 'us');
     expect(result?.getFullYear()).toBe(2025);
@@ -153,6 +160,12 @@ describe('parseDateInput', () => {
 });
 
 describe('parseTimeInput', () => {
+  it('does not confuse a 24-hour value with a 12-hour clock', () => {
+    expect(parseTimeInput('00:27 PM')).toBeNull();
+    expect(parseTimeInput('15:30 AM')).toBeNull();
+    expect(parseTimeInput('15:30')).toEqual({ hours: 15, minutes: 30 });
+  });
+
   it('parses 24h format', () => {
     expect(parseTimeInput('14:30')).toEqual({ hours: 14, minutes: 30 });
     expect(parseTimeInput('09:05')).toEqual({ hours: 9, minutes: 5 });

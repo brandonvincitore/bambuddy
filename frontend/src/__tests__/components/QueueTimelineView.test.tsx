@@ -87,6 +87,25 @@ describe('QueueTimelineView job ordering', () => {
     expect(barsLeftToRight()).toEqual(['Running now', 'Long job', 'Short job', 'Medium job']);
   });
 
+  it('keeps the start time of a visible job when both earlier jobs and the running print are filtered out', () => {
+    const timeline = (visibleItemIds?: ReadonlySet<number>) => (
+      <QueueTimelineView
+        queueItems={queueItems}
+        visibleItemIds={visibleItemIds}
+        printers={printers}
+        printerStatuses={{ 1: { progress: 50, remaining_time: 30, state: 'RUNNING' } }}
+        sjfEnabled={false}
+        onItemClick={() => {}}
+        t={(key: string) => key}
+      />
+    );
+    const { rerender } = render(timeline());
+    const offset = screen.getByTitle(/^Short job/).style.left;
+    rerender(timeline(new Set([2])));
+    expect(barsLeftToRight()).toEqual(['Short job']);
+    expect(screen.getByTitle(/^Short job/).style.left).toBe(offset);
+  });
+
   it('chains shortest-first when SJF is on', () => {
     renderTimeline(true);
     expect(barsLeftToRight()).toEqual(['Running now', 'Short job', 'Medium job', 'Long job']);

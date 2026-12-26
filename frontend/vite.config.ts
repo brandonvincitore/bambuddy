@@ -9,6 +9,24 @@ import path from 'path'
 const backendPort = process.env.BACKEND_PORT || '8000'
 const backendUrl = `http://localhost:${backendPort}`
 
+// Only installed builds with a connected workshop should appear in the share sheet.
+function workshopManifest(): Plugin {
+  let enabled = false
+  return {
+    name: 'bambuddy:workshop-manifest',
+    apply: 'build',
+    configResolved(config) {
+      enabled = config.env.VITE_BAMBUDDY_WORKSHOP === '1'
+    },
+    generateBundle() {
+      if (!enabled) return
+      const manifest = JSON.parse(readFileSync(path.resolve(__dirname, 'public/manifest.json'), 'utf8'))
+      manifest.share_target = JSON.parse(readFileSync(path.resolve(__dirname, 'workshop-share.json'), 'utf8'))
+      this.emitFile({ type: 'asset', fileName: 'manifest.json', source: JSON.stringify(manifest, null, 2) + '\n' })
+    },
+  }
+}
+
 // pdf.js keeps these out of its bundle and fetches them at runtime (#2976):
 // CJK text needs the CMaps, non-embedded fonts the standard font files, and
 // JPEG2000/JBIG2 images and ICC colour the wasm decoders. Published under the
@@ -64,6 +82,7 @@ export default defineConfig({
   plugins: [
     react({ exclude: [/\/node_modules\//, /\/i18n\/locales\//] }),
     pdfjsRuntimeAssets(),
+    workshopManifest(),
   ],
   build: {
     outDir: '../static',
@@ -106,7 +125,8 @@ export default defineConfig({
       },
       '/api': {
         target: backendUrl,
-        changeOrigin: true,
+        // Preserve the browser's Host for the session Origin check.
+        changeOrigin: false,
       },
     },
   },

@@ -72,6 +72,8 @@ interface SlotPickerProps {
   placeholderOption?: Omit<SlotPickerOption, 'value' | 'label'>;
   onChange: (value: string) => void;
   disabled?: boolean;
+  /** The user pressed a specific unresolved row in the compact mapping. */
+  openOnMount?: boolean;
   ariaLabel: string;
   /** Native tooltip on the trigger. */
   title?: string;
@@ -92,14 +94,17 @@ export function SlotPicker({
   placeholderOption,
   onChange,
   disabled = false,
+  openOnMount = false,
   ariaLabel,
   title,
   className = '',
   exactMatchLabel,
 }: SlotPickerProps) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(openOnMount);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [coords, setCoords] = useState<{ top: number; left: number; minWidth: number; maxWidth: number } | null>(null);
+  const [coords, setCoords] = useState<{
+    top: number; left: number; minWidth: number; maxWidth: number; maxHeight?: number;
+  } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -123,9 +128,24 @@ export function SlotPicker({
     // Flip above when the row sits low enough that a downward list would run
     // off the viewport. The dialog body scrolls, so a mapping row near its
     // bottom is the ordinary case, not the edge one.
-    const below = window.innerHeight - rect.bottom;
-    const height = Math.min(listRef.current?.scrollHeight ?? 0, 240);
-    const flip = below < height + 8 && rect.top > below;
+    // On phones the personal dialog has a dedicated scroller between its
+    // heading and actions. Keep the portal inside its visible area, including
+    // in landscape. The desktop wrapper uses display: contents (no box).
+    const bounds = el.closest('.ws-print-fields')?.getBoundingClientRect();
+    if (bounds?.height && (rect.bottom <= bounds.top || rect.top >= bounds.bottom)) {
+      setOpen(false);
+      return;
+    }
+    const list = listRef.current;
+    // The portal is outside the workspace. Apply its row styles before
+    // measuring, including on desktop where display: contents has no height.
+    list?.toggleAttribute('data-ws-print-slots', !!bounds);
+    const below = (bounds?.height ? bounds.bottom : window.innerHeight) - rect.bottom;
+    const above = rect.top - (bounds?.height ? bounds.top : 0);
+    const idealHeight = Math.min(list?.scrollHeight ?? 0, 240);
+    const flip = below < idealHeight + EDGE && above > below;
+    const maxHeight = bounds?.height ? Math.max(0, Math.min(240, (flip ? above : below) - EDGE)) : undefined;
+    const height = Math.min(idealHeight, maxHeight ?? 240);
     // As wide as the rows want, never narrower than the trigger and never
     // wider than the screen. Taking the trigger's width alone made the list
     // unreadable on a phone held upright, where the trigger is a swatch and a
@@ -138,7 +158,6 @@ export function SlotPicker({
     // open, so the width used to keep it on screen is the one it will have.
     // The maximum needs no such care: a list that wants more than the screen
     // starts at the left margin either way.
-    const list = listRef.current;
     if (list) list.style.minWidth = `${minWidth}px`;
     const width = list?.offsetWidth ?? minWidth;
     setCoords({
@@ -147,8 +166,17 @@ export function SlotPicker({
       left: Math.max(EDGE, Math.min(rect.left, screenWidth - EDGE - width)),
       minWidth,
       maxWidth,
+      maxHeight,
     });
   }, []);
+
+  useLayoutEffect(() => {
+    if (!openOnMount) return;
+    const trigger = triggerRef.current;
+    const available = trigger?.closest('.ws-print-fields')?.clientHeight;
+    trigger?.focus({ preventScroll: true });
+    trigger?.scrollIntoView?.({ block: available && available < 375 ? 'start' : 'center' });
+  }, [openOnMount]);
 
   useLayoutEffect(() => {
     if (open) place();
@@ -341,6 +369,7 @@ export function SlotPicker({
               width: 'max-content',
               minWidth: coords?.minWidth,
               maxWidth: coords?.maxWidth,
+              maxHeight: coords?.maxHeight,
               // Hide until placed, so there is no flash at (-9999,-9999) —
               // same trick FilamentHoverCard uses.
               visibility: coords ? 'visible' : 'hidden',

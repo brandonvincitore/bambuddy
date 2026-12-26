@@ -59,7 +59,9 @@ export function formatDateInput(date: Date, dateFormat: DateFormat = 'system'): 
       return `${year}-${month}-${day}`;
     case 'system':
     default:
-      return date.toLocaleDateString();
+      // Some system locales add words, punctuation or a non-Gregorian
+      // year. Keep the editable value in the same order as its placeholder.
+      return formatDateInput(date, detectSystemDateFormat());
   }
 }
 
@@ -80,7 +82,7 @@ export function formatTimeInput(date: Date, timeFormat: TimeFormat = 'system'): 
       return `${String(hours24).padStart(2, '0')}:${minutes}`;
     case 'system':
     default:
-      return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      return formatTimeInput(date, getTimePlaceholder('system').includes('AM') ? '12h' : '24h');
   }
 }
 
@@ -111,7 +113,7 @@ export function parseDateInput(value: string, dateFormat: DateFormat = 'system')
   if (!value) return null;
 
   const parts = splitDateParts(value);
-  if (!parts) return null;
+  if (!parts || parts.some(part => !/^\d+$/.test(part.trim()))) return null;
 
   const resolved = dateFormat === 'system' ? detectSystemDateFormat() : dateFormat;
   let day: number, month: number, year: number;
@@ -139,7 +141,8 @@ export function parseDateInput(value: string, dateFormat: DateFormat = 'system')
   if (day < 1 || day > 31) return null;
   if (year < 1900 || year > 2100) return null;
 
-  return new Date(year, month - 1, day);
+  const parsed = new Date(year, month - 1, day);
+  return parsed.getMonth() === month - 1 && parsed.getDate() === day ? parsed : null;
 }
 
 /**
@@ -158,6 +161,7 @@ export function parseTimeInput(value: string): { hours: number; minutes: number 
   const minutes = parseInt(match[2], 10);
   const ampm = match[3]?.toUpperCase();
 
+  if (ampm && (hours < 1 || hours > 12)) return null;
   if (ampm === 'PM' && hours < 12) hours += 12;
   if (ampm === 'AM' && hours === 12) hours = 0;
 

@@ -7,6 +7,11 @@ describe('checkPasswordComplexity', () => {
     expect(checkPasswordComplexity('')).toBe('tooShort');
   });
 
+  it('counts code points and decimal digits the same way as the server', () => {
+    expect(checkPasswordComplexity('Ab1!de🌱')).toBe('tooShort');
+    expect(checkPasswordComplexity('Ab１!defg')).toBeNull();
+  });
+
   it('flags missing uppercase first (matches backend validator order)', () => {
     // Matches backend/app/schemas/auth.py:_validate_password_complexity which
     // returns the uppercase error before checking lowercase/digit/special.

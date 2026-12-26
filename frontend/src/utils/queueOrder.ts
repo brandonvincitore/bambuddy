@@ -1,3 +1,6 @@
+import type { PrintQueueItem } from '../api/client';
+import { parseUTCDate } from './date';
+
 /**
  * The order the scheduler will actually dispatch pending queue items in.
  *
@@ -69,4 +72,25 @@ export function compareQueueOrder(
 
   if (a.position !== b.position) return a.position - b.position;
   return (a.id ?? 0) - (b.id ?? 0);
+}
+
+export function isFutureScheduled(item: PrintQueueItem): boolean {
+  return !!item.scheduled_time && (parseUTCDate(item.scheduled_time)?.getTime() ?? 0) > Date.now();
+}
+
+// A manually staged or future job does not reserve the printer. With loaded
+// filament first, a skipped job holds its place only once it has priority.
+export function isAutomaticCandidate(item: PrintQueueItem): boolean {
+  if (item.status !== 'pending' || item.manual_start || isFutureScheduled(item)) return false;
+  const reason = item.waiting_reason;
+  return !reason || reason.endsWith(' · has priority') ||
+    !(reason.includes('Waiting for filament: ') || reason.includes('No matching material/color'));
+}
+
+export function nextAutomaticPrint(compatible: PrintQueueItem[], shortestFirst: boolean) {
+  let next: PrintQueueItem | undefined;
+  for (const item of compatible) {
+    if (isAutomaticCandidate(item) && (!next || compareQueueOrder(item, next, shortestFirst) < 0)) next = item;
+  }
+  return next;
 }

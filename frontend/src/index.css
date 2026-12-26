@@ -235,6 +235,36 @@ html {
   --border-color: #3e3a36;
 }
 
+.dark.bg-graphite {
+  --bg-primary: #090a0b;
+  --bg-secondary: #131516;
+  --bg-tertiary: #1b1d20;
+  --border-color: #26292c;
+  --text-primary: #f3f4f5;
+  --text-secondary: #a3aaaf;
+  --text-muted: #90989e;
+  --text-tertiary: #565e64;
+}
+
+.dark.bg-graphite.accent-green {
+  --accent: #54d68a;
+  --accent-light: #73e4a2;
+  --accent-dark: #167143;
+}
+
+/* Use a darker fill behind light text. Keep the brighter accent for readings and progress. */
+.dark.bg-graphite.accent-green :where(button, a, label, [role="button"], .text-white).bg-bambu-green {
+  background-color: var(--accent-dark);
+  color: white;
+}
+.dark.bg-graphite.accent-green :is(button, a, label, [role="button"]).bg-bambu-green:enabled:hover,
+.dark.bg-graphite.accent-green a.bg-bambu-green:hover {
+  background-color: #187d4b;
+}
+.dark.bg-graphite.style-vibrant {
+  --card-shadow: 0 2px 8px rgb(0 0 0 / 18%);
+}
+
 .dark.bg-cool {
   --bg-primary: #181c20;
   --bg-secondary: #262c32;

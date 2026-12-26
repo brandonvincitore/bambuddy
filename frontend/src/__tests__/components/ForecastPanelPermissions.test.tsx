@@ -107,7 +107,7 @@ function mockReadOnlyAccess() {
         id: 1,
         username: 'viewer',
         is_admin: false,
-        permissions: ['inventory:forecast_read'],
+        permissions: ['inventory:read', 'inventory:forecast_read'],
       }),
     ),
   );
@@ -188,14 +188,10 @@ describe('ForecastPanel — write permission guard (auth disabled baseline)', ()
 describe('InventoryPage — forecast tab button permission', () => {
   function inventoryApis() {
     server.use(
-      http.get('*/api/v1/settings/', () =>
+      http.get('*/api/v1/settings/ui-flags', () =>
         HttpResponse.json({ spoolman_enabled: false, low_stock_threshold: 20 }),
       ),
       http.get('*/api/v1/inventory/spools', () => HttpResponse.json([mockSpool])),
-      http.get('*/api/v1/inventory/assignments', () => HttpResponse.json([])),
-      http.get('*/api/v1/spoolman/settings', () =>
-        HttpResponse.json({ spoolman_enabled: 'false' }),
-      ),
     );
   }
 

@@ -1,5 +1,6 @@
-import { useState, useMemo, useEffect, useRef, useCallback, type ReactNode } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Fragment, useState, useMemo, useEffect, useRef, useCallback, type ReactNode } from 'react';
+import type { WorkspaceMode } from '../components/workspace/WorkspaceNavigation';
+import { useLocation, useOutletContext, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
@@ -11,7 +12,10 @@ import {
 } from 'lucide-react';
 import { ForecastPanel } from '../components/ForecastPanel';
 import { api, spoolbuddyApi, ApiError } from '../api/client';
-import type { InventorySpool, SpoolCatalogEntry, LocationHASensorReading } from '../api/client';
+import type { InventorySpool, SpoolCatalogEntry, LocationHASensorReading, UiSettings } from '../api/client';
+import { Reel } from '../components/workspace/Reel';
+import { isLowStock } from '../utils/lowStock';
+import { WorkspaceTools } from '../components/workspace/WorkspaceTools';
 import { Button } from '../components/Button';
 import { FilamentSwatch } from '../components/FilamentSwatch';
 import { describeHASensorReading, iconForHASensor } from '../utils/haSensorDisplay';
@@ -46,8 +50,10 @@ import {
   type LocationSensorAlertColor,
 } from '../utils/locationSensorDefaults';
 import { useUiSettings } from '../hooks/useUiSettings';
+import './inventory-workspace.css';
 
 type ArchiveFilter = 'active' | 'archived';
+type InstallationFilter = 'all' | 'installed' | 'stored';
 type UsageFilter = 'all' | 'used' | 'new' | 'lowstock';
 type ViewMode = 'table' | 'cards' | 'forecast';
 type SortDirection = 'asc' | 'desc';
@@ -179,14 +185,14 @@ function formatWeight(g: number, useKg = false): string {
 
 // Material color mapping for pills
 const MATERIAL_COLORS: Record<string, string> = {
-  PLA: 'bg-green-100 dark:bg-green-500/20 text-green-700 dark:text-green-400',
-  ABS: 'bg-red-100 dark:bg-red-500/20 text-red-700 dark:text-red-400',
-  PETG: 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-400',
-  TPU: 'bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-400',
-  ASA: 'bg-orange-100 dark:bg-orange-500/20 text-orange-700 dark:text-orange-400',
-  PA: 'bg-yellow-100 dark:bg-yellow-500/20 text-yellow-700 dark:text-yellow-400',
-  PC: 'bg-cyan-100 dark:bg-cyan-500/20 text-cyan-700 dark:text-cyan-400',
-  PET: 'bg-sky-100 dark:bg-sky-500/20 text-sky-700 dark:text-sky-400',
+  PLA: 'bg-green-100 dark:bg-green-500/20 text-green-800 dark:text-green-400',
+  ABS: 'bg-red-100 dark:bg-red-500/20 text-red-800 dark:text-red-400',
+  PETG: 'bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-400',
+  TPU: 'bg-purple-100 dark:bg-purple-500/20 text-purple-800 dark:text-purple-400',
+  ASA: 'bg-orange-100 dark:bg-orange-500/20 text-orange-800 dark:text-orange-400',
+  PA: 'bg-yellow-100 dark:bg-yellow-500/20 text-yellow-800 dark:text-yellow-400',
+  PC: 'bg-cyan-100 dark:bg-cyan-500/20 text-cyan-800 dark:text-cyan-400',
+  PET: 'bg-sky-100 dark:bg-sky-500/20 text-sky-800 dark:text-sky-400',
 };
 
 type TFn = (key: string, opts?: Record<string, unknown>) => string;
@@ -274,6 +280,17 @@ const columnHeaders: Record<string, (t: TFn) => string> = {
   weight_check: (t) => t('inventory.weightCheck'),
 };
 
+function RemainingBar({ pct, className = '' }: { pct: number; className?: string }) {
+  return (
+    <span className={`block flex-1 h-2 bg-bambu-dark-tertiary rounded-full overflow-hidden ${className}`} aria-hidden>
+      <span
+        className={`block h-full rounded-full ${pct > 50 ? 'bg-bambu-green' : pct > 20 ? 'bg-yellow-500' : 'bg-red-500'}`}
+        style={{ width: `${Math.min(pct, 100)}%` }}
+      />
+    </span>
+  );
+}
+
 // Column cell renderers (25 columns — matching SpoolBuddy exactly)
 const columnCells: Record<string, (ctx: CellCtx) => ReactNode> = {
   id: ({ spool }) => (
@@ -332,7 +349,7 @@ const columnCells: Record<string, (ctx: CellCtx) => ReactNode> = {
     const printerLabel = assignment.printer_name || t('inventory.printerN', { id: assignment.printer_id });
     const slotLabel = formatAssignmentSlotLabel(assignment);
     return (
-      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-400">
+      <span className="ws-stock-location inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-400">
         {printerLabel} {slotLabel}{assignment.ams_label ? ` (${assignment.ams_label})` : ''}
       </span>
     );
@@ -472,12 +489,7 @@ const columnCells: Record<string, (ctx: CellCtx) => ReactNode> = {
   },
   remaining: ({ remaining, pct }) => (
     <div className="flex items-center gap-2">
-      <div className="flex-1 h-2 bg-bambu-dark-tertiary rounded-full overflow-hidden">
-        <div
-          className={`h-full rounded-full ${pct > 50 ? 'bg-bambu-green' : pct > 20 ? 'bg-yellow-500' : 'bg-red-500'}`}
-          style={{ width: `${Math.min(pct, 100)}%` }}
-        />
-      </div>
+      <RemainingBar pct={pct} />
       <span className="text-xs text-bambu-gray min-w-[40px] text-right">{Math.round(remaining)}g</span>
     </div>
   ),
@@ -640,22 +652,50 @@ function saveSortState(state: SortState) {
   } catch { /* ignore */ }
 }
 
-// Wrapper: detects Spoolman mode and passes it to the shared inventory UI
 export default function InventoryPageRouter() {
-  const { data: spoolmanSettings } = useQuery({
+  const { t } = useTranslation();
+  const { loading, hasPermission } = useAuth();
+  const canReadInventory = !loading && hasPermission('inventory:read');
+  const canReadSettings = canReadInventory && hasPermission('settings:read');
+  const settings = useUiSettings({ enabled: canReadInventory });
+  const integration = useQuery({
     queryKey: ['spoolman-settings'],
     queryFn: api.getSpoolmanSettings,
     staleTime: 5 * 60 * 1000,
+    enabled: canReadSettings,
+    retry: false,
   });
 
-  const spoolmanModeReady = spoolmanSettings !== undefined;
-  const spoolmanMode =
-    spoolmanSettings?.spoolman_enabled === 'true' && !!spoolmanSettings?.spoolman_url;
+  // Only settings readers can fetch the integration URL. The UI flags expose
+  // the mode without credentials to everyone who can view inventory. Never
+  // fetch local spools speculatively: the two inventories reuse numeric IDs.
+  const flag = canReadSettings && !integration.isError ? integration.data?.spoolman_enabled : undefined;
+  const uiMode = settings.isError ? undefined : settings.data?.spoolman_enabled;
+  const spoolmanMode = flag === 'true' || flag === 'false' ? flag === 'true' : uiMode;
+  if (loading || (canReadSettings && integration.isLoading) ||
+    (typeof spoolmanMode !== 'boolean' && settings.isLoading)) {
+    return <div className="flex justify-center py-16"><Loader2 className="w-8 h-8 text-bambu-green animate-spin" /></div>;
+  }
+  if (!canReadInventory || typeof spoolmanMode !== 'boolean') {
+    return (
+      <div role="alert" className="p-6 space-y-3 text-center">
+        <h1 className="text-xl font-semibold">{t('inventory.title')}</h1>
+        <p>{t(canReadInventory ? 'inventory.rfidLink.loadFailed' : 'users.noPermission')}</p>
+        {canReadInventory && <Button variant="secondary" onClick={() => {
+          void settings.refetch();
+          if (canReadSettings) void integration.refetch();
+        }}>{t('common.retry')}</Button>}
+      </div>
+    );
+  }
 
-  return <InventoryPage spoolmanMode={spoolmanMode} spoolmanModeReady={spoolmanModeReady} />;
+  return <InventoryPage key={spoolmanMode ? 'spoolman' : 'local'} spoolmanMode={spoolmanMode} settings={settings.data} />;
 }
 
-function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spoolmanMode?: boolean; spoolmanModeReady?: boolean }) {
+function InventoryPage({ spoolmanMode, settings }: {
+  spoolmanMode: boolean;
+  settings?: UiSettings;
+}) {
   const { t } = useTranslation();
   // The spool filter below resolves colour names through the catalog; its
   // memo has to recompute when the catalog finishes loading (#3090).
@@ -665,6 +705,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
   const { hasPermission, loading: authLoading } = useAuth();
   const canViewForecast = !authLoading && hasPermission('inventory:forecast_read');
   const [searchParams, setSearchParams] = useSearchParams();
+  const { key: navigationKey } = useLocation();
   const [formModal, setFormModal] = useState<{ spool?: InventorySpool | null; mode: SpoolFormMode } | null>(null);
   const deepLinkHandled = useRef(false);
   // Scan-to-location (#1574): pick a target (AMS slot or storage), then scan a
@@ -684,7 +725,22 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
   const [suppliersModalOpen, setSuppliersModalOpen] = useState(false);
 
   // Filter state
+  const [overviewOpen, setOverviewOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [archiveFilter, setArchiveFilter] = useState<ArchiveFilter>('active');
+  // Share the same destination with Home and the page finder. Keep this in
+  // the URL so a return from a spool or a refresh restores the same shelf.
+  const installationParam = searchParams.get('installation');
+  const installationFilter: InstallationFilter = installationParam === 'installed' || installationParam === 'stored'
+    ? installationParam : 'all';
+  const setInstallationFilter = (filter: InstallationFilter) => {
+    if (filter === installationFilter) return;
+    setSearchParams(prev => {
+      if (filter === 'all') prev.delete('installation');
+      else prev.set('installation', filter);
+      return prev;
+    }, { replace: true });
+  };
   const [usageFilter, setUsageFilter] = useState<UsageFilter>('all');
   const [materialFilter, setMaterialFilter] = useState('');
   const [brandFilter, setBrandFilter] = useState('');
@@ -696,7 +752,27 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
   const [spoolFilter, setSpoolFilter] = useState('');
   const [stockFilter, setStockFilter] = useState<'all' | 'stock' | 'configured'>('all');
   const [search, setSearch] = useState('');
-  const [viewMode, setViewMode] = useState<ViewMode>('table');
+  const workspace = useOutletContext<WorkspaceMode | null>();
+  // The navigation rail takes more room on small desktops than on tablets.
+  // Measure the available content width without changing the saved columns.
+  const inventoryRef = useRef<HTMLDivElement>(null);
+  const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 767px)').matches);
+  useEffect(() => {
+    const inventory = inventoryRef.current;
+    if (!inventory || !workspace?.active) return;
+    const observer = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < 1040));
+    observer.observe(inventory);
+    return () => observer.disconnect();
+  }, [workspace?.active]);
+  const compactTable = narrow && !!workspace?.active;
+  const BulkTools = compactTable ? WorkspaceTools : Fragment;
+  const viewKey = workspace?.active ? workspace.preferenceKey + ':inventory' : null;
+  const [chosenView, setChosenView] = useState<ViewMode | null>(null);
+  const viewMode = chosenView ?? (viewKey && localStorage.getItem(viewKey) !== 'table' ? 'cards' : 'table');
+  const setViewMode = (view: ViewMode) => {
+    setChosenView(view);
+    if (viewKey && view !== 'forecast') localStorage.setItem(viewKey, view);
+  };
   const [sortState, setSortState] = useState<SortState>(loadSortState);
   const [columnConfig, setColumnConfig] = useState<ColumnConfig[]>(loadColumnConfig);
   const [showColumnModal, setShowColumnModal] = useState(false);
@@ -723,12 +799,6 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
   }, []);
   const clearSelection = useCallback(() => setSelectedIds(new Set()), []);
 
-  // Clear selection on any filter/tab change so the toolbar count stays
-  // honest vs. what the user is actually looking at.
-  useEffect(() => {
-    setSelectedIds(new Set());
-  }, [archiveFilter, usageFilter, materialFilter, brandFilter, categoryFilter, materialNumberFilter, supplierFilter, spoolFilter, stockFilter, search]);
-
   // Pagination state (pageSize persisted to localStorage)
   const [pageIndex, setPageIndex] = useState(0);
   const [pageSize, setPageSize] = useState(() => {
@@ -742,7 +812,14 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
     return 15;
   });
 
-  const { data: settings } = useUiSettings();
+  // Finder can navigate to the same URL while Forecast is still displayed.
+  // The location key changes on that jump even if the query string does not.
+  useEffect(() => {
+    if (installationFilter === 'all') return;
+    setArchiveFilter('active');
+    setChosenView(current => current === 'forecast' ? null : current);
+    setPageIndex(0);
+  }, [navigationKey, installationFilter]);
 
   const dateFormat: DateFormat = settings?.date_format || 'system';
   const locationSensorPollIntervalMs = (settings?.location_sensor_poll_interval || 120) * 1000;
@@ -757,7 +834,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
   // Query key and fetch function differ based on data source
   const spoolsQueryKey = spoolmanMode ? ['spoolman-inventory-spools'] : ['inventory-spools'];
   const refreshSpoolQueries = () => invalidateSpoolAndLocationQueries(queryClient, spoolsQueryKey);
-  const { data: spools, isLoading } = useQuery({
+  const { data: spools, isLoading: spoolsLoading, isError: spoolsError, refetch: retrySpools } = useQuery({
     queryKey: spoolsQueryKey,
     queryFn: () =>
       spoolmanMode ? api.getSpoolmanInventorySpools(true) : api.getSpools(true),
@@ -825,7 +902,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
       spoolmanMode
         ? api.getSpoolmanInventorySpool(deepLinkSpoolId!)
         : api.getSpool(deepLinkSpoolId!),
-    enabled: spoolmanModeReady && deepLinkSpoolId !== null && deepLinkInList === null,
+    enabled: deepLinkSpoolId !== null && deepLinkInList === null,
     staleTime: Infinity,
     retry: (failureCount, error) =>
       failureCount < 2 && !(error instanceof ApiError && error.status === 404),
@@ -835,7 +912,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
     if (deepLinkHandled.current) return;
 
     // Case 1: spool is already in the fetched list
-    if (spoolmanModeReady && deepLinkSpoolId && deepLinkInList) {
+    if (deepLinkSpoolId && deepLinkInList) {
       clearDeepLinkParam();
       setFormModal({ spool: deepLinkInList, mode: 'edit' });
       return;
@@ -855,7 +932,6 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
       showToast(t(is404 ? 'inventory.deepLinkSpoolNotFound' : 'inventory.deepLinkFetchFailed'), 'error');
     }
   }, [
-    spoolmanModeReady,
     deepLinkSpoolId,
     deepLinkInList,
     deepLinkSpool,
@@ -871,20 +947,18 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
   // into the Spoolman view they put a badge on whichever Spoolman spool shares
   // the number, with nothing there to clear it (#3430). The cache is shared
   // with pages that fetch it regardless, so the data is dropped here as well.
-  const { data: builtInAssignments } = useQuery({
+  const canReadLocalSlots = !spoolmanMode && hasPermission('inventory:view_assignments');
+  const localSlots = useQuery({
     queryKey: ['spool-assignments'],
     queryFn: () => api.getAssignments(),
     refetchInterval: 30000,
-    enabled: spoolmanModeReady && !spoolmanMode,
+    enabled: canReadLocalSlots,
   });
-  const assignments = spoolmanMode ? undefined : builtInAssignments;
+  const assignments = canReadLocalSlots && !localSlots.isError ? localSlots.data : undefined;
 
   // Spoolman-mode slot assignments. spool.id IS the spoolman_spool_id, so this
   // feeds into the same assignmentMap that the LOCATION column reads.
-  const {
-    data: spoolmanSlotAssignments = [],
-    isError: spoolmanSlotAssignmentsError,
-  } = useQuery({
+  const spoolmanSlots = useQuery({
     queryKey: ['spoolman-slot-assignments', 'all'],
     queryFn: () => api.getSpoolmanSlotAssignments(),
     enabled: spoolmanMode,
@@ -893,10 +967,27 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
     retry: 1,
   });
 
+  const spoolmanSlotAssignments = spoolmanMode && !spoolmanSlots.isError ? spoolmanSlots.data : undefined;
+  const slots = spoolmanMode ? spoolmanSlots : localSlots;
+  // Avoid moving rows under the pointer when the first slot lookup arrives.
+  // A failed lookup still leaves inventory usable, without a false storage label.
+  const isLoading = spoolsLoading || (viewMode !== 'forecast' && archiveFilter === 'active' && slots.isLoading);
+  const slotsKnown = Array.isArray(spoolmanMode ? spoolmanSlotAssignments : assignments);
+  const showInstallation = archiveFilter === 'active' && slotsKnown;
+  const showLocationSwitch = !!workspace?.active && showInstallation && viewMode !== 'forecast';
+  const scope = archiveFilter === 'active' && viewMode !== 'forecast' ? installationFilter : 'all';
+  const scopeUnavailable = scope !== 'all' && !slotsKnown;
+
+  // Never carry a selection into a different set of results.
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [archiveFilter, scope, usageFilter, materialFilter, brandFilter, categoryFilter, materialNumberFilter, supplierFilter, spoolFilter, stockFilter, storageLocationFilter, search]);
+
   // Surface a single toast when the slot-assignment endpoint goes down — the
   // LOCATION column would otherwise silently show "-" for every Spoolman spool.
   // useRef guard prevents repeated toasts during refetchInterval polls.
   const slotErrorToastShown = useRef(false);
+  const spoolmanSlotAssignmentsError = spoolmanMode && spoolmanSlots.isError && !scopeUnavailable;
   useEffect(() => {
     if (spoolmanSlotAssignmentsError && !slotErrorToastShown.current) {
       slotErrorToastShown.current = true;
@@ -1206,9 +1297,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
       activeCount++;
       const remaining = Math.max(0, s.label_weight - s.weight_used);
       totalWeight += remaining;
-      const pct = s.label_weight > 0 ? (remaining / s.label_weight) * 100 : 0;
-      const threshold = s.low_stock_threshold_pct ?? lowStockThreshold;
-      if (pct < threshold) lowStock++;
+      if (isLowStock(s, lowStockThreshold)) lowStock++;
       const mat = s.material || 'Unknown';
       if (!byMaterial[mat]) byMaterial[mat] = { count: 0, weight: 0 };
       byMaterial[mat].count++;
@@ -1216,9 +1305,6 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
     }
     return { totalWeight, totalConsumed, lowStock, byMaterial, totalSpools: activeCount };
   }, [spools, lowStockThreshold]);
-
-  const inPrinterCount =
-    (assignments?.length ?? 0) + (spoolmanMode ? spoolmanSlotAssignments.length : 0);
 
   const currencySymbol = getCurrencySymbol(settings?.currency || 'USD');
 
@@ -1238,7 +1324,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
         printer_model: a.printer_model ?? null,
       };
     }
-    for (const a of spoolmanSlotAssignments) {
+    for (const a of spoolmanSlotAssignments ?? []) {
       // Defensive: skip malformed entries (missing or invalid spool id, ams id,
       // tray id). The Pydantic response model on the backend should already
       // reject these, but MITM proxies and stale CDN responses can drop fields.
@@ -1262,6 +1348,8 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
     }
     return map;
   }, [assignments, spoolmanSlotAssignments]);
+
+  const inPrinterCount = spools?.filter((s) => !s.archived_at && assignmentMap[s.id]).length ?? 0;
 
   // Map catalog_id -> catalog entry for spool name column
   const catalogMap = useMemo(() => {
@@ -1311,7 +1399,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
       queryKey: ['locationHaSensorReadings', locationId],
       queryFn: () => api.getLocationHASensorReadings(locationId, false),
       refetchInterval: locationSensorPollIntervalMs,
-      enabled: needsLocationReadings,
+      enabled: needsLocationReadings && !isLoading,
     })),
   });
 
@@ -1333,7 +1421,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
   }, [stats]);
 
   // Filtering pipeline
-  const filteredSpools = useMemo(() => {
+  const matchingSpools = useMemo(() => {
     // Named so this memo depends on it: the global search below resolves
     // colour names through the catalog, which `resolveSpoolColorName` reads
     // from module state the linter cannot follow. Without it a query typed
@@ -1354,12 +1442,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
     } else if (usageFilter === 'new') {
       filtered = filtered.filter((s) => s.weight_used === 0);
     } else if (usageFilter === 'lowstock') {
-      filtered = filtered.filter((s) => {
-        const remaining = Math.max(0, s.label_weight - s.weight_used);
-        const pct = s.label_weight > 0 ? (remaining / s.label_weight) * 100 : 0;
-        const threshold = s.low_stock_threshold_pct ?? lowStockThreshold;
-        return pct < threshold;
-      });
+      filtered = filtered.filter((s) => isLowStock(s, lowStockThreshold));
     }
 
     // Material dropdown
@@ -1440,6 +1523,25 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
     return filtered;
   }, [spools, archiveFilter, usageFilter, materialFilter, brandFilter, categoryFilter, materialNumberFilter, supplierFilter, spoolFilter, stockFilter, storageLocationFilter, search, lowStockThreshold, storageLocations, colorCatalogVersion]);
 
+  // Counts describe all matches, so a search can show that a colour is in
+  // storage even when the user is currently looking at installed spools.
+  const { filteredSpools, matchingInstalled } = useMemo(() => {
+    if (!showInstallation) {
+      return { filteredSpools: scope === 'all' ? matchingSpools : [], matchingInstalled: 0 };
+    }
+    const installed = matchingSpools.filter((s) => assignmentMap[s.id]);
+    const filteredSpools = scope === 'all' ? matchingSpools
+      : scope === 'installed' ? installed : matchingSpools.filter((s) => !assignmentMap[s.id]);
+    return { filteredSpools, matchingInstalled: installed.length };
+  }, [showInstallation, matchingSpools, assignmentMap, scope]);
+
+  // A poll may move a selected spool between the printer and the shelf.
+  useEffect(() => {
+    if (scope === 'all' || !selectedIds.size) return;
+    const stillVisible = new Set(filteredSpools.filter((s) => selectedIds.has(s.id)).map((s) => s.id));
+    if (stillVisible.size !== selectedIds.size) setSelectedIds(stillVisible);
+  }, [scope, selectedIds, filteredSpools]);
+
   // Reset page on filter changes
   const resetPage = () => setPageIndex(0);
 
@@ -1484,7 +1586,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
   const hasUnsetStorageLocation = (spools ?? []).some((s) => !s.location_id && !s.storage_location?.trim());
 
   // Check if any filters are non-default
-  const hasActiveFilters = archiveFilter !== 'active' || usageFilter !== 'all' || !!materialFilter || !!brandFilter || !!categoryFilter || !!materialNumberFilter || !!supplierFilter || !!spoolFilter || !!storageLocationFilter || stockFilter !== 'all' || !!search;
+  const hasActiveFilters = (!workspace?.active && scope !== 'all') || archiveFilter !== 'active' || usageFilter !== 'all' || !!materialFilter || !!brandFilter || !!categoryFilter || !!materialNumberFilter || !!supplierFilter || !!spoolFilter || !!storageLocationFilter || stockFilter !== 'all' || !!search;
 
   const handleColumnConfigSave = (config: ColumnConfig[]) => {
     setColumnConfig(config);
@@ -1507,24 +1609,20 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
     [columnConfig]
   );
 
-  const handleSort = (colId: string) => {
-    if (!columnSortValues[colId]) return; // Not sortable
-    setSortState((prev) => {
-      let next: SortState;
-      if (prev?.column === colId) {
-        // Toggle direction, or clear on third click
-        next = prev.direction === 'asc' ? { column: colId, direction: 'desc' } : null;
-      } else {
-        next = { column: colId, direction: 'asc' };
-      }
-      saveSortState(next);
-      return next;
-    });
+  const applySort = (next: SortState) => {
+    setSortState(next);
+    saveSortState(next);
     resetPage();
   };
 
+  const handleSort = (column: string) => {
+    if (!columnSortValues[column]) return;
+    if (sortState?.column !== column) applySort({ column, direction: 'asc' });
+    else applySort(sortState.direction === 'asc' ? { column, direction: 'desc' } : null);
+  };
+
   // Sort filtered spools
-  const sortedSpools = useMemo(() => {
+  const columnSortedSpools = useMemo(() => {
     if (!sortState) return filteredSpools;
     const extractor = columnSortValues[sortState.column];
     if (!extractor) return filteredSpools;
@@ -1537,6 +1635,32 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
     });
     return sorted;
   }, [filteredSpools, sortState, assignmentMap, locationReadingsMap]);
+
+  // Partition before grouping and pagination. A partly used spool can be on
+  // the shelf, and a brand new spool can already be assigned to a slot.
+  const { sortedSpools, installedCount, printers } = useMemo(() => {
+    const printers = new Map<number, string>();
+    if (!showInstallation) return { sortedSpools: columnSortedSpools, installedCount: 0, printers };
+    const installed: InventorySpool[] = [];
+    const stored: InventorySpool[] = [];
+    for (const spool of columnSortedSpools) {
+      const slot = assignmentMap[spool.id];
+      if (slot) {
+        installed.push(spool);
+        printers.set(slot.printer_id, slot.printer_name || t('inventory.printerN', { id: slot.printer_id }));
+      } else {
+        stored.push(spool);
+      }
+    }
+    if (!sortState) {
+      installed.sort((a, b) => {
+        const left = assignmentMap[a.id];
+        const right = assignmentMap[b.id];
+        return left.printer_id - right.printer_id || left.ams_id - right.ams_id || left.tray_id - right.tray_id;
+      });
+    }
+    return { sortedSpools: installed.concat(stored), installedCount: installed.length, printers };
+  }, [columnSortedSpools, assignmentMap, showInstallation, sortState, t]);
 
   // Group similar spools when toggle is active
   const displayItems = useMemo((): DisplayItem[] => {
@@ -1587,6 +1711,33 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
   const pagedItems = showAll
     ? displayItems
     : displayItems.slice(safePageIndex * effectivePageSize, (safePageIndex + 1) * effectivePageSize);
+  // Installed spools are always singles. Keep section counts in spools, even
+  // when the current page only shows a subset or has collapsed storage groups.
+  const split = Math.max(0, installedCount - safePageIndex * effectivePageSize);
+  const sections = showInstallation ? [
+    {
+      key: 'installed',
+      items: pagedItems.slice(0, split),
+      heading: (
+        <h2 className="ws-stock-section text-bambu-green">
+          <Printer size={16} aria-hidden /> {t('inventory.installedSpools')}
+          <span>{installedCount}</span>
+          {(viewMode === 'cards' || compactTable) && printers.size === 1 && <small>{printers.values().next().value}</small>}
+        </h2>
+      ),
+    },
+    {
+      key: 'stored',
+      items: pagedItems.slice(split),
+      heading: (
+        <h2 className="ws-stock-section text-bambu-gray">
+          <Package size={16} aria-hidden /> {t('inventory.storedSpools')}
+          <span>{filteredSpools.length - installedCount}</span>
+        </h2>
+      ),
+    },
+  ].filter((section) => section.items.length) : [{ key: 'all', items: pagedItems, heading: null }];
+
   const toggleGroupSimilar = () => {
     const next = !groupSimilar;
     setGroupSimilar(next);
@@ -1623,20 +1774,27 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
     setSearch('');
     setSearchParams((prev) => {
       prev.delete('location_id');
+      prev.delete('installation');
       return prev;
     }, { replace: true });
     resetPage();
   };
 
+  const locationOptions = [
+    { id: 'all', label: t('inventory.all'), count: matchingSpools.length },
+    { id: 'installed', label: t('inventory.installedSpools'), count: matchingInstalled },
+    { id: 'stored', label: t('inventory.storedSpools'), count: matchingSpools.length - matchingInstalled },
+  ] as const;
+  const overviewToggle = (
+    <button type="button" className="ws-overview-toggle hidden" aria-expanded={overviewOpen}
+      aria-label={t('stats.overview')} title={t('stats.overview')} onClick={() => setOverviewOpen(open => !open)}>
+      {!showLocationSwitch && t('stats.overview')} <ChevronDown size={16} />
+    </button>
+  );
+
   return (
-    <div className="p-4 md:p-8 space-y-6">
-      {/* Header. Stacks below sm and the actions wrap (#2813): five buttons
-          side by side are ~600px, and nothing in that row can shrink, so on a
-          phone the header pushed past the viewport and took the whole page
-          with it -- <main> is the scroll container, so everything inside it
-          panned sideways. Same pattern the Statistics, Settings and Archives
-          headers use, and the filter bar further down this page. */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+    <div ref={inventoryRef} className="ws-inventory p-4 md:p-8 space-y-6">
+      <div className="ws-inventory-header flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold text-white flex items-center gap-3">
             <Package className="w-7 h-7 text-bambu-green" />
@@ -1645,67 +1803,69 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
           <p className="text-bambu-gray mt-1">{t('inventory.subtitle')}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {/* CSV import/export (#1576). Operates on Bambuddy's local inventory.
-              In Spoolman mode the buttons stay visible (feature parity) but are
-              disabled with a hint pointing at Spoolman's own CSV export, since
-              Spoolman owns the data store in that mode. */}
-          <Button
-            variant="secondary"
-            disabled={spoolmanMode}
-            onClick={() => setCsvImportOpen(true)}
-            title={spoolmanCsvHint}
-          >
-            <Upload className="w-4 h-4" />
-            {t('inventory.csv.importButton', 'Import CSV')}
-          </Button>
-          <Button
-            variant="secondary"
-            disabled={spoolmanMode || exportingCsv}
-            onClick={handleExportCsv}
-            title={spoolmanCsvHint}
-          >
-            {exportingCsv ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-            {t('inventory.csv.exportButton', 'Export CSV')}
-          </Button>
-          <Button variant="secondary" onClick={() => setLocationsModalOpen(true)}>
-            <MapPin className="w-4 h-4" />
-            {t('locations.manage')}
-          </Button>
-          {/* Suppliers (#2988): inventory master data like Locations, so the
-              modal opens from the same toolbar — in both inventory modes. */}
-          <Button variant="secondary" onClick={() => setSuppliersModalOpen(true)}>
-            <Store className="w-4 h-4" />
-            {t('inventory.suppliers.title')}
-          </Button>
-          <Button
-            variant="secondary"
-            disabled={filteredSpools.length === 0}
-            // Pre-select the spools ticked in the list; with none ticked,
-            // every visible spool, so the user refines downward in the modal
-            // (#2980). Per-card icon pre-selects only that spool — all flows
-            // share the same picker.
-            onClick={() =>
-              setLabelPickerSpoolIds(selectedIds.size > 0 ? [...selectedIds] : filteredSpools.map((s) => s.id))
-            }
-            title={
-              filteredSpools.length === 0
-                ? t('inventory.labels.noSpoolsTitle', 'No spools to label')
-                : selectedIds.size > 0
-                  ? t('inventory.labels.selectedTitle', 'Print labels for the {{count}} selected spools', { count: selectedIds.size })
-                  : t('inventory.labels.bulkTitle', 'Pick spools to print labels for from the {{count}} currently shown', { count: filteredSpools.length })
-            }
-          >
-            <Printer className="w-4 h-4" />
-            {t('inventory.labels.printLabels', 'Print labels…')}
-          </Button>
-          <Button variant="secondary" onClick={() => setQrTargetModalOpen(true)}>
-            <QrCode className="w-4 h-4" />
-            {t('inventory.qrAssign.button')}
-          </Button>
           <Button onClick={() => setFormModal({ spool: null, mode: 'create' })}>
             <Plus className="w-4 h-4" />
             {t('inventory.addSpool')}
           </Button>
+          <WorkspaceTools>
+            {/* CSV import/export (#1576). Operates on Bambuddy's local inventory.
+                In Spoolman mode the buttons stay visible (feature parity) but are
+                disabled with a hint pointing at Spoolman's own CSV export, since
+                Spoolman owns the data store in that mode. */}
+            <Button
+              variant="secondary"
+              disabled={spoolmanMode}
+              onClick={() => setCsvImportOpen(true)}
+              title={spoolmanCsvHint}
+            >
+              <Upload className="w-4 h-4" />
+              {t('inventory.csv.importButton', 'Import CSV')}
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={spoolmanMode || exportingCsv}
+              onClick={handleExportCsv}
+              title={spoolmanCsvHint}
+            >
+              {exportingCsv ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+              {t('inventory.csv.exportButton', 'Export CSV')}
+            </Button>
+            <Button variant="secondary" onClick={() => setLocationsModalOpen(true)}>
+              <MapPin className="w-4 h-4" />
+              {t('locations.manage')}
+            </Button>
+            {/* Suppliers (#2988): inventory master data like Locations, so the
+                modal opens from the same toolbar — in both inventory modes. */}
+            <Button variant="secondary" onClick={() => setSuppliersModalOpen(true)}>
+              <Store className="w-4 h-4" />
+              {t('inventory.suppliers.title')}
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={filteredSpools.length === 0}
+              // Pre-select the spools ticked in the list; with none ticked,
+              // every visible spool, so the user refines downward in the modal
+              // (#2980). Per-card icon pre-selects only that spool — all flows
+              // share the same picker.
+              onClick={() =>
+                setLabelPickerSpoolIds(selectedIds.size > 0 ? [...selectedIds] : filteredSpools.map((s) => s.id))
+              }
+              title={
+                filteredSpools.length === 0
+                  ? t('inventory.labels.noSpoolsTitle', 'No spools to label')
+                  : selectedIds.size > 0
+                    ? t('inventory.labels.selectedTitle', 'Print labels for the {{count}} selected spools', { count: selectedIds.size })
+                    : t('inventory.labels.bulkTitle', 'Pick spools to print labels for from the {{count}} currently shown', { count: filteredSpools.length })
+              }
+            >
+              <Printer className="w-4 h-4" />
+              {t('inventory.labels.printLabels', 'Print labels…')}
+            </Button>
+            <Button variant="secondary" onClick={() => setQrTargetModalOpen(true)}>
+              <QrCode className="w-4 h-4" />
+              {t('inventory.qrAssign.button')}
+            </Button>
+          </WorkspaceTools>
         </div>
       </div>
 
@@ -1719,9 +1879,10 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
 
       {/* Stats Bar */}
       {stats && !isLoading && (
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div className="ws-stock-summary grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3"
+          data-expanded={overviewOpen} data-location-switch={showLocationSwitch}>
           {/* Total Inventory */}
-          <div className="bg-bambu-dark-secondary rounded-lg p-4">
+          <div className="ws-stock-key bg-bambu-dark-secondary rounded-lg p-4">
             <div className="flex items-center gap-2 mb-1">
               <Package className="w-4 h-4 text-bambu-green" />
               <span className="text-xs text-bambu-gray font-medium uppercase tracking-wide">{t('inventory.totalInventory')}</span>
@@ -1731,7 +1892,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
           </div>
 
           {/* Total Consumed */}
-          <div className="bg-bambu-dark-secondary rounded-lg p-4">
+          <div className="ws-stock-consumed bg-bambu-dark-secondary rounded-lg p-4">
             <div className="flex items-center justify-between gap-2 mb-1">
               <div className="flex items-center gap-2">
                 <TrendingDown className="w-4 h-4 text-blue-600 dark:text-blue-400" />
@@ -1753,7 +1914,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
           </div>
 
           {/* By Material */}
-          <div className="bg-bambu-dark-secondary rounded-lg p-4">
+          <div className="ws-stock-materials bg-bambu-dark-secondary rounded-lg p-4">
             <div className="flex items-center gap-2 mb-1">
               <Layers className="w-4 h-4 text-green-600 dark:text-green-400" />
               <span className="text-xs text-bambu-gray font-medium uppercase tracking-wide">{t('inventory.byMaterial')}</span>
@@ -1764,31 +1925,33 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
                   key={mat}
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${MATERIAL_COLORS[mat] || 'bg-bambu-dark-tertiary text-bambu-gray'}`}
                 >
-                  {mat === 'Unknown' ? t('common.unknown') : mat} <span className="opacity-70">{formatWeight(data.weight, true)}</span>
+                  {mat === 'Unknown' ? t('common.unknown') : mat} <span>{formatWeight(data.weight, true)}</span>
                 </span>
               ))}
             </div>
           </div>
 
           {/* In Printer */}
-          <div className="bg-bambu-dark-secondary rounded-lg p-4">
-            <div className="flex items-center gap-2 mb-1">
-              <Printer className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-              <span className="text-xs text-bambu-gray font-medium uppercase tracking-wide">{t('inventory.inPrinter')}</span>
+          {!showLocationSwitch && (
+            <div className="ws-stock-loaded bg-bambu-dark-secondary rounded-lg p-4">
+              <div className="flex items-center gap-2 mb-1">
+                <Printer className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                <span className="text-xs text-bambu-gray font-medium uppercase tracking-wide">{t('inventory.inPrinter')}</span>
+              </div>
+              <div className="text-xl font-bold text-white">{slotsKnown ? inPrinterCount : '—'}</div>
+              <div className="text-xs text-bambu-gray mt-1">{t('inventory.loadedInAms')}</div>
             </div>
-            <div className="text-xl font-bold text-white">{inPrinterCount}</div>
-            <div className="text-xs text-bambu-gray mt-1">{t('inventory.loadedInAms')}</div>
-          </div>
+          )}
 
           {/* Low Stock */}
-          <div className="bg-bambu-dark-secondary rounded-lg p-4">
+          <div className="ws-stock-key ws-stock-low bg-bambu-dark-secondary rounded-lg p-4">
             <div className="flex items-center gap-2 mb-1">
               <AlertTriangle className="w-4 h-4 text-yellow-600 dark:text-yellow-400" />
               <span className="text-xs text-bambu-gray font-medium uppercase tracking-wide">{t('inventory.lowStock')}</span>
             </div>
             <div className={`text-xl font-bold ${stats.lowStock > 0 ? 'text-yellow-700 dark:text-yellow-400' : 'text-white'}`}>{stats.lowStock}</div>
             <div className="text-xs text-bambu-gray mt-1 flex items-center gap-2">
-              {showThresholdInput ? (
+              {showThresholdInput && hasPermission('settings:update') ? (
                 <form
                   onSubmit={e => {
                     e.preventDefault();
@@ -1827,7 +1990,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
               ) : (
                 <>
                   <span className="text-bambu-gray">{'< '}{lowStockThreshold}%</span>
-                  <button
+                  {hasPermission('settings:update') && <button
                     className="p-1.5 text-bambu-gray hover:text-white rounded transition-colors"
                     title={t('common.edit')}
                     onClick={() => {
@@ -1836,21 +1999,45 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
                     }}
                   >
                     <Edit2 className="w-4 h-4" />
-                  </button>
+                  </button>}
                 </>
               )}
             </div>
+            {workspace?.active && !showThresholdInput && archiveFilter === 'active' && viewMode !== 'forecast' &&
+              (stats.lowStock > 0 || usageFilter === 'lowstock') && (
+              <button type="button" className="ws-low-filter"
+                aria-label={t('inventory.lowStock') + ' · ' + stats.lowStock}
+                aria-pressed={usageFilter === 'lowstock'}
+                onClick={() => { setUsageFilter(usageFilter === 'lowstock' ? 'all' : 'lowstock'); resetPage(); }}>
+                {usageFilter === 'lowstock' ? <Check /> : <ChevronRight />}
+              </button>
+            )}
           </div>
+          {showLocationSwitch ? (
+            <div className="ws-stock-scope">
+              <div role="group" aria-label={t('inventory.tableColumns.location')}>
+                {locationOptions.map(({ id, label, count }) => (
+                  <button key={id} type="button" aria-pressed={id === scope}
+                    disabled={id !== 'all' && !count && id !== scope}
+                    onClick={() => { setInstallationFilter(id); resetPage(); }}>
+                    {label} <strong>{count}</strong>
+                  </button>
+                ))}
+              </div>
+              {overviewToggle}
+            </div>
+          ) : overviewToggle}
         </div>
       )}
 
       {/* Toolbar: Search + View toggle */}
-      <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center justify-between">
-        <div className={`relative flex-1 max-w-md ${viewMode === 'forecast' ? 'invisible pointer-events-none' : ''}`}>
+      <div className="ws-stock-search flex flex-col sm:flex-row gap-3 items-start sm:items-center justify-between">
+        <div className={`relative w-full sm:flex-1 sm:max-w-md ${viewMode === 'forecast' ? 'hidden sm:block sm:invisible sm:pointer-events-none' : ''}`}>
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray/50" />
           <input
             type="text"
             value={search}
+            aria-label={t('inventory.search')}
             onChange={(e) => { setSearch(e.target.value); resetPage(); }}
             placeholder={t('inventory.search')}
             className="w-full pl-10 pr-8 py-2 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white text-sm placeholder:text-bambu-gray/50 focus:outline-none focus:border-bambu-green"
@@ -1858,6 +2045,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
           {search && (
             <button
               onClick={() => { setSearch(''); resetPage(); }}
+              aria-label={t('common.clear')}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-bambu-gray hover:text-white"
             >
               <X className="w-4 h-4" />
@@ -1865,11 +2053,20 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        {workspace?.active && viewMode !== 'forecast' && (
+          <button type="button" className="ws-filter-trigger" aria-expanded={filtersOpen}
+            onClick={() => setFiltersOpen(open => !open)}>
+            <ChevronDown size={16} /> {t('printers.toolbar.filters')}
+            {hasActiveFilters && <Check size={16} />}
+          </button>
+        )}
+
+        <div className="ws-stock-views flex items-center gap-2">
           {/* Columns button (table view only) */}
           {viewMode === 'table' && (
             <button
               onClick={() => setShowColumnModal(true)}
+              aria-label={t('inventory.configureColumns')}
               className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-bambu-gray border border-bambu-dark-tertiary rounded-lg hover:bg-bambu-dark-tertiary transition-colors"
               title={t('inventory.configureColumns')}
             >
@@ -1880,6 +2077,8 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
           {/* Group similar toggle — hidden in forecast mode */}
           {viewMode !== 'forecast' && (
             <button
+              aria-label={t('inventory.groupSimilar')}
+              aria-pressed={groupSimilar}
               onClick={toggleGroupSimilar}
               className={`flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium border rounded-lg transition-colors ${
                 groupSimilar
@@ -1895,6 +2094,8 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
           {/* Table / Cards toggle */}
           <div className="flex bg-bambu-dark-primary border border-bambu-dark-tertiary rounded-lg overflow-hidden">
             <button
+              aria-label={t('inventory.table')}
+              aria-pressed={viewMode === 'table'}
               onClick={() => setViewMode('table')}
               className={`flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium transition-colors ${
                 viewMode === 'table'
@@ -1906,6 +2107,8 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
               <span className="hidden sm:inline">{t('inventory.table')}</span>
             </button>
             <button
+              aria-label={t('inventory.cards')}
+              aria-pressed={viewMode === 'cards'}
               onClick={() => setViewMode('cards')}
               className={`flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium transition-colors ${
                 viewMode === 'cards'
@@ -1917,6 +2120,8 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
               <span className="hidden sm:inline">{t('inventory.cards')}</span>
             </button>
             <button
+              aria-label={t('forecast.title')}
+              aria-pressed={viewMode === 'forecast'}
               onClick={() => canViewForecast && setViewMode('forecast')}
               disabled={!canViewForecast}
               title={canViewForecast ? undefined : t('forecast.noReadAccess')}
@@ -1933,9 +2138,10 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
         </div>
       </div>
 
-      {/* Filter chips row — hidden in forecast mode */}
-      <div className={`flex flex-wrap items-center gap-2 ${viewMode === 'forecast' ? 'hidden' : ''}`}>
-        {/* Active / Archived chips */}
+      <div className={viewMode === 'forecast' || (workspace?.active && !filtersOpen && !hasActiveFilters && !groupSimilar)
+        ? 'hidden' : 'ws-stock-filters flex items-center flex-wrap gap-2'}>
+        <div className={workspace?.active ? `flex flex-wrap items-center gap-2 ${filtersOpen ? '' : 'ws-collapsed'}` : 'contents'}>
+          {/* Active / Archived chips */}
         <div className="flex items-center rounded-lg border border-bambu-dark-tertiary overflow-hidden">
           <button
             onClick={() => { setArchiveFilter('active'); resetPage(); }}
@@ -1949,7 +2155,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
             {t('inventory.active')}
           </button>
           <button
-            onClick={() => { setArchiveFilter('archived'); resetPage(); }}
+            onClick={() => { setArchiveFilter('archived'); setInstallationFilter('all'); resetPage(); }}
             className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium transition-colors ${
               archiveFilter === 'archived'
                 ? 'bg-bambu-green/20 text-bambu-green'
@@ -2184,6 +2390,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
           </select>
         )}
 
+        </div>
         {/* Clear filters */}
         {hasActiveFilters && (
           <>
@@ -2211,7 +2418,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
           spool is selected; sticky so it stays visible while the user
           scrolls a long list. */}
       {selectedIds.size > 0 && viewMode !== 'forecast' && (
-        <div className="sticky top-2 z-10 mb-4 flex items-center gap-2 px-3 py-2 bg-bambu-green/10 border border-bambu-green/30 rounded-lg backdrop-blur-sm">
+        <div className="ws-stock-selection sticky top-2 z-10 mb-4 flex items-center gap-2 px-3 py-2 bg-bambu-green/10 border border-bambu-green/30 rounded-lg backdrop-blur-sm">
           <span className="text-sm text-bambu-green font-medium">
             {t('inventory.bulk.selectionCount', { count: selectedIds.size })}
           </span>
@@ -2220,29 +2427,31 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
               <Edit2 className="w-3.5 h-3.5 mr-1.5" />
               {t('inventory.bulk.edit')}
             </Button>
-            <Button size="sm" variant="secondary" onClick={() => setLabelPickerSpoolIds([...selectedIds])}>
-              <Printer className="w-3.5 h-3.5 mr-1.5" />
-              {t('inventory.bulk.printLabels')}
-            </Button>
-            <Button size="sm" variant="secondary" onClick={() => setBulkConfirmAction('reset-consumed-counter')}>
-              <Eraser className="w-3.5 h-3.5 mr-1.5" />
-              {t('inventory.bulk.resetUsage')}
-            </Button>
-            {archiveFilter === 'archived' ? (
-              <Button size="sm" variant="secondary" onClick={() => setBulkConfirmAction('restore')}>
-                <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
-                {t('inventory.bulk.restore')}
+            <BulkTools>
+              <Button size="sm" variant="secondary" onClick={() => setLabelPickerSpoolIds([...selectedIds])}>
+                <Printer className="w-3.5 h-3.5 mr-1.5" />
+                {t('inventory.bulk.printLabels')}
               </Button>
-            ) : (
-              <Button size="sm" variant="secondary" onClick={() => setBulkConfirmAction('archive')}>
-                <Archive className="w-3.5 h-3.5 mr-1.5" />
-                {t('inventory.bulk.archive')}
+              <Button size="sm" variant="secondary" onClick={() => setBulkConfirmAction('reset-consumed-counter')}>
+                <Eraser className="w-3.5 h-3.5 mr-1.5" />
+                {t('inventory.bulk.resetUsage')}
               </Button>
-            )}
-            <Button size="sm" variant="danger" onClick={() => setBulkConfirmAction('delete')}>
-              <Trash2 className="w-3.5 h-3.5 mr-1.5" />
-              {t('inventory.bulk.delete')}
-            </Button>
+              {archiveFilter === 'archived' ? (
+                <Button size="sm" variant="secondary" onClick={() => setBulkConfirmAction('restore')}>
+                  <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+                  {t('inventory.bulk.restore')}
+                </Button>
+              ) : (
+                <Button size="sm" variant="secondary" onClick={() => setBulkConfirmAction('archive')}>
+                  <Archive className="w-3.5 h-3.5 mr-1.5" />
+                  {t('inventory.bulk.archive')}
+                </Button>
+              )}
+              <Button size="sm" variant="danger" onClick={() => setBulkConfirmAction('delete')}>
+                <Trash2 className="w-3.5 h-3.5 mr-1.5" />
+                {t('inventory.bulk.delete')}
+              </Button>
+            </BulkTools>
             <button
               className="p-1.5 text-bambu-gray hover:text-white rounded transition-colors"
               onClick={clearSelection}
@@ -2260,6 +2469,23 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
         <div className="flex justify-center py-16">
           <Loader2 className="w-8 h-8 text-bambu-green animate-spin" />
         </div>
+      ) : spoolsError && !spools ? (
+        <div role="alert" className="text-center py-12 space-y-3">
+          <p>{t('inventory.rfidLink.loadFailed')}</p>
+          <Button variant="secondary" onClick={() => void retrySpools()}>{t('common.retry')}</Button>
+        </div>
+      ) : scopeUnavailable ? (
+        <div role="alert" className="text-center py-12 space-y-3">
+          <h2 className="font-semibold text-lg">{t(scope === 'installed' ? 'inventory.installedSpools' : 'inventory.storedSpools')}</h2>
+          <p className="text-bambu-gray">{t(spoolmanMode || canReadLocalSlots
+            ? 'inventory.assignmentsUnavailable' : 'inventory.assignmentPermission')}</p>
+          <div className="flex flex-wrap gap-2 justify-center">
+            {(spoolmanMode || canReadLocalSlots) && (
+              <Button variant="secondary" onClick={() => void slots.refetch()}>{t('common.retry')}</Button>
+            )}
+            <Button onClick={() => setInstallationFilter('all')}>{t('inventory.showAllSpools')}</Button>
+          </div>
+        </div>
       ) : viewMode === 'forecast' ? (
         /* Forecast view */
         <ForecastPanel spools={spools || []} spoolmanMode={spoolmanMode} />
@@ -2267,105 +2493,110 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
         /* Cards view */
         pagedItems.length > 0 ? (
           <>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-              {pagedItems.map((item) => {
-                if (item.type === 'group') {
-                  const { key, spools: groupSpools, representative: rep } = item;
-                  // Total remaining filament across the group (#1368) — the
-                  // headline number for the collapsed card, vs one member's.
-                  const groupRemaining = groupSpools.reduce(
-                    (sum, s) => sum + Math.max(0, s.label_weight - s.weight_used),
-                    0,
-                  );
-                  const groupBannerStyle = buildFilamentBackground({
-                    rgba: rep.rgba,
-                    extraColors: rep.extra_colors,
-                    effectType: rep.effect_type,
-                    subtype: rep.subtype,
-                    effectSize: 'groupheader',
-                  });
-                  const isExpanded = expandedGroups.has(key);
-                  return (
-                    <div key={`group-${key}`} className="col-span-full">
-                      {/* Group header card */}
-                      <div
-                        className="bg-bambu-dark-secondary rounded-lg overflow-hidden border border-bambu-green/30 hover:border-bambu-green transition-colors cursor-pointer"
-                        onClick={() => toggleGroupExpand(key)}
-                      >
-                        <div className="h-10 flex items-center px-4 gap-3" style={groupBannerStyle}>
-                          <span className="bg-white/90 text-gray-800 px-3 py-0.5 rounded-full text-sm font-medium">
-                            {resolveSpoolColorName(rep.color_name, rep.rgba, rep.color_name_is_synthesized) || '-'}
-                          </span>
-                        </div>
-                        <div className="px-4 py-3 flex items-center justify-between">
-                          <div className="flex items-center gap-3">
-                            <ChevronDown className={`w-4 h-4 text-bambu-gray transition-transform ${isExpanded ? '' : '-rotate-90'}`} />
-                            <div>
-                              <h3 className="font-semibold text-white">{rep.material}{rep.subtype ? ` ${rep.subtype}` : ''}</h3>
-                              <p className="text-sm text-bambu-gray">{rep.brand || '-'}</p>
+            {sections.map(({ key, heading, items }) => (
+              <div key={key} className="ws-spool-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                {heading}
+                {items.map((item) => {
+                  if (item.type === 'group') {
+                    const { key, spools: groupSpools, representative: rep } = item;
+                    // Total remaining filament across the group (#1368) — the
+                    // headline number for the collapsed card, vs one member's.
+                    const groupRemaining = groupSpools.reduce(
+                      (sum, s) => sum + Math.max(0, s.label_weight - s.weight_used),
+                      0,
+                    );
+                    const groupBannerStyle = buildFilamentBackground({
+                      rgba: rep.rgba,
+                      extraColors: rep.extra_colors,
+                      effectType: rep.effect_type,
+                      subtype: rep.subtype,
+                      effectSize: 'groupheader',
+                    });
+                    const isExpanded = expandedGroups.has(key);
+                    return (
+                      <div key={`group-${key}`} className="col-span-full">
+                        {/* Group header card */}
+                        <div
+                          className="bg-bambu-dark-secondary rounded-lg overflow-hidden border border-bambu-green/30 hover:border-bambu-green transition-colors cursor-pointer"
+                          onClick={() => toggleGroupExpand(key)}
+                        >
+                          <div className="h-10 flex items-center px-4 gap-3" style={groupBannerStyle}>
+                            <span className="bg-white/90 text-gray-800 px-3 py-0.5 rounded-full text-sm font-medium">
+                              {resolveSpoolColorName(rep.color_name, rep.rgba, rep.color_name_is_synthesized) || '-'}
+                            </span>
+                          </div>
+                          <div className="px-4 py-3 flex items-center justify-between">
+                            <div className="flex items-center gap-3">
+                              <ChevronDown className={`w-4 h-4 text-bambu-gray transition-transform ${isExpanded ? '' : '-rotate-90'}`} />
+                              <div>
+                                <h3 className="font-semibold text-white">{rep.material}{rep.subtype ? ` ${rep.subtype}` : ''}</h3>
+                                <p className="text-sm text-bambu-gray">{rep.brand || '-'}</p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm text-bambu-gray" title={t('inventory.remaining')}>
+                                {formatWeight(groupRemaining)}
+                              </span>
+                              <span className="text-xs font-medium bg-bambu-green/20 text-bambu-green px-2 py-0.5 rounded-full">
+                                {t('inventory.groupedSpools', { count: groupSpools.length })}
+                              </span>
                             </div>
                           </div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm text-bambu-gray" title={t('inventory.remaining')}>
-                              {formatWeight(groupRemaining)}
-                            </span>
-                            <span className="text-xs font-medium bg-bambu-green/20 text-bambu-green px-2 py-0.5 rounded-full">
-                              {t('inventory.groupedSpools', { count: groupSpools.length })}
-                            </span>
+                        </div>
+                        {/* Expanded individual spools */}
+                        {isExpanded && (
+                          <div className="ws-spool-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 mt-2 ml-4">
+                            {groupSpools.map((spool) => {
+                              const remaining = Math.max(0, spool.label_weight - spool.weight_used);
+                              const pct = spool.label_weight > 0 ? (remaining / spool.label_weight) * 100 : 0;
+                              return (
+                                <SpoolCard
+                                  key={spool.id}
+                                  spool={spool}
+                                  remaining={remaining}
+                                  pct={pct}
+                                  onClick={() => setFormModal({ spool, mode: 'edit' })}
+                                  onPrintLabel={() => setLabelPickerSpoolIds([spool.id])}
+                                  onCopy={() => setFormModal({ spool: spool, mode: 'copy' })}
+                                  t={t}
+                                  colorizeLocationSensors={colorizeLocationSensors}
+                                  locationSensorAboveColor={locationSensorAboveColor}
+                                  locationSensorBelowColor={locationSensorBelowColor}
+                                  locationSensorOptimalColor={locationSensorOptimalColor}
+                                  dateFormat={dateFormat}
+                                />
+                              );
+                            })}
                           </div>
-                        </div>
+                        )}
                       </div>
-                      {/* Expanded individual spools */}
-                      {isExpanded && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 mt-2 ml-4">
-                          {groupSpools.map((spool) => {
-                            const remaining = Math.max(0, spool.label_weight - spool.weight_used);
-                            const pct = spool.label_weight > 0 ? (remaining / spool.label_weight) * 100 : 0;
-                            return (
-                              <SpoolCard
-                                key={spool.id}
-                                spool={spool}
-                                remaining={remaining}
-                                pct={pct}
-                                onClick={() => setFormModal({ spool, mode: 'edit' })}
-                                onPrintLabel={() => setLabelPickerSpoolIds([spool.id])}
-                                onCopy={() => setFormModal({ spool: spool, mode: 'copy' })}
-                                t={t}
-                                colorizeLocationSensors={colorizeLocationSensors}
-                                locationSensorAboveColor={locationSensorAboveColor}
-                                locationSensorBelowColor={locationSensorBelowColor}
-                                locationSensorOptimalColor={locationSensorOptimalColor}
-                                dateFormat={dateFormat}
-                              />
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
+                    );
+                  }
+                  const spool = item.spool;
+                  const remaining = Math.max(0, spool.label_weight - spool.weight_used);
+                  const pct = spool.label_weight > 0 ? (remaining / spool.label_weight) * 100 : 0;
+                  return (
+                    <SpoolCard
+                      key={spool.id}
+                      spool={spool}
+                      assignment={assignmentMap[spool.id]}
+                      showPrinter={printers.size > 1}
+                      remaining={remaining}
+                      pct={pct}
+                      onClick={() => setFormModal({ spool, mode: 'edit' })}
+                      onPrintLabel={() => setLabelPickerSpoolIds([spool.id])}
+                      onCopy={() => setFormModal({ spool: spool, mode: 'copy' })}
+                      t={t}
+                      colorizeLocationSensors={colorizeLocationSensors}
+                      locationSensorAboveColor={locationSensorAboveColor}
+                      locationSensorBelowColor={locationSensorBelowColor}
+                      locationSensorOptimalColor={locationSensorOptimalColor}
+                      dateFormat={dateFormat}
+                    />
                   );
-                }
-                const spool = item.spool;
-                const remaining = Math.max(0, spool.label_weight - spool.weight_used);
-                const pct = spool.label_weight > 0 ? (remaining / spool.label_weight) * 100 : 0;
-                return (
-                  <SpoolCard
-                    key={spool.id}
-                    spool={spool}
-                    remaining={remaining}
-                    pct={pct}
-                    onClick={() => setFormModal({ spool, mode: 'edit' })}
-                    onPrintLabel={() => setLabelPickerSpoolIds([spool.id])}
-                    onCopy={() => setFormModal({ spool: spool, mode: 'copy' })}
-                    t={t}
-                    colorizeLocationSensors={colorizeLocationSensors}
-                    locationSensorAboveColor={locationSensorAboveColor}
-                    locationSensorBelowColor={locationSensorBelowColor}
-                    locationSensorOptimalColor={locationSensorOptimalColor}
-                    dateFormat={dateFormat}
-                  />
-                );
-              })}
-            </div>
+                })}
+              </div>
+            ))}
             {/* Pagination for cards */}
             <PaginationBar
               pageIndex={safePageIndex}
@@ -2379,7 +2610,7 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
           </>
         ) : (
           <EmptyFilterState
-            hasFilters={hasActiveFilters}
+            hasFilters={hasActiveFilters || scope !== 'all'}
             onAddSpool={() => setFormModal({ spool: null, mode: 'create' })}
             t={t}
           />
@@ -2389,102 +2620,152 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
         pagedItems.length > 0 ? (
           <div className="bg-bambu-dark-secondary rounded-lg overflow-hidden border border-bambu-dark-tertiary">
             <div className="overflow-x-auto">
-              <table className="w-full">
+              <table className={compactTable ? 'w-full ws-stock-compact-table' : 'w-full ws-stock-table'}>
                 <thead>
                   <tr className="border-b border-bambu-dark-tertiary bg-bambu-dark-tertiary/30">
                     <th className="w-10 px-3 py-3">
-                      <input
-                        type="checkbox"
-                        className="h-4 w-4 cursor-pointer"
-                        aria-label={t('inventory.bulk.selectAllVisible')}
-                        checked={pagedItems.length > 0 && pagedItems.every((item) => {
-                          const ids = item.type === 'group' ? item.spools.map((s) => s.id) : [item.spool.id];
-                          return ids.every((id) => selectedIds.has(id));
-                        })}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            const next = new Set(selectedIds);
-                            for (const item of pagedItems) {
-                              const ids = item.type === 'group' ? item.spools.map((s) => s.id) : [item.spool.id];
-                              for (const id of ids) next.add(id);
+                      <label className="ws-stock-check">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 cursor-pointer"
+                          aria-label={t('inventory.bulk.selectAllVisible')}
+                          checked={pagedItems.length > 0 && pagedItems.every((item) => {
+                            const ids = item.type === 'group' ? item.spools.map((s) => s.id) : [item.spool.id];
+                            return ids.every((id) => selectedIds.has(id));
+                          })}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              const next = new Set(selectedIds);
+                              for (const item of pagedItems) {
+                                const ids = item.type === 'group' ? item.spools.map((s) => s.id) : [item.spool.id];
+                                for (const id of ids) next.add(id);
+                              }
+                              setSelectedIds(next);
+                            } else {
+                              const next = new Set(selectedIds);
+                              for (const item of pagedItems) {
+                                const ids = item.type === 'group' ? item.spools.map((s) => s.id) : [item.spool.id];
+                                for (const id of ids) next.delete(id);
+                              }
+                              setSelectedIds(next);
                             }
-                            setSelectedIds(next);
-                          } else {
-                            const next = new Set(selectedIds);
-                            for (const item of pagedItems) {
-                              const ids = item.type === 'group' ? item.spools.map((s) => s.id) : [item.spool.id];
-                              for (const id of ids) next.delete(id);
-                            }
-                            setSelectedIds(next);
-                          }
-                        }}
-                      />
+                          }}
+                        />
+                      </label>
                     </th>
-                    {visibleColumns.map((colId) => {
-                      const sortable = !!columnSortValues[colId];
-                      const isActive = sortState?.column === colId;
-                      return (
-                        <th
-                          key={colId}
-                          className={`text-left py-3 px-4 text-xs font-medium uppercase tracking-wide select-none ${colId === 'remaining' ? 'min-w-[150px]' : ''} ${
-                            sortable ? 'cursor-pointer hover:text-bambu-green transition-colors' : ''
-                          } ${isActive ? 'text-bambu-green' : 'text-bambu-gray'}`}
-                          onClick={sortable ? () => handleSort(colId) : undefined}
-                        >
-                          <span className="inline-flex items-center gap-1">
-                            {columnHeaders[colId]?.(t) ?? colId}
-                            {sortable && (
-                              isActive
-                                ? sortState.direction === 'asc'
-                                  ? <ArrowUp className="w-3 h-3" />
-                                  : <ArrowDown className="w-3 h-3" />
-                                : <ArrowUpDown className="w-3 h-3 opacity-30" />
-                            )}
-                          </span>
-                        </th>
-                      );
-                    })}
-                    <th className="text-right py-3 px-4 text-xs font-medium text-bambu-gray uppercase tracking-wide">{t('common.actions')}</th>
+                    {compactTable ? (
+                      <CompactTableHeader columns={visibleColumns} sort={sortState} applySort={applySort} t={t} />
+                    ) : (
+                      <>
+                        {visibleColumns.map((colId) => {
+                          const sortable = !!columnSortValues[colId];
+                          const isActive = sortState?.column === colId;
+                          return (
+                            <th
+                              key={colId}
+                              aria-sort={isActive ? sortState.direction === 'asc' ? 'ascending' : 'descending' : undefined}
+                              className={`text-left py-3 px-4 text-xs font-medium uppercase tracking-wide select-none ${colId === 'remaining' ? 'min-w-[150px]' : ''} ${
+                                sortable ? 'cursor-pointer hover:text-bambu-green transition-colors' : ''
+                              } ${isActive ? 'text-bambu-green' : 'text-bambu-gray'}`}
+                              onClick={sortable ? () => handleSort(colId) : undefined}
+                            >
+                              <button type="button" disabled={!sortable} className="inline-flex items-center gap-1 uppercase text-left tracking-wide">
+                                {columnHeaders[colId]?.(t) ?? colId}
+                                {sortable && (
+                                  isActive
+                                    ? sortState.direction === 'asc'
+                                      ? <ArrowUp className="w-3 h-3" />
+                                      : <ArrowDown className="w-3 h-3" />
+                                    : <ArrowUpDown className="w-3 h-3 opacity-30" />
+                                )}
+                              </button>
+                            </th>
+                          );
+                        })}
+                        <th className="text-right py-3 px-4 text-xs font-medium text-bambu-gray uppercase tracking-wide">{t('common.actions')}</th>
+                      </>
+                    )}
                   </tr>
                 </thead>
-                <tbody>
-                  {pagedItems.map((item) => {
-                    if (item.type === 'group') {
-                      const { key, spools: groupSpools } = item;
-                      const isExpanded = expandedGroups.has(key);
-                      // Header row shows group totals (#1368): an aggregate
-                      // spool plus remaining / pct summed across all members.
-                      const headerSpool = aggregateGroupSpool(groupSpools);
-                      const remaining = Math.max(0, headerSpool.label_weight - headerSpool.weight_used);
-                      const pct = headerSpool.label_weight > 0 ? (remaining / headerSpool.label_weight) * 100 : 0;
+                {sections.map(({ key, heading, items }) => (
+                  <tbody key={key}>
+                    {heading && (
+                      <tr className="bg-bambu-dark-tertiary/50">
+                        <th scope="rowgroup" colSpan={compactTable ? 2 : visibleColumns.length + 2} className="px-4 py-2">{heading}</th>
+                      </tr>
+                    )}
+                    {items.map((item) => {
+                      if (item.type === 'group') {
+                        const { key, spools: groupSpools } = item;
+                        const isExpanded = expandedGroups.has(key);
+                        // Header row shows group totals (#1368): an aggregate
+                        // spool plus remaining / pct summed across all members.
+                        const headerSpool = aggregateGroupSpool(groupSpools);
+                        const remaining = Math.max(0, headerSpool.label_weight - headerSpool.weight_used);
+                        const pct = headerSpool.label_weight > 0 ? (remaining / headerSpool.label_weight) * 100 : 0;
+                        return (
+                          <SpoolTableGroup
+                            key={`group-${key}`}
+                            spools={groupSpools}
+                            headerSpool={headerSpool}
+                            remaining={remaining}
+                            pct={pct}
+                            isExpanded={isExpanded}
+                            onToggle={() => toggleGroupExpand(key)}
+                            selectedIds={selectedIds}
+                            onToggleSelected={toggleSelected}
+                            onToggleGroupSelected={(ids, select) => {
+                              setSelectedIds((prev) => {
+                                const next = new Set(prev);
+                                for (const id of ids) {
+                                  if (select) next.add(id);
+                                  else next.delete(id);
+                                }
+                                return next;
+                              });
+                            }}
+                            onEdit={(s) => setFormModal({ spool: s, mode: 'edit' })}
+                            onCopy={(s) => setFormModal({ spool: s, mode: 'copy' })}
+                            onArchive={(id) => setConfirmAction({ type: 'archive', spoolId: id })}
+                            onRestore={(id) => restoreMutation.mutate(id)}
+                            onDelete={(id) => setConfirmAction({ type: 'delete', spoolId: id })}
+                            onPrintLabel={(id) => setLabelPickerSpoolIds([id])}
+                            onResetConsumedCounter={(id) => setConfirmAction({ type: 'reset-consumed-counter', spoolId: id })}
+                            compact={compactTable}
+                            visibleColumns={visibleColumns}
+                            assignmentMap={assignmentMap}
+                            catalogMap={catalogMap}
+                            locationReadingsMap={locationReadingsMap}
+                            currencySymbol={currencySymbol}
+                            dateFormat={dateFormat}
+                            t={t}
+                            onSyncWeight={handleSyncWeight}
+                            colorizeLocationSensors={colorizeLocationSensors}
+                            locationSensorAboveColor={locationSensorAboveColor}
+                            locationSensorBelowColor={locationSensorBelowColor}
+                            locationSensorOptimalColor={locationSensorOptimalColor}
+                          />
+                        );
+                      }
+                      const spool = item.spool;
+                      const remaining = Math.max(0, spool.label_weight - spool.weight_used);
+                      const pct = spool.label_weight > 0 ? (remaining / spool.label_weight) * 100 : 0;
                       return (
-                        <SpoolTableGroup
-                          key={`group-${key}`}
-                          spools={groupSpools}
-                          headerSpool={headerSpool}
+                        <SpoolTableRow
+                          key={spool.id}
+                          spool={spool}
                           remaining={remaining}
                           pct={pct}
-                          isExpanded={isExpanded}
-                          onToggle={() => toggleGroupExpand(key)}
-                          selectedIds={selectedIds}
-                          onToggleSelected={toggleSelected}
-                          onToggleGroupSelected={(ids, select) => {
-                            setSelectedIds((prev) => {
-                              const next = new Set(prev);
-                              for (const id of ids) {
-                                if (select) next.add(id);
-                                else next.delete(id);
-                              }
-                              return next;
-                            });
-                          }}
-                          onEdit={(s) => setFormModal({ spool: s, mode: 'edit' })}
-                          onCopy={(s) => setFormModal({ spool: s, mode: 'copy' })}
-                          onArchive={(id) => setConfirmAction({ type: 'archive', spoolId: id })}
-                          onRestore={(id) => restoreMutation.mutate(id)}
-                          onDelete={(id) => setConfirmAction({ type: 'delete', spoolId: id })}
-                          onPrintLabel={(id) => setLabelPickerSpoolIds([id])}
-                          onResetConsumedCounter={(id) => setConfirmAction({ type: 'reset-consumed-counter', spoolId: id })}
+                          isSelected={selectedIds.has(spool.id)}
+                          onToggleSelected={() => toggleSelected(spool.id)}
+                          onEdit={() => setFormModal({ spool, mode: 'edit' })}
+                          onCopy={() => setFormModal({ spool: spool, mode: 'copy' })}
+                          onRestore={() => restoreMutation.mutate(spool.id)}
+                          onArchive={() => setConfirmAction({ type: 'archive', spoolId: spool.id })}
+                          onDelete={() => setConfirmAction({ type: 'delete', spoolId: spool.id })}
+                          onPrintLabel={() => setLabelPickerSpoolIds([spool.id])}
+                          onResetConsumedCounter={() => setConfirmAction({ type: 'reset-consumed-counter', spoolId: spool.id })}
+                          compact={compactTable}
                           visibleColumns={visibleColumns}
                           assignmentMap={assignmentMap}
                           catalogMap={catalogMap}
@@ -2499,111 +2780,26 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
                           locationSensorOptimalColor={locationSensorOptimalColor}
                         />
                       );
-                    }
-                    const spool = item.spool;
-                    const remaining = Math.max(0, spool.label_weight - spool.weight_used);
-                    const pct = spool.label_weight > 0 ? (remaining / spool.label_weight) * 100 : 0;
-                    return (
-                      <SpoolTableRow
-                        key={spool.id}
-                        spool={spool}
-                        remaining={remaining}
-                        pct={pct}
-                        isSelected={selectedIds.has(spool.id)}
-                        onToggleSelected={() => toggleSelected(spool.id)}
-                        onEdit={() => setFormModal({ spool, mode: 'edit' })}
-                        onCopy={() => setFormModal({ spool: spool, mode: 'copy' })}
-                        onRestore={() => restoreMutation.mutate(spool.id)}
-                        onArchive={() => setConfirmAction({ type: 'archive', spoolId: spool.id })}
-                        onDelete={() => setConfirmAction({ type: 'delete', spoolId: spool.id })}
-                        onPrintLabel={() => setLabelPickerSpoolIds([spool.id])}
-                        onResetConsumedCounter={() => setConfirmAction({ type: 'reset-consumed-counter', spoolId: spool.id })}
-                        visibleColumns={visibleColumns}
-                        assignmentMap={assignmentMap}
-                        catalogMap={catalogMap}
-                        locationReadingsMap={locationReadingsMap}
-                        currencySymbol={currencySymbol}
-                        dateFormat={dateFormat}
-                        t={t}
-                        onSyncWeight={handleSyncWeight}
-                        colorizeLocationSensors={colorizeLocationSensors}
-                        locationSensorAboveColor={locationSensorAboveColor}
-                        locationSensorBelowColor={locationSensorBelowColor}
-                        locationSensorOptimalColor={locationSensorOptimalColor}
-                      />
-                    );
-                  })}
-                </tbody>
+                    })}
+                  </tbody>
+                ))}
               </table>
             </div>
 
-            {/* Pagination inside card footer */}
-            <div className="flex items-center justify-between px-4 py-3 bg-bambu-dark-tertiary/50 border-t border-bambu-dark-tertiary text-sm">
-              <span className="text-bambu-gray">
-                {showAll
-                  ? `${totalDisplayItems} ${totalDisplayItems !== 1 ? t('inventory.spools') : t('inventory.spool')}`
-                  : <>{t('inventory.showing')} {safePageIndex * effectivePageSize + 1} {t('inventory.to')}{' '}
-                    {Math.min((safePageIndex + 1) * effectivePageSize, totalDisplayItems)}{' '}
-                    {t('inventory.of')} {totalDisplayItems} {t('inventory.spools')}</>
-                }
-              </span>
-
-              <div className="flex items-center gap-2">
-                <span className="text-bambu-gray">{t('inventory.show')}</span>
-                <select
-                  value={pageSize}
-                  onChange={(e) => handlePageSizeChange(Number(e.target.value))}
-                  className="px-2 py-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded text-white text-sm focus:outline-none focus:border-bambu-green"
-                >
-                  {[15, 30, 50, 100].map((n) => (
-                    <option key={n} value={n}>{n}</option>
-                  ))}
-                  <option value={-1}>{t('inventory.all')}</option>
-                </select>
-
-                {!showAll && (
-                  <>
-                    <button
-                      onClick={() => setPageIndex(0)}
-                      disabled={safePageIndex === 0}
-                      className="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                      title={t('inventory.firstPage')}
-                    >
-                      <ChevronsLeft className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
-                      disabled={safePageIndex === 0}
-                      className="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                    </button>
-                    <span className="text-bambu-gray px-2 whitespace-nowrap">
-                      {t('inventory.pageOf', { page: safePageIndex + 1, total: totalPages })}
-                    </span>
-                    <button
-                      onClick={() => setPageIndex((p) => Math.min(totalPages - 1, p + 1))}
-                      disabled={safePageIndex >= totalPages - 1}
-                      className="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                    >
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => setPageIndex(totalPages - 1)}
-                      disabled={safePageIndex >= totalPages - 1}
-                      className="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                      title={t('inventory.lastPage')}
-                    >
-                      <ChevronsRight className="w-4 h-4" />
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
+            <PaginationBar
+              inTable
+              pageIndex={safePageIndex}
+              pageSize={pageSize}
+              totalRows={totalDisplayItems}
+              totalPages={totalPages}
+              onPageChange={setPageIndex}
+              onPageSizeChange={handlePageSizeChange}
+              t={t}
+            />
           </div>
         ) : (
           <EmptyFilterState
-            hasFilters={hasActiveFilters}
+            hasFilters={hasActiveFilters || scope !== 'all'}
             onAddSpool={() => setFormModal({ spool: null, mode: 'create' })}
             t={t}
           />
@@ -2754,10 +2950,10 @@ function InventoryPage({ spoolmanMode = false, spoolmanModeReady = true }: { spo
   );
 }
 
-/* Pagination bar (reused for cards view) */
 function PaginationBar({
-  pageIndex, pageSize, totalRows, totalPages, onPageChange, onPageSizeChange, t,
+  pageIndex, pageSize, totalRows, totalPages, onPageChange, onPageSizeChange, t, inTable = false,
 }: {
+  inTable?: boolean;
   pageIndex: number;
   pageSize: number;
   totalRows: number;
@@ -2767,10 +2963,12 @@ function PaginationBar({
   t: (key: string, opts?: Record<string, unknown>) => string;
 }) {
   const isShowAll = pageSize === -1;
-  if (totalPages <= 1 && !isShowAll) return null;
+  if (!inTable && totalPages <= 1 && !isShowAll) return null;
   const effectiveSize = isShowAll ? totalRows || 1 : pageSize;
   return (
-    <div className="flex items-center justify-between pt-2 text-sm">
+    <div className={`ws-stock-pagination flex items-center justify-between text-sm ${inTable
+      ? 'px-4 py-3 bg-bambu-dark-tertiary/50 border-t border-bambu-dark-tertiary'
+      : 'pt-2'}`}>
       <span className="text-bambu-gray">
         {isShowAll
           ? `${totalRows} ${totalRows !== 1 ? t('inventory.spools') : t('inventory.spool')}`
@@ -2782,6 +2980,7 @@ function PaginationBar({
       <div className="flex items-center gap-2">
         <span className="text-bambu-gray">{t('inventory.show')}</span>
         <select
+          aria-label={t('inventory.show')}
           value={pageSize}
           onChange={(e) => onPageSizeChange(Number(e.target.value))}
           className="px-2 py-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded text-white text-sm focus:outline-none focus:border-bambu-green"
@@ -2792,9 +2991,10 @@ function PaginationBar({
           <option value={-1}>{t('inventory.all')}</option>
         </select>
         {!isShowAll && (
-          <>
+          <div className="flex items-center gap-2" data-single={totalPages === 1}>
             <button
               onClick={() => onPageChange(0)}
+              title={t('inventory.firstPage')}
               disabled={pageIndex === 0}
               className="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
             >
@@ -2802,6 +3002,7 @@ function PaginationBar({
             </button>
             <button
               onClick={() => onPageChange(Math.max(0, pageIndex - 1))}
+              title={t('common.previous')}
               disabled={pageIndex === 0}
               className="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
             >
@@ -2812,6 +3013,7 @@ function PaginationBar({
             </span>
             <button
               onClick={() => onPageChange(Math.min(totalPages - 1, pageIndex + 1))}
+              title={t('common.next')}
               disabled={pageIndex >= totalPages - 1}
               className="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
             >
@@ -2819,12 +3021,13 @@ function PaginationBar({
             </button>
             <button
               onClick={() => onPageChange(totalPages - 1)}
+              title={t('inventory.lastPage')}
               disabled={pageIndex >= totalPages - 1}
               className="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
             >
               <ChevronsRight className="w-4 h-4" />
             </button>
-          </>
+          </div>
         )}
       </div>
     </div>
@@ -2833,11 +3036,13 @@ function PaginationBar({
 
 /* Spool card for cards view */
 function SpoolCard({
-  spool, remaining, pct, onClick, onPrintLabel, onCopy, t,
+  spool, assignment, showPrinter, remaining, pct, onClick, onPrintLabel, onCopy, t,
   colorizeLocationSensors, locationSensorAboveColor, locationSensorBelowColor, locationSensorOptimalColor,
   dateFormat,
 }: {
   spool: InventorySpool;
+  assignment?: LocationDisplay;
+  showPrinter?: boolean;
   remaining: number;
   pct: number;
   onClick: () => void;
@@ -2850,6 +3055,10 @@ function SpoolCard({
   locationSensorOptimalColor: LocationSensorAlertColor;
   dateFormat: DateFormat;
 }) {
+  const workspace = useOutletContext<WorkspaceMode | null>();
+  const printer = assignment && (assignment.printer_name || t('inventory.printerN', { id: assignment.printer_id }));
+  const slot = assignment && formatAssignmentSlotLabel(assignment);
+  const color = spool.rgba?.replace(/^#/, '').slice(0, 6);
   const bannerStyle = buildFilamentBackground({
     rgba: spool.rgba,
     extraColors: spool.extra_colors,
@@ -2859,13 +3068,22 @@ function SpoolCard({
   });
   return (
     <div
-      className={`bg-bambu-dark-secondary rounded-lg overflow-hidden border border-bambu-dark-tertiary hover:border-bambu-green transition-colors cursor-pointer ${spool.archived_at ? 'opacity-50' : ''}`}
+      className={`ws-spool-card bg-bambu-dark-secondary rounded-lg overflow-hidden border border-bambu-dark-tertiary hover:border-bambu-green transition-colors cursor-pointer ${spool.archived_at ? 'opacity-50' : ''}`}
       onClick={onClick}
     >
-      <div className="h-14 flex items-center justify-center" style={bannerStyle}>
+      <div className="ws-spool-banner h-14 flex items-center justify-center" style={bannerStyle}>
+        {workspace?.active && color && /^[\da-f]{6}$/i.test(color) && (
+          <Reel color={color} />
+        )}
         <span className="bg-white/90 text-gray-800 px-3 py-0.5 rounded-full text-sm font-medium">
           {resolveSpoolColorName(spool.color_name, spool.rgba, spool.color_name_is_synthesized) || '-'}
         </span>
+        {assignment && (
+          <strong className="ws-spool-slot" title={`${printer} ${slot}${assignment.ams_label ? ` (${assignment.ams_label})` : ''}`}>
+            {showPrinter && <span className="truncate">{printer}</span>}
+            {slot}
+          </strong>
+        )}
         {onCopy && (
           <button
             type="button"
@@ -2877,15 +3095,20 @@ function SpoolCard({
           </button>
         )}
       </div>
-      <div className="p-4 space-y-3">
-        <div className="flex items-start justify-between gap-2">
-          <div>
+      <div className="ws-spool-body p-4 space-y-3">
+        <div className="ws-spool-heading flex items-start justify-between gap-2">
+          <div className="ws-spool-name min-w-0">
             <h3 className="font-semibold text-white">
-              {spool.material}{spool.subtype ? ` ${spool.subtype}` : ''}
+              <button type="button" className="text-left" onClick={event => {
+                event.stopPropagation();
+                onClick();
+              }}>
+                {spool.material}{spool.subtype ? ` ${spool.subtype}` : ''}
+              </button>
             </h3>
             <p className="text-sm text-bambu-gray">{spool.brand || '-'}</p>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             {onPrintLabel && (
               <button
                 onClick={(e) => { e.stopPropagation(); onPrintLabel(); }}
@@ -2901,24 +3124,19 @@ function SpoolCard({
             </span>
           </div>
         </div>
-        <div>
+        <div className="ws-spool-level">
           <div className="flex justify-between text-xs text-bambu-gray mb-1">
             <span>{t('inventory.remaining')}</span>
             <span>{Math.round(pct)}%</span>
           </div>
           <div className="flex items-center gap-2">
-            <div className="flex-1 h-2 bg-bambu-dark-tertiary rounded-full overflow-hidden">
-              <div
-                className={`h-full rounded-full ${pct > 50 ? 'bg-bambu-green' : pct > 20 ? 'bg-yellow-500' : 'bg-red-500'}`}
-                style={{ width: `${Math.min(pct, 100)}%` }}
-              />
-            </div>
-            <span className="text-xs text-bambu-gray min-w-[40px] text-right">
+            <RemainingBar pct={pct} className="ws-spool-track" />
+            <span className="ws-spool-weight text-xs text-bambu-gray min-w-[40px] text-right">
               {Math.round(remaining)}g
             </span>
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-2 text-xs">
+        <div className="ws-spool-details grid grid-cols-2 gap-2 text-xs">
           {spool.last_dried_at && (
             <div className="col-span-2">
               <span className="text-bambu-gray/60">{t('inventory.lastDried')}: </span>
@@ -3048,10 +3266,10 @@ function SpoolLocationFooter({
 
   return (
     <div
-      className={`flex items-center gap-2 pt-3 border-t border-bambu-dark-tertiary text-xs text-bambu-gray ${isLast ? '-mb-1' : ''}`}
+      className={`ws-spool-location flex items-center gap-2 pt-3 border-t border-bambu-dark-tertiary text-xs text-bambu-gray ${isLast ? '-mb-1' : ''}`}
     >
       {locationName && <span className="truncate">{locationName}</span>}
-      <span className="text-bambu-gray/40">|</span>
+      <span className="ws-location-separator text-bambu-gray/40">|</span>
       <div className="flex items-center gap-3">
         {otherReadings.map((reading, index) => {
           const Icon = iconForHASensor(reading);
@@ -3082,11 +3300,95 @@ function SpoolLocationFooter({
   );
 }
 
+// The narrow table keeps the scan-friendly fields visible. The disclosure
+// below each spool uses the same configured columns and actions as desktop.
+function CompactTableHeader({ columns, sort, applySort, t }: {
+  columns: string[];
+  sort: SortState;
+  applySort: (sort: SortState) => void;
+  t: TFn;
+}) {
+  const options = [...new Set([...columns, 'rgba', 'material', 'net', 'remaining', sort?.column])]
+    .filter((column): column is string => !!column && !!columnSortValues[column]);
+  const Direction = sort ? sort.direction === 'asc' ? ArrowUp : ArrowDown : ArrowUpDown;
+  // Net sorts on grams. Remaining sorts on the fraction of each spool left.
+  const label = (column: string) => {
+    const unit = column === 'remaining' ? ' (%)' : column === 'net' ? ' (g)' : '';
+    return (columnHeaders[column]?.(t) ?? column) + unit;
+  };
+  return (
+    <th scope="col">
+      <div className="ws-stock-compact-labels">
+        <label>
+          <Direction size={15} aria-hidden />
+          <span>{sort ? label(sort.column) : t('common.sort')}</span>
+          <select aria-label={t('common.sort')} value={sort ? `${sort.column}:${sort.direction}` : ''}
+            onChange={(event) => {
+              const [column, direction] = event.target.value.split(':');
+              applySort(column ? { column, direction: direction === 'desc' ? 'desc' : 'asc' } : null);
+            }}>
+            <option value="">{sort ? t('common.reset') : t('common.sort')}</option>
+            {options.map((column) => (
+              <Fragment key={column}>
+                <option value={`${column}:asc`}>{label(column)} · {t('common.ascending')}</option>
+                <option value={`${column}:desc`}>{label(column)} · {t('common.descending')}</option>
+              </Fragment>
+            ))}
+          </select>
+        </label>
+        <span>{t('inventory.remaining')}</span>
+      </div>
+    </th>
+  );
+}
+
+function CompactSpoolCell({ spool, remaining, pct, assignment, groupSize, expanded, toggle, t }: {
+  spool: InventorySpool;
+  remaining: number;
+  pct: number;
+  assignment?: LocationDisplay;
+  groupSize?: number;
+  expanded: boolean;
+  toggle: () => void;
+  t: TFn;
+}) {
+  const color = resolveSpoolColorName(spool.color_name, spool.rgba, spool.color_name_is_synthesized);
+  const material = [spool.material, spool.subtype].filter(Boolean).join(' ');
+  return (
+    <td>
+      <button type="button" className="ws-stock-compact-row" aria-expanded={expanded} onClick={toggle}>
+        <FilamentSwatch rgba={spool.rgba} extraColors={spool.extra_colors} effectType={spool.effect_type}
+          subtype={spool.subtype} effectSize="table" className="w-6 h-6" />
+        <span className="ws-stock-compact-name">
+          <span>
+            <strong>{color || material}</strong>
+            {assignment && <small>{formatAssignmentSlotLabel(assignment)}</small>}
+            {groupSize && <>
+              <small aria-hidden>×{groupSize}</small>
+              <span className="sr-only">{t('inventory.groupedSpools', { count: groupSize })}</span>
+            </>}
+          </span>
+          <span>
+            <span>{[color && material, spool.brand].filter(Boolean).join(' · ')}</span>
+            {!groupSize && <span>#{spool.id}</span>}
+          </span>
+        </span>
+        <span className="ws-stock-compact-weight">
+          <strong>{formatWeight(remaining)}</strong>
+          <span className="sr-only sm:not-sr-only">{Math.round(pct)}%</span>
+          <RemainingBar pct={pct} className="ws-stock-compact-meter" />
+        </span>
+        <ChevronDown size={16} aria-hidden />
+      </button>
+    </td>
+  );
+}
+
 /* Single spool row for table view */
 function SpoolTableRow({
   spool, remaining, pct, isSelected, onToggleSelected,
   onEdit, onCopy, onRestore, onArchive, onDelete, onPrintLabel, onResetConsumedCounter,
-  visibleColumns, assignmentMap, catalogMap, locationReadingsMap, currencySymbol, dateFormat, t, onSyncWeight,
+  compact, visibleColumns, assignmentMap, catalogMap, locationReadingsMap, currencySymbol, dateFormat, t, onSyncWeight,
   colorizeLocationSensors, locationSensorAboveColor, locationSensorBelowColor, locationSensorOptimalColor,
 }: {
   spool: InventorySpool;
@@ -3101,6 +3403,7 @@ function SpoolTableRow({
   onDelete: () => void;
   onPrintLabel?: () => void;
   onResetConsumedCounter?: () => void;
+  compact: boolean;
   visibleColumns: string[];
   assignmentMap: Record<number, LocationDisplay>;
   catalogMap: Record<number, SpoolCatalogEntry>;
@@ -3114,68 +3417,106 @@ function SpoolTableRow({
   locationSensorBelowColor: LocationSensorAlertColor;
   locationSensorOptimalColor: LocationSensorAlertColor;
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const cell = (id: string) => columnCells[id]?.({
+    spool, remaining, pct, assignmentMap, catalogMap, locationReadingsMap, currencySymbol, dateFormat, t, onSyncWeight,
+    colorizeLocationSensors, locationSensorAboveColor, locationSensorBelowColor, locationSensorOptimalColor,
+  });
+  const spoolActions = (
+    <>
+      <button onClick={onEdit} className="p-1.5 text-bambu-gray hover:text-white rounded transition-colors" title={t('common.edit')}>
+        <Edit2 className="w-4 h-4" />{compact && t('common.edit')}
+      </button>
+      {onCopy && (
+        <button onClick={onCopy} className="p-1.5 text-bambu-gray hover:text-bambu-green rounded transition-colors" title={t('inventory.copySpool')}>
+          <Copy className="w-4 h-4" />{compact && t('inventory.copySpool')}
+        </button>
+      )}
+      {onPrintLabel && (
+        <button onClick={onPrintLabel} className="p-1.5 text-bambu-gray hover:text-white rounded transition-colors" title={t('inventory.labels.printOne')}>
+          <Printer className="w-4 h-4" />{compact && t('inventory.bulk.printLabels')}
+        </button>
+      )}
+    </>
+  );
+  const managementActions = (
+    <>
+      {onResetConsumedCounter && spool.weight_used > 0 && (
+        // Eraser also shows on archived spools (#1390 follow-up):
+        // archived consumed weight now counts in "Total Consumed", so
+        // the user needs a way to zero an archived spool's tracking
+        // counter individually without having to un-archive it first.
+        <button onClick={onResetConsumedCounter} className="p-1.5 text-bambu-gray hover:text-orange-600 dark:hover:text-orange-400 rounded transition-colors" title={t('inventory.resetConsumedCounterTooltip')}>
+          <Eraser className="w-4 h-4" />{compact && t('inventory.resetConsumedCounter')}
+        </button>
+      )}
+      {spool.archived_at ? (
+        <button onClick={onRestore} className="p-1.5 text-bambu-gray hover:text-bambu-green rounded transition-colors" title={t('inventory.restore')}>
+          <RotateCcw className="w-4 h-4" />{compact && t('inventory.restore')}
+        </button>
+      ) : (
+        <button onClick={onArchive} className="p-1.5 text-bambu-gray hover:text-yellow-600 dark:hover:text-yellow-400 rounded transition-colors" title={t('inventory.archive')}>
+          <Archive className="w-4 h-4" />{compact && t('inventory.archive')}
+        </button>
+      )}
+      <button onClick={onDelete} className="p-1.5 text-bambu-gray hover:text-red-600 dark:hover:text-red-400 rounded transition-colors" title={t('common.delete')}>
+        <Trash2 className="w-4 h-4" />{compact && t('common.delete')}
+      </button>
+    </>
+  );
   return (
-    <tr
-      className={`border-b border-bambu-dark-tertiary/50 hover:bg-bambu-dark-tertiary/30 transition-colors cursor-pointer ${
-        spool.archived_at ? 'opacity-50' : ''
-      } ${isSelected ? 'bg-bambu-green/10' : ''}`}
-      onClick={onEdit}
-    >
-      <td className="w-10 px-3 py-3" onClick={(e) => e.stopPropagation()}>
-        {onToggleSelected && (
-          <input
-            type="checkbox"
-            className="h-4 w-4 cursor-pointer"
-            aria-label={t('inventory.bulk.selectRow')}
-            checked={!!isSelected}
-            onChange={onToggleSelected}
-          />
-        )}
-      </td>
-      {visibleColumns.map((colId) => (
-        <td key={colId} className="py-3 px-4">
-          {columnCells[colId]?.({ spool, remaining, pct, assignmentMap, catalogMap, locationReadingsMap, currencySymbol, dateFormat, t, onSyncWeight, colorizeLocationSensors, locationSensorAboveColor, locationSensorBelowColor, locationSensorOptimalColor })}
+    <>
+      <tr
+        className={`border-b border-bambu-dark-tertiary/50 hover:bg-bambu-dark-tertiary/30 transition-colors cursor-pointer ${
+          spool.archived_at ? 'opacity-50' : ''
+        } ${isSelected ? 'bg-bambu-green/10' : ''}`}
+        onClick={compact ? undefined : onEdit}
+      >
+        <td className="w-10 px-3 py-3" onClick={(e) => e.stopPropagation()}>
+          {onToggleSelected && (
+            <label className="ws-stock-check">
+              <input
+                type="checkbox"
+                className="h-4 w-4 cursor-pointer"
+                aria-label={t('inventory.bulk.selectRow')}
+                checked={!!isSelected}
+                onChange={onToggleSelected}
+              />
+            </label>
+          )}
         </td>
-      ))}
-      <td className="py-3 px-4">
-        <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
-          <button onClick={onEdit} className="p-1.5 text-bambu-gray hover:text-white rounded transition-colors" title={t('common.edit')}>
-            <Edit2 className="w-4 h-4" />
-          </button>
-          {onCopy && (
-            <button onClick={onCopy} className="p-1.5 text-bambu-gray hover:text-bambu-green rounded transition-colors" title={t('inventory.copySpool')}>
-              <Copy className="w-4 h-4" />
-            </button>
-          )}
-          {onPrintLabel && (
-            <button onClick={onPrintLabel} className="p-1.5 text-bambu-gray hover:text-white rounded transition-colors" title={t('inventory.labels.printOne')}>
-              <Printer className="w-4 h-4" />
-            </button>
-          )}
-          {onResetConsumedCounter && spool.weight_used > 0 && (
-            // Eraser also shows on archived spools (#1390 follow-up):
-            // archived consumed weight now counts in "Total Consumed", so
-            // the user needs a way to zero an archived spool's tracking
-            // counter individually without having to un-archive it first.
-            <button onClick={onResetConsumedCounter} className="p-1.5 text-bambu-gray hover:text-orange-600 dark:hover:text-orange-400 rounded transition-colors" title={t('inventory.resetConsumedCounterTooltip')}>
-              <Eraser className="w-4 h-4" />
-            </button>
-          )}
-          {spool.archived_at ? (
-            <button onClick={onRestore} className="p-1.5 text-bambu-gray hover:text-bambu-green rounded transition-colors" title={t('inventory.restore')}>
-              <RotateCcw className="w-4 h-4" />
-            </button>
-          ) : (
-            <button onClick={onArchive} className="p-1.5 text-bambu-gray hover:text-yellow-600 dark:hover:text-yellow-400 rounded transition-colors" title={t('inventory.archive')}>
-              <Archive className="w-4 h-4" />
-            </button>
-          )}
-          <button onClick={onDelete} className="p-1.5 text-bambu-gray hover:text-red-600 dark:hover:text-red-400 rounded transition-colors" title={t('common.delete')}>
-            <Trash2 className="w-4 h-4" />
-          </button>
-        </div>
-      </td>
-    </tr>
+        {compact ? (
+          <CompactSpoolCell spool={spool} remaining={remaining} pct={pct} assignment={assignmentMap[spool.id]}
+            expanded={expanded} toggle={() => setExpanded(!expanded)} t={t} />
+        ) : (
+          <>
+            {visibleColumns.map((id) => <td key={id} className="py-3 px-4">{cell(id)}</td>)}
+            <td className="py-3 px-4">
+              <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+                {spoolActions}
+                {managementActions}
+              </div>
+            </td>
+          </>
+        )}
+      </tr>
+      {compact && expanded && (
+        <tr className="ws-stock-compact-details">
+          <td colSpan={2}>
+            <div>{spoolActions}</div>
+            <dl>
+              {visibleColumns.map((id) => (
+                <div key={id}>
+                  <dt>{columnHeaders[id]?.(t)}</dt>
+                  <dd>{cell(id)}</dd>
+                </div>
+              ))}
+            </dl>
+            <div>{managementActions}</div>
+          </td>
+        </tr>
+      )}
+    </>
   );
 }
 
@@ -3183,7 +3524,7 @@ function SpoolTableRow({
 function SpoolTableGroup({
   spools, headerSpool, remaining, pct, isExpanded, onToggle,
   onEdit, onCopy, onArchive, onRestore, onDelete, onPrintLabel, onResetConsumedCounter,
-  visibleColumns, assignmentMap, catalogMap, locationReadingsMap, currencySymbol, dateFormat, t, onSyncWeight,
+  compact, visibleColumns, assignmentMap, catalogMap, locationReadingsMap, currencySymbol, dateFormat, t, onSyncWeight,
   colorizeLocationSensors, locationSensorAboveColor, locationSensorBelowColor, locationSensorOptimalColor,
   selectedIds, onToggleSelected, onToggleGroupSelected,
 }: {
@@ -3202,6 +3543,7 @@ function SpoolTableGroup({
   onDelete: (id: number) => void;
   onPrintLabel?: (spoolId: number) => void;
   onResetConsumedCounter?: (id: number) => void;
+  compact: boolean;
   visibleColumns: string[];
   assignmentMap: Record<number, LocationDisplay>;
   catalogMap: Record<number, SpoolCatalogEntry>;
@@ -3224,40 +3566,49 @@ function SpoolTableGroup({
       {/* Group header row */}
       <tr
         className="border-b border-bambu-dark-tertiary/50 hover:bg-bambu-dark-tertiary/30 transition-colors cursor-pointer bg-bambu-green/5"
-        onClick={onToggle}
+        onClick={compact ? undefined : onToggle}
       >
         <td className="w-10 px-3 py-3" onClick={(e) => e.stopPropagation()}>
           {onToggleGroupSelected && (
-            <input
-              type="checkbox"
-              className="h-4 w-4 cursor-pointer"
-              aria-label={t('inventory.bulk.selectGroup')}
-              checked={allMembersSelected}
-              onChange={(e) => onToggleGroupSelected(spools.map((s) => s.id), e.target.checked)}
-            />
+            <label className="ws-stock-check">
+              <input
+                type="checkbox"
+                className="h-4 w-4 cursor-pointer"
+                aria-label={t('inventory.bulk.selectGroup')}
+                checked={allMembersSelected}
+                onChange={(e) => onToggleGroupSelected(spools.map((s) => s.id), e.target.checked)}
+              />
+            </label>
           )}
         </td>
-        {visibleColumns.map((colId, idx) => (
-          <td key={colId} className="py-3 px-4">
-            {idx === 0 ? (
-              <div className="flex items-center gap-2">
-                <ChevronDown className={`w-4 h-4 text-bambu-gray transition-transform ${isExpanded ? '' : '-rotate-90'}`} />
-                {columnCells[colId]?.({ spool: headerSpool, remaining, pct, assignmentMap, catalogMap, locationReadingsMap, currencySymbol, dateFormat, t, onSyncWeight, colorizeLocationSensors, locationSensorAboveColor, locationSensorBelowColor, locationSensorOptimalColor })}
-              </div>
-            ) : colId === 'id' ? (
-              <span className="text-xs font-medium bg-bambu-green/20 text-bambu-green px-2 py-0.5 rounded-full">
-                {t('inventory.groupedSpools', { count: spools.length })}
+        {compact ? (
+          <CompactSpoolCell spool={headerSpool} remaining={remaining} pct={pct} groupSize={spools.length}
+            expanded={isExpanded} toggle={onToggle} t={t} />
+        ) : (
+          <>
+            {visibleColumns.map((colId, idx) => (
+              <td key={colId} className="py-3 px-4">
+                {idx === 0 ? (
+                  <div className="flex items-center gap-2">
+                    <ChevronDown className={`w-4 h-4 text-bambu-gray transition-transform ${isExpanded ? '' : '-rotate-90'}`} />
+                    {columnCells[colId]?.({ spool: headerSpool, remaining, pct, assignmentMap, catalogMap, locationReadingsMap, currencySymbol, dateFormat, t, onSyncWeight, colorizeLocationSensors, locationSensorAboveColor, locationSensorBelowColor, locationSensorOptimalColor })}
+                  </div>
+                ) : colId === 'id' ? (
+                  <span className="text-xs font-medium bg-bambu-green/20 text-bambu-green px-2 py-0.5 rounded-full">
+                    {t('inventory.groupedSpools', { count: spools.length })}
+                  </span>
+                ) : (
+                  columnCells[colId]?.({ spool: headerSpool, remaining, pct, assignmentMap, catalogMap, locationReadingsMap, currencySymbol, dateFormat, t, onSyncWeight, colorizeLocationSensors, locationSensorAboveColor, locationSensorBelowColor, locationSensorOptimalColor })
+                )}
+              </td>
+            ))}
+            <td className="py-3 px-4">
+              <span className="text-xs text-bambu-gray">
+                {spools.map((s) => `#${s.id}`).join(', ')}
               </span>
-            ) : (
-              columnCells[colId]?.({ spool: headerSpool, remaining, pct, assignmentMap, catalogMap, locationReadingsMap, currencySymbol, dateFormat, t, onSyncWeight, colorizeLocationSensors, locationSensorAboveColor, locationSensorBelowColor, locationSensorOptimalColor })
-            )}
-          </td>
-        ))}
-        <td className="py-3 px-4">
-          <span className="text-xs text-bambu-gray">
-            {spools.map((s) => `#${s.id}`).join(', ')}
-          </span>
-        </td>
+            </td>
+          </>
+        )}
       </tr>
       {/* Expanded individual rows */}
       {isExpanded && spools.map((spool) => {
@@ -3278,6 +3629,7 @@ function SpoolTableGroup({
             onDelete={() => onDelete(spool.id)}
             onPrintLabel={onPrintLabel ? () => onPrintLabel(spool.id) : undefined}
             onResetConsumedCounter={onResetConsumedCounter ? () => onResetConsumedCounter(spool.id) : undefined}
+            compact={compact}
             visibleColumns={visibleColumns}
             assignmentMap={assignmentMap}
             catalogMap={catalogMap}

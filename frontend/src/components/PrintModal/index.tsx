@@ -1,10 +1,17 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { isSlicedLibraryFile } from '../../utils/libraryFiles';
-import { AlertCircle, AlertTriangle, Eraser, Layers, Loader2, Pencil, Printer, ThumbsUp, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, AlertTriangle, Eraser, Layers, ListPlus, Loader2, Pencil, Printer, ThumbsUp, X } from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useOutletContext } from 'react-router-dom';
+import type { WorkspaceMode } from '../workspace/WorkspaceNavigation';
+import { usePrintSnapshots } from './usePrintSnapshots';
+import { useDialogFocus } from '../../hooks/useDialogFocus';
+import './workspacePrint.css';
 import type { CostCenterSummary, PrintQueueItemCreate, PrintQueueItemUpdate, SlotMaterial, UiSettings } from '../../api/client';
-import { api } from '../../api/client';
+import { api, ApiError } from '../../api/client';
+import { FinishedModelPreview } from '../FinishedModelPreview';
+import { PreparedSummary } from './PreparedSummary';
 import { useAuth } from '../../contexts/AuthContext';
 import { Card, CardContent } from '../Card';
 import { Button } from '../Button';
@@ -59,6 +66,12 @@ import { NumberInput } from '../NumberInput';
 import { hasGcodeSnippets, useUiSettings } from '../../hooks/useUiSettings';
 import { supportsNozzleOffsetCali } from '../../utils/printerModel';
 
+// On a phone the fields scroll between the job name and the actions. Keep
+// Fleet's existing form children and spacing intact.
+function PrintFields({ personal, children }: { personal: boolean; children: React.ReactNode }) {
+  return personal ? <div className="ws-print-fields">{children}</div> : <>{children}</>;
+}
+
 /** Same filament: type ignoring case, colour as RRGGBB ignoring `#`, case and alpha. */
 function isSameFilament(a: { type: string; color: string }, b: { type: string; color: string }): boolean {
   const hex = (c: string) => (c || '').replace('#', '').toLowerCase().slice(0, 6);
@@ -108,6 +121,7 @@ export function PrintModal({
   queueItem,
   initialSelectedPrinterIds,
   preselectPlateId,
+  prepared,
   onClose,
   onSuccess,
   projectId,
@@ -118,6 +132,8 @@ export function PrintModal({
   onSeparateJobsProgress,
 }: PrintModalProps) {
   const { t } = useTranslation();
+  const inWorkspace = !!useOutletContext<WorkspaceMode | null>()?.active;
+  const titleId = useId();
   const queryClient = useQueryClient();
   const { showToast } = useToast();
   const { hasPermission, hasAnyPermission, canModify, user } = useAuth();
@@ -295,6 +311,25 @@ export function PrintModal({
     return resumedSettings?.scheduleOptions ?? DEFAULT_SCHEDULE_OPTIONS;
   });
 
+  // Don't turn an incomplete or elapsed scheduled time into an immediate job.
+  // Update the button even when the dialog is left sitting open at the deadline.
+  const scheduledFor = scheduleOptions.scheduleType === 'scheduled'
+    ? new Date(scheduleOptions.scheduledTime).getTime() : null;
+  const [checkedAt, setCheckedAt] = useState(Date.now);
+  useEffect(() => {
+    if (scheduledFor == null || !Number.isFinite(scheduledFor)) return;
+    let timer: number | undefined;
+    const checkTime = () => {
+      const now = Date.now();
+      setCheckedAt(now);
+      if (scheduledFor > now) timer = window.setTimeout(checkTime, Math.min(scheduledFor - now, 86_400_000));
+    };
+    checkTime();
+    return () => window.clearTimeout(timer);
+  }, [scheduledFor]);
+  const pastDue = scheduledFor != null && scheduledFor <= checkedAt;
+  const invalidSchedule = scheduledFor != null && (!Number.isFinite(scheduledFor) || pastDue);
+
   // Manual slot overrides: slot_id (1-indexed) -> globalTrayId (default mapping for single printer or all printers)
   const [manualMappings, setManualMappings] = useState<Record<number, number>>(() => {
     if (mode === 'edit-queue-item' && queueItem?.ams_mapping && Array.isArray(queueItem.ams_mapping)) {
@@ -406,9 +441,13 @@ export function PrintModal({
 
   // Submission state for multi-printer
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [preparedExpired, setPreparedExpired] = useState(false);
+  const preparedSubmitting = useRef(false);
   const [submitProgress, setSubmitProgress] = useState({ current: 0, total: 0 });
 
   const [filamentWarningItems, setFilamentWarningItems] = useState<FilamentWarningItem[] | null>(null);
+  const warningOpen = !!filamentWarningItems?.length;
 
   // Track which printers have had the "Expand custom mapping by default" setting applied
   // This ensures the setting only affects initial state, not preventing unchecking
@@ -493,8 +532,14 @@ export function PrintModal({
   // so internal and Spoolman modes both work uniformly, VT/external slots are
   // excluded, and negative grams are clamped — single source of truth between
   // the client-side preview and dispatch-time picks.
-  const inventoryRemainQueries = useQueries({
-    queries: selectedPrinters.map((printerId) => ({
+  const snapshots = usePrintSnapshots(
+    (inWorkspace || prepared) && assignmentMode === 'printer' && !isSeparateJobs ? selectedPrinters : undefined,
+  );
+  const loadingSnapshot = snapshots?.find(snapshot => snapshot.isLoading);
+  const failedSnapshot = snapshots?.find(snapshot => snapshot.isError && !snapshot.isLoading);
+
+  const inventoryQueries = useQueries({
+    queries: snapshots ? [] : selectedPrinters.map((printerId) => ({
       queryKey: ['printer-inventory-remain', printerId],
       queryFn: () => api.getInventoryRemain(printerId),
       staleTime: 30 * 1000,
@@ -505,6 +550,7 @@ export function PrintModal({
       enabled: selectedPrinters.length > 0,
     })),
   });
+  const inventoryRemainQueries = snapshots?.map(snapshot => ({ data: snapshot.inventory })) ?? inventoryQueries;
   const inventoryByTrayIdPerPrinter = useMemo(() => {
     const result = new Map<number, Map<number, number>>();
     selectedPrinters.forEach((printerId, idx) => {
@@ -538,7 +584,7 @@ export function PrintModal({
   }, [selectedPrinters, inventoryRemainQueries]);
 
   // Fetch archive details to get sliced_for_model
-  const { data: archiveDetails, isError: archiveDetailsFailed, isFetchedAfterMount: archiveDetailsFresh } = useQuery({
+  const archiveQuery = useQuery({
     queryKey: ['archive', archiveId],
     queryFn: () => api.getArchive(archiveId!),
     enabled: !!archiveId && !isLibraryFile,
@@ -548,12 +594,14 @@ export function PrintModal({
   });
 
   // Fetch library file details to get sliced_for_model
-  const { data: libraryFileDetails, isError: libraryFileDetailsFailed, isFetchedAfterMount: libraryDetailsFresh } = useQuery({
+  const libraryQuery = useQuery({
     queryKey: ['library-file', libraryFileId],
     queryFn: () => api.getLibraryFile(libraryFileId!),
     enabled: isLibraryFile && !!libraryFileId,
     refetchOnMount: 'always',
   });
+  const { data: archiveDetails, isFetchedAfterMount: archiveDetailsFresh } = archiveQuery;
+  const { data: libraryFileDetails, isFetchedAfterMount: libraryDetailsFresh } = libraryQuery;
 
   // "Remove from the library once it has started printing" (#3880): opt-in, off by default, for a single sliced
   // library file. Uses the queue's cleanup_library_after_dispatch (the archive keeps a copy). Hidden where it would
@@ -565,6 +613,7 @@ export function PrintModal({
     mode === 'create' &&
     isLibraryFile &&
     !isMultiFile &&
+    !prepared &&
     !cleanupLibraryAfterDispatch &&
     !!libraryFileDetails &&
     !libraryFileDetails.is_external &&
@@ -610,8 +659,8 @@ export function PrintModal({
   const slicedForModel = archiveDetails?.sliced_for_model || libraryFileDetails?.sliced_for_model || null;
   // Until the file's details are in, the model it was sliced for is unknown.
   const sourceDetailsPending =
-    (!!archiveId && !isLibraryFile && !archiveDetails && !archiveDetailsFailed) ||
-    (isLibraryFile && !libraryFileDetails && !libraryFileDetailsFailed);
+    (!!archiveId && !isLibraryFile && !archiveDetails && !archiveQuery.isError) ||
+    (isLibraryFile && !libraryFileDetails && !libraryQuery.isError);
   // The model the printer picker filters on, pre-selects and offers as "Any X".
   // Separate jobs print every listed file, not just the first one the dialog
   // was opened with (which may already be queued and gone from the list after
@@ -681,8 +730,14 @@ export function PrintModal({
     [editedQueueItem, isLibraryFile, archiveDetails?.extra_data, effectivePrinterId],
   );
 
+  // A file can be replaced between opens. Read the current plates and their
+  // requirements together, without re-mapping a job when the tab regains focus.
+  const checkFile = (inWorkspace || !!prepared) && !isEditing && !isMultiFile && !!(archiveId || libraryFileId);
+  const fileReadOptions = checkFile ? { staleTime: 0, refetchOnWindowFocus: false } : {};
+
   // Fetch plates for archives
-  const { data: archivePlatesData, isError: archivePlatesError } = useQuery({
+  const archivePlatesQuery = useQuery({
+    ...fileReadOptions,
     queryKey: ['archive-plates', archiveId],
     queryFn: () => api.getArchivePlates(archiveId!),
     enabled: !!archiveId && !isLibraryFile,
@@ -690,17 +745,20 @@ export function PrintModal({
   });
 
   // Fetch plates for library files
-  const { data: libraryPlatesData } = useQuery({
+  const libraryPlatesQuery = useQuery({
+    ...fileReadOptions,
     queryKey: ['library-file-plates', libraryFileId],
     queryFn: () => api.getLibraryFilePlates(libraryFileId!),
     enabled: isLibraryFile && !!libraryFileId,
   });
 
   // Combine plates data from either source
-  const platesData = isLibraryFile ? libraryPlatesData : archivePlatesData;
+  const platesQuery = isLibraryFile ? libraryPlatesQuery : archivePlatesQuery;
+  const platesData = platesQuery.data;
 
   // Fetch filament requirements for archives
-  const { data: archiveFilamentReqs, isError: archiveFilamentReqsError } = useQuery({
+  const archiveFilamentsQuery = useQuery({
+    ...fileReadOptions,
     queryKey: ['archive-filaments', archiveId, selectedPlate],
     queryFn: () => api.getArchiveFilamentRequirements(archiveId!, selectedPlate ?? undefined),
     enabled: !!archiveId && !isLibraryFile && (selectedPlate !== null || !platesData?.is_multi_plate),
@@ -708,17 +766,20 @@ export function PrintModal({
   });
 
   // Fetch filament requirements for library files (with plate support)
-  const { data: libraryFilamentReqs } = useQuery({
+  const libraryFilamentsQuery = useQuery({
+    ...fileReadOptions,
     queryKey: ['library-file-filaments', libraryFileId, selectedPlate],
     queryFn: () => api.getLibraryFileFilamentRequirements(libraryFileId!, selectedPlate ?? undefined),
     enabled: isLibraryFile && !!libraryFileId && (selectedPlate !== null || !platesData?.is_multi_plate),
   });
 
   // Track if archive data couldn't be loaded (archive deleted or file missing)
-  const archiveDataMissing = !isLibraryFile && (archivePlatesError || archiveFilamentReqsError);
+  const archiveDataMissing = !isLibraryFile && (archivePlatesQuery.isError ||
+    (archiveFilamentsQuery.isError && !(checkFile && selectedPlates.size > 1)));
 
   // Combine filament requirements from either source
-  const effectiveFilamentReqs = isLibraryFile ? libraryFilamentReqs : archiveFilamentReqs;
+  const filamentsQuery = isLibraryFile ? libraryFilamentsQuery : archiveFilamentsQuery;
+  const effectiveFilamentReqs = filamentsQuery.data;
 
   // What the tray matching works from. An override chosen in model mode stays
   // in force when the job is moved to a specific printer (#3133), so that
@@ -822,11 +883,12 @@ export function PrintModal({
   });
 
   // Only fetch printer status when single printer selected (for filament mapping)
-  const { data: printerStatus, isLoading: printerStatusLoading } = useQuery({
+  const statusQuery = useQuery({
     queryKey: ['printer-status', effectivePrinterId],
     queryFn: () => api.getPrinterStatus(effectivePrinterId!),
-    enabled: !!effectivePrinterId,
+    enabled: !snapshots && !!effectivePrinterId,
   });
+  const printerStatus = snapshots ? snapshots[0]?.status : statusQuery.data;
 
   // Single-printer flow: gate prefer_lowest on this printer's backup state.
   // Multi-printer flow gates per-printer inside the hook (different printers
@@ -1009,6 +1071,7 @@ export function PrintModal({
     inventoryByTrayIdPerPrinter,
     sharedMappingPrinterId,
     filamentPolicies,
+    snapshots,
   );
 
   // Auto-select first plate when plates load (single or multi-plate). A plate
@@ -1018,13 +1081,13 @@ export function PrintModal({
   // back to a plate the file has (#3395).
   useEffect(() => {
     const list = platesData?.plates;
-    if (!list?.length) return;
+    if (prepared || !list?.length) return;
     setSelectedPlates((prev) => {
       const kept = [...prev].filter((index) => list.some((p) => p.index === index));
       if (kept.length > 0 && kept.length === prev.size) return prev;
       return new Set(kept.length > 0 ? kept : [list[0].index]);
     });
-  }, [platesData, selectedPlates.size]);
+  }, [platesData, selectedPlates.size, prepared]);
 
   // Cross-model: the candidate list owns plate choice, and `platesData` is the
   // primary file's. `selectedPlate` still keys the filament-requirements query,
@@ -1170,17 +1233,47 @@ export function PrintModal({
     }
   }, [settings?.per_printer_mapping_expanded, selectedPrinters, initialExpandApplied, multiPrinterMapping]);
 
-  // Close on Escape key
+  // The slot picker consumes Escape first. While the warning is open only
+  // its own dismissal handlers should run, preserving the configured job.
+  const printDialog = useDialogFocus(inWorkspace, isSubmitting, onClose, 'delegate');
   useEffect(() => {
+    if (warningOpen || previewOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isSubmitting) onClose();
+      if (e.key === 'Escape' && !e.defaultPrevented && !isSubmitting) onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose, isSubmitting]);
+  }, [onClose, isSubmitting, warningOpen, previewOpen]);
 
   const isMultiPlate = platesData?.is_multi_plate ?? false;
   const plates = platesData?.plates ?? [];
+
+  // An empty list is valid (e.g. plain G-code). No reply yet, a failed read
+  // or a file-wide result while the actual plate is being selected is not.
+  // Editing a job with a missing archive and the multi-file modes have their
+  // own fallback and readiness rules.
+  const selectingPlate = plates.length > 0 && (selectedPlates.size === 0 ||
+    selectedPlateIds.some(id => !plates.some(plate => plate.index === id)));
+  const needsSingleRead = !selectingPlate && !isMultiPlateSelection && (!isMultiPlate || selectedPlate != null);
+  const fileReads = checkFile ? [
+    isLibraryFile ? libraryQuery : archiveQuery,
+    platesQuery,
+    ...(needsSingleRead ? [filamentsQuery] : []),
+  ] : [];
+  const failedReads = fileReads.filter(read => read.isError && read.fetchStatus === 'idle');
+  // A handoff is pinned to one reviewed file, plate and printer. Never fall
+  // back to plate one, a default printer, or an earlier cached revision.
+  const fileNotReady = checkFile && ((!prepared && selectingPlate) || fileReads.some(read =>
+    read.isPending || read.isError || (!read.isFetchedAfterMount && read.fetchStatus !== 'idle')));
+  const invalidPrepared = !!prepared && (preparedExpired || (!loadingPrinters && !printers?.some(
+    printer => printer.id === prepared.printer_id && printer.is_active,
+  )) || (!fileNotReady && (
+    libraryFileDetails?.id !== prepared.file_id || libraryFileDetails.file_hash !== prepared.file_hash ||
+    !isSlicedLibraryFile(libraryFileDetails) || !plates.some(p => p.index === prepared.plate_id) ||
+    selectedPlate !== prepared.plate_id || effectivePrinterId !== prepared.printer_id ||
+    selectedPrinters.length !== 1 || assignmentMode !== 'printer' || isMultiFile || isEditing
+  )));
+
   // The plates that will print, beside the buttons: in a long plate list the
   // selected card can be far out of view (#3395). Several files choose theirs
   // in the candidate list, where they are in view.
@@ -1337,6 +1430,14 @@ export function PrintModal({
     options?: { skipFilamentCheck?: boolean; acknowledgedPrinters?: number[] },
   ) => {
     e?.preventDefault();
+    if (scheduledFor != null && !(scheduledFor > Date.now())) {
+      setCheckedAt(Date.now());
+      return;
+    }
+    if ((inWorkspace || prepared) && !canSubmit) return;
+    if (preparedSubmitting.current || previewOpen) return;
+    if (warningOpen && !options?.skipFilamentCheck) return;
+    if (snapshots?.some(snapshot => !snapshot.isCurrent())) return;
 
     if (billingEnabled && selectedCostCenter == null) {
       showToast(t('printModal.noPrintableCostCenters'), 'error');
@@ -1508,6 +1609,7 @@ export function PrintModal({
     }
 
 
+    if (prepared) preparedSubmitting.current = true;
     setIsSubmitting(true);
     // Calculate total API calls: plates × printers (or 1 for model-based)
     const platesToQueue = selectedPlates.size > 1
@@ -1954,6 +2056,9 @@ export function PrintModal({
       target_model: assignmentMode === 'model' ? targetModel : null,
       target_location: assignmentMode === 'model' ? targetLocation : null,
       filament_overrides: assignmentMode === 'model' ? overridesForPlate(plateId) : printerOverridesForPlate(printerId, plateId),
+      // One-use prepared links are rechecked and consumed in the same
+      // transaction that creates the job. No client-side dismiss race.
+      ...(prepared ? { prepared_print_id: prepared.id } : {}),
       // Use library_file_id for library files, archive_id for archives
       archive_id: isLibraryFile ? undefined : archiveId,
       library_file_id: isLibraryFile ? libraryFileId : undefined,
@@ -2118,6 +2223,10 @@ export function PrintModal({
             }
             results.success++;
           } catch (error) {
+            if (prepared && error instanceof ApiError && [404, 409].includes(error.status)) {
+              setPreparedExpired(true);
+              void queryClient.invalidateQueries({ queryKey: ['prepared-prints'] });
+            }
             results.failed++;
             const printerName = printers?.find(p => p.id === printerId)?.name || t('printModal.printerN', { id: printerId });
             const plateName = plate ? (plate.name || t('printModal.plateN', 'Plate {{n}}', { n: plate.index })) : '';
@@ -2128,7 +2237,10 @@ export function PrintModal({
       }
     }
 
-    setIsSubmitting(false);
+    if (!prepared || results.failed > 0) {
+      preparedSubmitting.current = false;
+      setIsSubmitting(false);
+    }
 
     // Show result toast
     if (results.failed === 0) {
@@ -2158,8 +2270,9 @@ export function PrintModal({
   // to the empty external feed (#2589). Separate jobs send no mapping at all
   // (the scheduler maps each against its own file at dispatch), so they have
   // nothing to wait for.
-  const waitingForAmsStatus =
-    !isSeparateJobs && assignmentMode === 'printer' && selectedPrinters.length === 1 && printerStatusLoading;
+  const waitingForAmsStatus = snapshots
+    ? !!loadingSnapshot
+    : !isSeparateJobs && assignmentMode === 'printer' && selectedPrinters.length === 1 && statusQuery.isLoading;
 
   // Filaments the file needs that the user's group may not print with (#3522).
   // The server refuses the job (403) on the file's filaments with the job's
@@ -2212,7 +2325,7 @@ export function PrintModal({
   }, [isSeparateJobs, isMultiPlateSelection, blockedFilamentsSinglePlate, blockedFilamentsByPlate]);
 
   const canSubmit = useMemo(() => {
-    if (isPending) return false;
+    if (isPending || fileNotReady || invalidSchedule || invalidPrepared || (prepared && loadingPrinters)) return false;
 
     // Billing requires a server-authorized cost center. Wait for the query and
     // keep submission disabled when the user has no printable center, rather
@@ -2242,7 +2355,7 @@ export function PrintModal({
     if (perPlateReqsPending || perPlateReqsFailed) return false;
 
     // The printer's live status first (#2589, see waitingForAmsStatus).
-    if (waitingForAmsStatus) return false;
+    if (waitingForAmsStatus || failedSnapshot) return false;
 
     // Saves the round-trip to a 403 (#3522); the banner says which filament.
     if (blockedFileFilaments.length > 0) return false;
@@ -2257,9 +2370,15 @@ export function PrintModal({
     isMultiPlate,
     selectedPlates.size,
     isPending,
+    fileNotReady,
+    invalidPrepared,
+    prepared,
+    loadingPrinters,
+    invalidSchedule,
     perPlateReqsPending,
     perPlateReqsFailed,
     waitingForAmsStatus,
+    failedSnapshot,
     isCrossModel,
     isMultiFile,
     isSeparateJobs,
@@ -2335,7 +2454,9 @@ export function PrintModal({
 
   const modalConfig = getModalConfig();
   const TitleIcon = modalConfig.icon;
-  const SubmitIcon = modalConfig.submitIcon;
+  const fixedPrinterNames = (inWorkspace || prepared) && initialSelectedPrinterIds?.length
+    ? selectedPrinters.map(id => printers?.find(printer => printer.id === id)?.name).filter(Boolean)
+    : [];
 
   // Show filament mapping when:
   // - Single printer selected
@@ -2383,6 +2504,28 @@ export function PrintModal({
   }, [mode, singleMappingPanelShown, isMultiPlateSelection, effectivePrinterId, sharedMappingPrinterId, queueItem, manualMappings, selectedPlate, initialPlateId]);
   const perPlateMappingPanelsShown = showPerPlateFilamentMapping && !archiveDataMissing;
   const mappingPanelShown = singleMappingPanelShown || perPlateMappingPanelsShown;
+
+  // Reuse the outgoing mapping. A plate may reference just slot 3, so the
+  // padding at slots 1 and 2 is not evidence that material is missing.
+  const missingTypes = new Set<string>();
+  if (inWorkspace && assignmentMode === 'printer' && mappingPanelShown && printerStatus && effectivePrinterId != null) {
+    for (const plateId of perPlateMappingPanelsShown ? selectedPlateIds : [null]) {
+      const requirements = plateId == null ? mappingFilamentReqs : mappingPerPlateReqs.get(plateId);
+      const trays = getMappingForPrinter(effectivePrinterId, plateId);
+      for (const req of requirements?.filaments ?? []) {
+        if (req.slot_id > 0 && (trays?.[req.slot_id - 1] ?? -1) < 0) missingTypes.add(req.type);
+      }
+    }
+  }
+  // An unmatched job can still be queued. Don't promise an immediate start
+  // or infer a guaranteed hold when the printer hasn't reported any trays.
+  const blockedMaterial = inWorkspace && blockedFileFilaments.length > 0;
+  const materialNotice = !blockedMaterial && missingTypes.size > 0
+    ? `${t('printModal.filamentTypeNotLoaded')} · ${[...missingTypes].join(', ')}`
+    : null;
+  const queueAction = inWorkspace && !isEditing && (needsReview || !!materialNotice || scheduleOptions.scheduleType !== 'asap');
+  const SubmitIcon = blockedMaterial ? AlertTriangle : queueAction ? ListPlus : modalConfig.submitIcon;
+  const submitLabel = blockedMaterial ? t('printModal.statusBlocked') : queueAction ? t('slice.addToQueue') : modalConfig.submitText;
 
   // Model mode has no printer and so no trays to map onto; what it offers instead
   // is the filament each slot must be printed in, which the scheduler matches
@@ -2447,8 +2590,9 @@ export function PrintModal({
 
   return (
     <div
-      className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4"
-      onClick={isSubmitting ? undefined : onClose}
+      className={`fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4${inWorkspace ? ' ws-print-overlay' : ''}`}
+      data-prepared-print={prepared ? true : undefined}
+      onClick={isSubmitting || warningOpen ? undefined : onClose}
     >
       {/* 4xl rather than the 2xl this was: the filament rows carry the most
           horizontal content in the dialog — a required name, a nozzle picker on
@@ -2457,27 +2601,40 @@ export function PrintModal({
           "Bamb..." (#1784). 4xl is 896px, so it still fits a 1024-wide laptop
           with the surrounding padding, and `w-full` keeps it fluid below that. */}
       <Card
-        className="w-full max-w-4xl max-h-[90vh] overflow-y-auto"
+        ref={printDialog}
+        tabIndex={inWorkspace ? -1 : undefined}
+        role={inWorkspace ? 'dialog' : undefined}
+        aria-modal={inWorkspace && !warningOpen || undefined}
+        aria-labelledby={inWorkspace ? titleId : undefined}
+        className="ws-print-dialog w-full max-w-4xl max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <CardContent className="p-0">
           {/* Header */}
-          <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
+          <div className="ws-print-heading flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
             <div className="flex items-center gap-2">
               <TitleIcon className="w-5 h-5 text-bambu-green" />
-              <h2 className="text-lg font-semibold text-white">{modalConfig.title}</h2>
+              <h2 id={titleId} className="text-lg font-semibold text-white">
+                {modalConfig.title}
+                {inWorkspace && <span title={archiveName}>{archiveName}</span>}
+              </h2>
             </div>
-            <Button variant="ghost" size="sm" onClick={onClose} disabled={isSubmitting}>
+            <Button variant="ghost" size="sm" aria-label={t('common.close')} onClick={onClose} disabled={isSubmitting}>
               <X className="w-5 h-5" />
             </Button>
           </div>
 
-          <form onSubmit={handleSubmit} className="p-4 space-y-4">
+          <form onSubmit={handleSubmit} className="ws-print-form p-4 space-y-4">
+            <PrintFields personal={inWorkspace}>
             {/* Archive name */}
-            <p className="text-sm text-bambu-gray">
-              <span className="block text-bambu-gray mb-1">{t('printModal.printJob')}</span>
-              <span className="text-white font-medium truncate block">{archiveName}</span>
-            </p>
+            {!inWorkspace && (
+              <p className="text-sm text-bambu-gray">
+                <span className="block text-bambu-gray mb-1">{t('printModal.printJob')}</span>
+                <span className="text-white font-medium truncate block">{archiveName}</span>
+              </p>
+            )}
+
+            {prepared && <PreparedSummary item={prepared} preview={() => setPreviewOpen(true)} />}
 
             {/* Build-plate badge for the selected (or sole) plate — surfaced
                 early so the user knows which plate to mount before scheduling
@@ -2505,7 +2662,7 @@ export function PrintModal({
                 chosen per candidate in the list below, and this selector's own
                 choice never reached the request — it only decided which plate
                 the filament panel described (#3101). Separate jobs likewise. */}
-            {!isMultiFile && (
+            {!isMultiFile && !prepared && (
               <PlateSelector
                 plates={plates}
                 isMultiPlate={isMultiPlate}
@@ -2589,6 +2746,11 @@ export function PrintModal({
               />
             )}
 
+            {fixedPrinterNames.length > 0 && (
+              <p className="ws-print-destination">
+                <Printer size={18} />{t('queue.bulkEdit.printer')} <strong>{fixedPrinterNames.join(', ')}</strong>
+              </p>
+            )}
             {/* Printer selection with per-printer mapping — hidden when printer is pre-selected via props */}
             {!isCrossModel && !hasEditingVariants && !initialSelectedPrinterIds?.length && (
               <PrinterSelector
@@ -2600,6 +2762,7 @@ export function PrintModal({
                 showInactive={mode === 'edit-queue-item'}
                 disableBusy={false}
                 printerMappingResults={multiPrinterMapping.printerResults}
+                snapshots={snapshots}
                 // The per-printer tray editor inside the selector maps one filament
                 // list onto each printer. Several plates have several lists, and a
                 // fan-out across printers ships no mapping at all (the scheduler maps
@@ -2754,7 +2917,7 @@ export function PrintModal({
             })()}
 
             {/* Warning when archive data couldn't be loaded */}
-            {archiveDataMissing && (
+            {archiveDataMissing && !checkFile && (
               <div className="flex items-start gap-2 p-3 mb-2 bg-orange-50 dark:bg-orange-500/10 border border-orange-300 dark:border-orange-500/30 rounded-lg text-sm">
                 <AlertCircle className="w-4 h-4 text-orange-600 dark:text-orange-400 mt-0.5 flex-shrink-0" />
                 <p className="text-orange-700 dark:text-orange-400">
@@ -2782,6 +2945,7 @@ export function PrintModal({
             {singleMappingPanelShown && (
               <FilamentMapping
                 printerId={effectivePrinterId!}
+                snapshot={snapshots?.[0]}
                 filamentReqs={mappingFilamentReqs}
                 blockedFilaments={blockedFilamentsSinglePlate}
                 manualMappings={manualMappings}
@@ -2794,7 +2958,7 @@ export function PrintModal({
                 onEstimatedCostChange={setEstimatedCost}
                 budgetAvailable={billingEnabled ? selectedCostCenter?.budget_available ?? null : null}
                 quantity={effectiveQuantity}
-                defaultExpanded={!!initialSelectedPrinterIds?.length || (settings?.per_printer_mapping_expanded ?? false)}
+                defaultExpanded={(!prepared && !!initialSelectedPrinterIds?.length) || (settings?.per_printer_mapping_expanded ?? false)}
                 currencySymbol={currencySymbol}
                 defaultCostPerKg={defaultCostPerKg}
                 forceColorMatch={forceColorMatch}
@@ -2816,6 +2980,7 @@ export function PrintModal({
                 <FilamentMapping
                   key={plateId}
                   printerId={effectivePrinterId!}
+                  snapshot={snapshots?.[0]}
                   plateLabel={plate?.name || t('printModal.plateN', 'Plate {{n}}', { n: plateId })}
                   filamentReqs={plateReqs}
                   blockedFilaments={blockedFilamentsByPlate.get(plateId) ?? []}
@@ -2845,9 +3010,10 @@ export function PrintModal({
             {/* Print options */}
             {(mode === 'create' || effectivePrinterCount > 0 || (assignmentMode === 'model' && targetModel)) && (
               <PrintOptionsPanel
+                inWorkspace={inWorkspace}
                 options={printOptions}
                 onChange={setPrintOptions}
-                defaultExpanded={!!initialSelectedPrinterIds?.length}
+                defaultExpanded={!prepared && !!initialSelectedPrinterIds?.length}
                 showDualNozzleOptions={showDualNozzleOptions}
               />
             )}
@@ -2872,9 +3038,9 @@ export function PrintModal({
             {/* Quantity — create multiple copies (batch). Hidden for multi-printer
                 selection, and for multi-plate files where the per-plate steppers
                 in PlateSelector own the number instead (#342). */}
-            {mode !== 'edit-queue-item' && !usePerPlateQuantities
+            {!prepared && mode !== 'edit-queue-item' && !usePerPlateQuantities
               && (assignmentMode === 'model' || selectedPrinters.length <= 1) && (
-              <div className="flex items-center gap-3">
+              <div className="ws-print-quantity flex items-center gap-3" data-batch={quantity > 1 || undefined}>
                 <label htmlFor="printQuantity" className="text-sm text-bambu-gray whitespace-nowrap">
                   {t('queue.quantity', 'Quantity')}
                 </label>
@@ -2918,6 +3084,9 @@ export function PrintModal({
 
             {/* Schedule options */}
             <ScheduleOptionsPanel
+              inWorkspace={inWorkspace}
+              pastDue={pastDue}
+              materialIssue={blockedMaterial || !!materialNotice}
               options={scheduleOptions}
               onChange={setScheduleOptions}
               dateFormat={settings?.date_format || 'system'}
@@ -2933,7 +3102,7 @@ export function PrintModal({
                 collapsed Print Options panel so they are discoverable; the
                 outcome pill edits the same printOptions field as the row
                 inside the panel. */}
-            <div className="flex flex-wrap gap-2">
+            <div className="ws-print-feedback flex flex-wrap gap-2">
               <button
                 type="button"
                 aria-pressed={printOptions.confirm_outcome}
@@ -2986,8 +3155,16 @@ export function PrintModal({
               <div className="mb-4 p-3 bg-blue-100 dark:bg-blue-500/20 border border-blue-500/50 rounded-lg text-sm text-blue-700 dark:text-blue-400 flex items-center gap-2">
                 <Loader2 className="w-4 h-4 animate-spin" />
                 {t('printModal.waitingForAmsStatus', {
-                  printer: printers?.find((p) => p.id === effectivePrinterId)?.name ?? '',
+                  printer: printers?.find((p) => p.id === (loadingSnapshot?.printerId ?? effectivePrinterId))?.name ?? '',
                 })}
+              </div>
+            )}
+
+            {failedSnapshot && (
+              <div role="alert" className="flex items-center gap-2 text-sm text-red-700 dark:text-red-400">
+                <AlertTriangle size={16} />
+                <span>{t('common.errorLoading')} · {t('printModal.filamentMapping')} · {printers?.find(p => p.id === failedSnapshot.printerId)?.name}</span>
+                <Button type="button" variant="secondary" size="sm" onClick={failedSnapshot.retry}>{t('common.retry')}</Button>
               </div>
             )}
 
@@ -3012,14 +3189,39 @@ export function PrintModal({
               </p>
             )}
 
+            </PrintFields>
+
             {/* Actions */}
-            <div className="flex gap-3 pt-2">
+            <div className="ws-print-actions flex gap-3 pt-2">
+              {invalidPrepared ? (
+                <div role="alert" className="ws-print-material-note">
+                  <AlertTriangle size={16} /> {t('preparedReview.unavailable')}
+                </div>
+              ) : fileNotReady ? (
+                <div id={`${titleId}-material`} role={failedReads.length ? 'alert' : 'status'} className="ws-print-material-note">
+                  {failedReads.length ? <>
+                    <AlertTriangle size={16} />
+                    <span>{t('common.errorLoading')} · {archiveName}</span>
+                    <Button type="button" size="sm" variant="secondary" onClick={() => failedReads.forEach(read => void read.refetch())}>
+                      {t('common.retry')}
+                    </Button>
+                  </> : <>
+                    <Loader2 size={16} className="animate-spin" />
+                    <span>{t('common.loading')} · {archiveName}</span>
+                  </>}
+                </div>
+              ) : materialNotice && (
+                <p role="status" id={`${titleId}-material`} className="ws-print-material-note" title={materialNotice}>
+                  <AlertTriangle size={14} /> <span>{materialNotice}</span>
+                </p>
+              )}
               <Button type="button" variant="secondary" onClick={onClose} className="flex-1" disabled={isSubmitting}>
                 {t('common.cancel')}
               </Button>
               <Button
                 type="submit"
                 disabled={!canSubmit}
+                aria-describedby={fileNotReady || materialNotice ? `${titleId}-material` : undefined}
                 className="flex-1"
               >
                 {isPending ? (
@@ -3030,18 +3232,24 @@ export function PrintModal({
                 ) : (
                   <>
                     <SubmitIcon className="w-4 h-4" />
-                    {modalConfig.submitText}
+                    {submitLabel}
                   </>
                 )}
               </Button>
             </div>
           </form>
+          {prepared && previewOpen && <FinishedModelPreview
+            source="library" current id={prepared.file_id} title={prepared.title}
+            plateId={prepared.plate_id} thumbnailUrl={api.getLibraryFilePlateThumbnail(prepared.file_id, prepared.plate_id)}
+            onClose={() => setPreviewOpen(false)}
+          />}
         </CardContent>
       </Card>
 
-      {filamentWarningItems && filamentWarningItems.length > 0 && (
+      {warningOpen && (
         <ConfirmModal
           title={t('printModal.insufficientFilamentTitle')}
+          subject={archiveName}
           message={filamentWarningMessage}
           confirmText={t('printModal.printAnyway')}
           cancelText={t('common.cancel')}

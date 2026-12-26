@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { ExternalLink, Loader2, Search, ShoppingCart, Unlink } from 'lucide-react';
+import { Barcode, ChevronDown, ExternalLink, Loader2, Search, ShoppingCart, Unlink } from 'lucide-react';
 
 import { api, ApiError } from '../../api/client';
 import type { ThreeDfpFilament, ThreeDfpStore } from '../../api/client';
@@ -12,6 +12,7 @@ import { useAuth } from '../../contexts/AuthContext';
 const threedfpFilamentPage = (id: number) => `https://3dfilamentprofiles.com/filament/details/${id}`;
 
 interface ThreeDfpSectionProps {
+  personal?: boolean;
   /** The 3DFP filament the spool is linked to, or null. */
   filamentId: number | null;
   /** A filament was picked: fill the form from it and link the spool. */
@@ -34,7 +35,7 @@ function Swatch({ rgb }: { rgb: string | null }) {
  * viewer's own connected account; a viewer without one still sees which
  * filament the spool is linked to.
  */
-export function ThreeDfpSection({ filamentId, onApply, onUnlink }: ThreeDfpSectionProps) {
+export function ThreeDfpSection({ filamentId, onApply, onUnlink, personal }: ThreeDfpSectionProps) {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const { hasPermission } = useAuth();
@@ -129,6 +130,19 @@ export function ThreeDfpSection({ filamentId, onApply, onUnlink }: ThreeDfpSecti
   };
 
   if (!canLookup && filamentId === null) return null;
+
+  if (personal && !connected && filamentId === null) {
+    return (
+      <details className="ws-spool-editor-service">
+        <summary>
+          <Barcode size={18} aria-hidden />
+          {t('inventory.threedfp.title')}
+          <ChevronDown size={16} aria-hidden />
+        </summary>
+        <p>{t('inventory.threedfp.connectHint')}</p>
+      </details>
+    );
+  }
 
   return (
     <div className="rounded-lg border border-bambu-dark-tertiary p-3 space-y-3">

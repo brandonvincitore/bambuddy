@@ -11,6 +11,7 @@ import { brandAliases as findBrandAliases } from './catalogColors';
 const NO_ALIASES: string[] = [];
 
 function SpoolWeightPicker({
+  personal,
   catalog,
   value,
   onChange,
@@ -19,6 +20,7 @@ function SpoolWeightPicker({
   brand = '',
   brandAliases = NO_ALIASES,
 }: {
+  personal?: boolean;
   catalog: { id: number; name: string; weight: number }[];
   value: number;
   onChange: (weight: number) => void;
@@ -136,7 +138,7 @@ function SpoolWeightPicker({
 
   return (
     <div>
-      <label className="block text-sm font-medium text-bambu-gray mb-1">
+      <label htmlFor={personal ? 'spool-core-weight' : undefined} className="block text-sm font-medium text-bambu-gray mb-1">
         <span className="flex items-center gap-2">
           <Scale className="w-3.5 h-3.5 text-bambu-gray" />
           {t('inventory.coreWeight')}
@@ -146,6 +148,13 @@ function SpoolWeightPicker({
         <div className="flex-1 min-w-0 relative" ref={dropdownRef}>
           <input
             ref={inputRef}
+            aria-label={personal ? t('inventory.searchSpoolWeight') : undefined}
+            onKeyDown={personal ? event => {
+              if (event.key === 'Escape' && isOpen) {
+                event.stopPropagation();
+                setIsOpen(false);
+              }
+            } : undefined}
             type="text"
             className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm placeholder:text-bambu-gray/50 focus:outline-none focus:border-bambu-green"
             placeholder={t('inventory.searchSpoolWeight')}
@@ -183,7 +192,7 @@ function SpoolWeightPicker({
           )}
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          <input
+          <input id={personal ? 'spool-core-weight' : undefined}
             type="number"
             className="w-16 px-2 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm text-center font-mono focus:outline-none focus:border-bambu-green"
             value={value}
@@ -202,6 +211,7 @@ function SpoolWeightPicker({
 }
 
 export function AdditionalSection({
+  personal,
   formData,
   updateField,
   spoolCatalog,
@@ -254,6 +264,7 @@ export function AdditionalSection({
           the tare every weigh-in subtracts (#2908). */}
       <div className="sm:col-span-2">
         <SpoolWeightPicker
+          personal={personal}
           catalog={spoolCatalog}
           value={formData.core_weight}
           onChange={(weight) => updateField('core_weight', weight)}
@@ -266,10 +277,10 @@ export function AdditionalSection({
 
       {/* Current Weight (remaining filament) */}
       <div>
-        <label className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.currentWeight')}</label>
+        <label htmlFor={personal ? 'spool-remaining-weight' : undefined} className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.currentWeight')}</label>
         <div className="flex items-center gap-2">
           <div className="relative flex-1">
-            <input
+            <input id={personal ? 'spool-remaining-weight' : undefined}
               type="number"
               value={remainingInput}
               min={0}
@@ -300,10 +311,10 @@ export function AdditionalSection({
 
       {/* Measured Weight (empty spool + remaining filament) */}
       <div>
-        <label className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.measuredWeight')}</label>
+        <label htmlFor={personal ? 'spool-measured-weight' : undefined} className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.measuredWeight')}</label>
         <div className="flex items-center gap-2">
           <div className="relative flex-1">
-            <input
+            <input id={personal ? 'spool-measured-weight' : undefined}
               type="number"
               value={measuredInput}
               min={0}
@@ -339,11 +350,11 @@ export function AdditionalSection({
 
       {/* Cost per kg */}
       <div>
-        <label className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.costPerKg', 'Cost per kg')}</label>
+        <label htmlFor={personal ? 'spool-cost-per-kg' : undefined} className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.costPerKg', 'Cost per kg')}</label>
         <div className="flex items-center gap-2">
           <div className="relative flex-1">
             <span className="absolute left-3 top-1/2 -translate-y-1/2 text-bambu-gray text-sm pointer-events-none">{currencySymbol}</span>
-            <input
+            <input id={personal ? 'spool-cost-per-kg' : undefined}
               type="number"
               value={formData.cost_per_kg ?? ''}
               min={0}
@@ -533,8 +544,8 @@ export function AdditionalSection({
 
       {/* Note */}
       <div className="sm:col-span-2">
-        <label className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.note')}</label>
-        <textarea
+        <label htmlFor={personal ? 'spool-note' : undefined} className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.note')}</label>
+        <textarea id={personal ? 'spool-note' : undefined}
           className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm placeholder:text-bambu-gray/50 focus:outline-none focus:border-bambu-green resize-none min-h-[80px]"
           placeholder={t('inventory.notePlaceholder')}
           value={formData.note}

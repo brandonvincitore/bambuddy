@@ -1,0 +1,61 @@
+.model-viewer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  container-type: inline-size;
+}
+
+.model-viewer:not([data-preview]) { background: #1a1a1a; }
+.model-viewport { flex: 1; min-height: 0; overflow: hidden; }
+.model-viewport canvas { display: block; cursor: grab; }
+.model-viewport canvas:active { cursor: grabbing; }
+.model-viewport canvas:focus-visible,
+.model-viewer-tools button:focus-visible { outline: 2px solid var(--ws-green, #00ae42); outline-offset: -3px; }
+
+.model-viewer-tools {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 8px 12px;
+}
+
+.model-viewer-tools > div {
+  display: flex;
+  padding: 2px;
+  border-radius: 14px;
+  background: var(--ws-card, #26282c);
+  border: 1px solid var(--ws-line, #ffffff28);
+  color: var(--ws-text, #f1f4f6);
+}
+
+.model-viewer-tools button {
+  display: grid;
+  place-items: center;
+  min-height: 40px;
+  min-width: 42px;
+  padding-inline: 11px;
+  font-size: 13px;
+  font-weight: 540;
+  line-height: 1.1;
+  border-radius: 11px;
+  touch-action: manipulation;
+}
+
+.model-viewer-tools button:hover { background: color-mix(in srgb, currentColor 7%, transparent); }
+.model-viewer-tools button[aria-pressed=true] {
+  background: color-mix(in srgb, var(--ws-green, #00ae42) 18%, transparent);
+  color: var(--ws-green, #5bdb91);
+}
+
+@container (max-width: 370px) {
+  .model-viewer-tools { gap: 5px; padding-inline: 2px; }
+  .model-viewer-tools button { min-width: 38px; font-size: 12px; padding-inline: 6px; }
+}
+
+@media (max-height: 500px) {
+  .model-viewer-tools { padding-block: 2px 4px; }
+  .model-viewer-tools button { min-height: 36px; }
+}

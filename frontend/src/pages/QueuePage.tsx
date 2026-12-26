@@ -4,7 +4,10 @@ import { formatCountdown, preheatNoteText, preheatTimedOutText, useSoakSecondsLe
 import { bulkUpdateToast } from '../utils/queueBulkUpdate';
 import { useTranslation } from 'react-i18next';
 import { keepPreviousData, useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useOutletContext, useSearchParams } from 'react-router-dom';
+import { WorkspaceTools } from '../components/workspace/WorkspaceTools';
+import './queueWorkspace.css';
+import type { WorkspaceMode } from '../components/workspace/WorkspaceNavigation';
 import {
   DndContext,
   DragOverlay,
@@ -25,6 +28,9 @@ import { CSS } from '@dnd-kit/utilities';
 import { queueItemDisplayName } from '../utils/queueItemName';
 import { queueItemThumbnailUrl } from '../utils/queueItemThumbnail';
 import {
+  Archive,
+  FolderOpen,
+  SlidersHorizontal,
   Clock,
   Trash2,
   Play,
@@ -92,13 +98,14 @@ import { PrintModal } from '../components/PrintModal';
 import { useToast } from '../contexts/ToastContext';
 import { QueueTodoList } from '../components/QueueTodoList';
 import { useQueueTodo } from '../hooks/useQueueTodo';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { useStartQueueItem } from '../hooks/useStartQueueItem';
 import { useAuth } from '../contexts/AuthContext';
 import { QueueStatsBar } from '../components/QueueStatsBar';
 import { CompactHistoryRow } from '../components/CompactHistoryRow';
 import { ColorSubstitutionNotes } from '../components/ColorSubstitutionNotes';
 import { QueueTimelineView } from '../components/QueueTimelineView';
-import { compareQueueOrder } from '../utils/queueOrder';
+import { compareQueueOrder, isAutomaticCandidate, isFutureScheduled } from '../utils/queueOrder';
 import { BatchOrdersView } from '../components/BatchOrdersView';
 import { ThumbnailHoverPreview } from '../components/ThumbnailHoverPreview';
 import { buildLoadedFilaments, type LoadedFilament } from '../hooks/useFilamentMapping';
@@ -353,12 +360,12 @@ function StatusBadge({ status, waitingReason, printerState, preheatStage, t }: {
   }
 
   const config = {
-    pending: { icon: Clock, color: 'text-status-warning bg-status-warning/10 border-status-warning/20', label: t('queue.status.pending') },
+    pending: { icon: Clock, color: 'text-amber-800 dark:text-amber-300 bg-status-warning/10 border-status-warning/20', label: t('queue.status.pending') },
     printing: { icon: Play, color: 'text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-400/10 border-blue-200 dark:border-blue-400/20', label: t('queue.status.printing') },
-    completed: { icon: CheckCircle, color: 'text-status-ok bg-status-ok/10 border-status-ok/20', label: t('queue.status.completed') },
-    failed: { icon: XCircle, color: 'text-status-error bg-status-error/10 border-status-error/20', label: t('queue.status.failed') },
+    completed: { icon: CheckCircle, color: 'text-green-800 dark:text-green-300 bg-status-ok/10 border-status-ok/20', label: t('queue.status.completed') },
+    failed: { icon: XCircle, color: 'text-red-800 dark:text-red-300 bg-status-error/10 border-status-error/20', label: t('queue.status.failed') },
     skipped: { icon: SkipForward, color: 'text-orange-700 dark:text-orange-400 bg-orange-50 dark:bg-orange-400/10 border-orange-200 dark:border-orange-400/20', label: t('queue.status.skipped') },
-    cancelled: { icon: X, color: 'text-gray-400 bg-gray-400/10 border-gray-400/20', label: t('queue.status.cancelled') },
+    cancelled: { icon: X, color: 'text-gray-700 dark:text-gray-300 bg-gray-400/10 border-gray-400/20', label: t('queue.status.cancelled') },
   };
 
   const { icon: Icon, color, label } = config[status];
@@ -712,6 +719,7 @@ function SortableQueueItem({
   etaNow?: number;
   t: (key: string, options?: Record<string, unknown>) => string;
 }) {
+  const personal = useOutletContext<WorkspaceMode | null>()?.active;
   const { hasAnyPermission } = useAuth();
   // Their waiting jobs are started by someone who manages the queue (#1620)
   const awaitingReview = !hasAnyPermission('queue:update_all', 'queue:start_unreviewed');
@@ -865,6 +873,9 @@ function SortableQueueItem({
       ? formatETA((item.print_time_seconds + preheatWaitSeconds) / 60, timeFormat, t, preheat ? preheatNow : etaNow)
       : null;
   const preheatNote = preheatNoteText(item.preheat_note, t);
+  const staged = personal && isPending && item.manual_start && !item.waiting_reason && !preheat;
+  const stagedLabel = awaitingReview ? t('queue.badges.awaitingReview') : t('queue.badges.staged');
+  const printerBusy = status?.connected === false || status?.state === 'RUNNING' || status?.state === 'PAUSE';
 
   const isMobileSelectable = isPending && onToggleSelect;
   const thumbnailUrl = queueItemThumbnailUrl(item);
@@ -874,7 +885,7 @@ function SortableQueueItem({
       ref={setNodeRef}
       style={style}
       className={`
-        group relative bg-bambu-dark-secondary rounded-xl border transition-all duration-200
+        ws-q-row group relative bg-bambu-dark-secondary rounded-xl border transition-all duration-200
         border-l-[3px] ${
           isPrinting ? 'border-l-blue-500' :
           isPending ? 'border-l-yellow-500' :
@@ -888,8 +899,8 @@ function SortableQueueItem({
         ${!isSelected && !isPrinting ? 'border-bambu-dark-tertiary hover:border-bambu-dark-tertiary/80' : ''}
         ${isMobileSelectable ? 'cursor-pointer sm:cursor-default' : ''}
       `}
-      onClick={isMobileSelectable ? () => {
-        if (window.innerWidth < 640) onToggleSelect();
+      onClick={isMobileSelectable ? (event) => {
+        if (window.innerWidth < 640 && !(event.target as Element).closest('a,button,input,select')) onToggleSelect();
       } : undefined}
     >
       {/* Mobile selected left accent bar */}
@@ -897,7 +908,7 @@ function SortableQueueItem({
         <div className="sm:hidden absolute left-0 top-3 bottom-3 w-1 rounded-full bg-bambu-green" />
       )}
 
-      <div className="flex items-start sm:items-center gap-2 sm:gap-4 p-3 sm:p-4">
+      <div className="ws-q-content flex items-start sm:items-center gap-2 sm:gap-4 p-3 sm:p-4">
         {/* Mobile reorder arrows (#2667). The desktop drag handle is hidden on
             phones and touch-drag is unreliable there, so pending rows get
             tap-to-move up/down controls instead. Shown only below `sm`. */}
@@ -938,7 +949,9 @@ function SortableQueueItem({
               e.stopPropagation();
               onToggleSelect();
             }}
-            className={`hidden sm:flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 ${
+            aria-label={`${t('inventory.bulk.selectRow')} ${queueItemDisplayName(item)}`}
+            aria-pressed={isSelected}
+            className={`ws-q-select hidden sm:flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 ${
               isSelected
                 ? 'bg-bambu-green border-bambu-green text-white'
                 : 'border-white/30 bg-black/30 hover:border-bambu-green/50'
@@ -953,7 +966,8 @@ function SortableQueueItem({
           <div
             {...attributes}
             {...listeners}
-            className="hidden sm:flex items-center justify-center w-8 h-8 rounded-lg bg-bambu-dark cursor-grab active:cursor-grabbing hover:bg-bambu-dark-tertiary transition-colors touch-none shrink-0"
+            aria-label={t('workspace.move', { name: queueItemDisplayName(item) })}
+            className="ws-q-drag hidden sm:flex items-center justify-center w-8 h-8 rounded-lg bg-bambu-dark cursor-grab active:cursor-grabbing hover:bg-bambu-dark-tertiary transition-colors touch-none shrink-0"
           >
             <GripVertical className="w-4 h-4 text-bambu-gray" />
           </div>
@@ -962,13 +976,13 @@ function SortableQueueItem({
             #{position}
           </div>
         ) : (
-          <div className="hidden sm:block w-8 shrink-0" />
+          <div className="ws-q-placeholder hidden sm:block w-8 shrink-0" />
         )}
 
         {/* Thumbnail - use plate-specific thumbnail if plate_id is set */}
         <ThumbnailHoverPreview
           src={thumbnailUrl}
-          className="w-10 h-10 sm:w-14 sm:h-14 flex-shrink-0 bg-bambu-dark rounded-lg overflow-hidden"
+          className="ws-q-thumb w-10 h-10 sm:w-14 sm:h-14 flex-shrink-0 bg-bambu-dark rounded-lg overflow-hidden"
         >
           {thumbnailUrl ? (
             <img src={thumbnailUrl} alt="" className="w-full h-full object-cover" />
@@ -980,8 +994,8 @@ function SortableQueueItem({
         </ThumbnailHoverPreview>
 
         {/* Info */}
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 mb-1">
+        <div className="ws-q-info flex-1 min-w-0">
+          <div className="ws-q-name flex items-center gap-2 mb-1">
             <p className="text-sm sm:text-base text-white font-medium truncate">
               {queueItemDisplayName(item, (n) => t('common.plusNMore', { count: n }))}
               {plateLabel && ` • ${plateLabel}`}
@@ -1020,7 +1034,7 @@ function SortableQueueItem({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm text-bambu-gray">
+          <div className="ws-q-meta flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm text-bambu-gray">
             <span className={`flex items-center gap-1 sm:gap-1.5 ${item.printer_id === null && !item.target_model ? 'text-orange-700 dark:text-orange-400' : ''} ${item.target_model && !item.printer_id ? 'text-blue-700 dark:text-blue-400' : ''}`}>
               <Printer className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
               <span className="truncate max-w-[120px] sm:max-w-none">
@@ -1036,22 +1050,22 @@ function SortableQueueItem({
                   : (item.printer_name || `${t('common.printer')} #${item.printer_id}`)}
               </span>
             </span>
-            {item.print_time_seconds && (
+            {!!item.print_time_seconds && (
               <span className="flex items-center gap-1 sm:gap-1.5">
                 <Timer className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                 {formatDuration(item.print_time_seconds)}
               </span>
             )}
-            {queueItemEta && (
+            {queueItemEta && (!personal || !printerBusy) && (
               <span
                 data-testid="queue-item-eta"
                 className="text-bambu-green font-medium"
                 title={t('queue.time.etaIfStartedNow')}
               >
-                ETA {queueItemEta}
+                {personal && !preheat ? t('queue.time.finishesIfStarted', { time: queueItemEta }) : `ETA ${queueItemEta}`}
               </span>
             )}
-            {item.filament_used_grams && (
+            {!!item.filament_used_grams && (
               <span className="flex items-center gap-1 sm:gap-1.5">
                 <Weight className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                 {formatWeight(item.filament_used_grams)}
@@ -1114,11 +1128,11 @@ function SortableQueueItem({
           </div>
 
           {/* Options badges */}
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mt-1.5 sm:mt-2">
-            {item.manual_start && (
+          <div className="ws-q-badges flex flex-wrap items-center gap-1.5 sm:gap-2 mt-1.5 sm:mt-2">
+            {item.manual_start && !staged && (
               <span className="text-[10px] sm:text-xs px-1.5 sm:px-2 py-0.5 bg-purple-50 dark:bg-purple-500/10 text-purple-700 dark:text-purple-400 rounded-full border border-purple-200 dark:border-purple-500/20 flex items-center gap-1">
                 <Hand className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-                {awaitingReview ? t('queue.badges.awaitingReview') : t('queue.badges.staged')}
+                {stagedLabel}
               </span>
             )}
             {item.require_previous_success && (
@@ -1299,8 +1313,12 @@ function SortableQueueItem({
         </div>
 
         {/* Status badge + Actions */}
-        <div className="flex flex-col sm:flex-row items-end sm:items-center gap-2 sm:gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-          <StatusBadge status={item.status} waitingReason={item.waiting_reason} printerState={printerState} preheatStage={preheat?.stage} t={t} />
+        <div className="ws-q-actions flex flex-col sm:flex-row items-end sm:items-center gap-2 sm:gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+          {staged ? (
+            <span className="ws-q-staged"><Hand size={14} />{stagedLabel}</span>
+          ) : (
+            <StatusBadge status={item.status} waitingReason={item.waiting_reason} printerState={printerState} preheatStage={preheat?.stage} t={t} />
+          )}
 
           <div className="flex items-center gap-0.5 sm:gap-1">
             {duplicate && canDuplicate(item) && (
@@ -1343,9 +1361,10 @@ function SortableQueueItem({
                           ? t('queue.permissions.noStartPrint')
                           : t('queue.actions.startPrint')
                     }
-                    className="text-bambu-green hover:text-bambu-green-light hover:bg-bambu-green/10 p-1.5 sm:p-2"
+                    className="ws-q-start text-bambu-green hover:text-bambu-green-light hover:bg-bambu-green/10 p-1.5 sm:p-2"
                   >
                     <Play className="w-4 h-4" />
+                    {personal && !awaitingReview && <span>{t('queue.actions.startPrint')}</span>}
                   </Button>
                 )}
                 {/* Waiting for a spool that is too short (Loaded filament
@@ -1569,7 +1588,7 @@ function SortableBatchRow({
       }`}
     >
       {/* Parent header */}
-      <div className="flex items-center gap-2 sm:gap-3 p-3 sm:p-4">
+      <div className="ws-q-batch flex items-center gap-2 sm:gap-3 p-3 sm:p-4">
         {/* Mobile reorder arrows for the whole group (#2667), mirroring the
             desktop drag handle which is hidden on phones. */}
         {canReorder && (onMoveUp || onMoveDown) && (
@@ -1628,6 +1647,7 @@ function SortableBatchRow({
         )}
         <button
           onClick={onToggleBatch}
+          aria-expanded={!collapsed}
           className="flex items-center justify-center w-8 h-8 rounded-lg bg-bambu-dark hover:bg-bambu-dark-tertiary transition-colors shrink-0"
           title={collapsed ? t('queue.batch.expand') : t('queue.batch.collapse')}
         >
@@ -1637,7 +1657,7 @@ function SortableBatchRow({
             <ChevronDown className="w-4 h-4 text-bambu-gray" />
           )}
         </button>
-        <div className="w-10 h-10 sm:w-12 sm:h-12 flex-shrink-0 bg-bambu-dark rounded-lg flex items-center justify-center">
+        <div className="ws-q-batch-icon w-10 h-10 sm:w-12 sm:h-12 flex-shrink-0 bg-bambu-dark rounded-lg flex items-center justify-center">
           {collapsed ? (
             <Package className="w-5 h-5 text-cyan-700 dark:text-cyan-300" />
           ) : (
@@ -1645,7 +1665,7 @@ function SortableBatchRow({
           )}
         </div>
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 mb-1">
+          <div className="ws-q-batch-name flex items-center gap-2 mb-1">
             <p className="text-sm sm:text-base text-white font-medium truncate">{batchRow.batchName}</p>
             <span className="flex-shrink-0 px-1.5 py-0.5 text-[10px] sm:text-xs bg-cyan-100 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 rounded border border-cyan-300 dark:border-cyan-500/30">
               {t('queue.batch.label', { count: agg.count })}
@@ -1771,6 +1791,7 @@ function HistorySection({
   canModify,
   t,
 }: HistorySectionProps) {
+  const personal = useOutletContext<WorkspaceMode | null>()?.active;
   if (items.length === 0) {
     return (
       <Card className="p-12 text-center border-dashed">
@@ -1807,13 +1828,16 @@ function HistorySection({
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3 sm:mb-4">
         <h2 className="text-base sm:text-lg font-semibold text-white flex items-center gap-2">
           {t('queue.sections.history')}
-          <span className="text-xs sm:text-sm font-normal text-bambu-gray">
-            ({t('queue.itemCount', { count: total })})
-          </span>
+          {personal ? <span className="ws-q-count">{total}</span> : (
+            <span className="text-xs sm:text-sm font-normal text-bambu-gray">
+              ({t('queue.itemCount', { count: total })})
+            </span>
+          )}
         </h2>
         <div className="flex items-center gap-2">
           <select
             className="px-2 sm:px-3 py-1.5 text-xs sm:text-sm bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
+            aria-label={t('common.sort')}
             value={sortBy}
             onChange={(e) => onSortByChange(e.target.value as 'date' | 'name' | 'printer')}
           >
@@ -1832,7 +1856,7 @@ function HistorySection({
           </Button>
         </div>
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+      <div className="ws-q-history-grid grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
         {rows.map((row) => {
           if (row.kind === 'item') {
             return (
@@ -1864,7 +1888,7 @@ function HistorySection({
           return (
             <div
               key={`batch-${row.batchId}`}
-              className="md:col-span-2 xl:col-span-3 bg-bambu-dark-secondary rounded-lg border border-bambu-dark-tertiary border-l-[3px] border-l-cyan-400"
+              className="ws-q-history-batch md:col-span-2 xl:col-span-3 bg-bambu-dark-secondary rounded-lg border border-bambu-dark-tertiary border-l-[3px] border-l-cyan-400"
             >
               <button
                 onClick={() => toggleBatchCollapsed(row.batchId)}
@@ -1915,7 +1939,7 @@ function HistorySection({
                 </div>
               </button>
               {!collapsed && (
-                <div className="border-t border-bambu-dark-tertiary bg-black/20 p-2 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+                <div className="ws-q-history-grid border-t border-bambu-dark-tertiary bg-black/20 p-2 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
                   {row.items.map((child) => (
                     <CompactHistoryRow
                       key={child.id}
@@ -1951,18 +1975,26 @@ function HistorySection({
   );
 }
 
+type QueueTab = 'queue' | 'todo' | 'batches' | 'history' | 'timeline' | 'pipelines';
 const HISTORY_PAGE_SIZE = 50;
 // The statuses the Queue tab works with; the rest is history.
 const ACTIVE_STATUSES = ['pending', 'printing', 'skipped'];
 const EMPTY_QUEUE: PrintQueueItem[] = [];
 
 export function QueuePage() {
+  const workspace = useOutletContext<WorkspaceMode | null>();
+  const personal = !!workspace?.active;
+  const mobile = useIsMobile();
+  const [panel, setPanel] = useState<'filters' | 'options' | null>(null);
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { showToast } = useToast();
   const { hasPermission, hasAnyPermission, canModify } = useAuth();
   const [filterPrinter, setFilterPrinter] = useState<number | null>(null);
   const [filterStatus, setFilterStatus] = useState<string>('');
+  // A completed job can only be in History. Keep the two sets of status
+  // choices independent so switching to the live queue can't hide its jobs.
+  const [historyStatus, setHistoryStatus] = useState('');
   const [filterLocation, setFilterLocation] = useState<string>('');
   // Part of a job's own label, such as an order number (#3847). History is
   // filtered on the server, so it waits for a pause in typing.
@@ -2010,30 +2042,33 @@ export function QueuePage() {
     const saved = localStorage.getItem('queue.pendingSortAsc');
     return saved !== null ? saved === 'true' : true;
   });
-  // historyCollapsed legacy state retained only for localStorage migration; the
-  // History tab renders unconditionally so this no longer drives the UI.
-  // Tabbed page structure: Active queue stays as the main view; History
-  // and Timeline split off. Persists per-user via localStorage.
-  // /queue?batch=<id>: a link to one batch (e.g. from Bambuddy Orders), read once.
-  const [focusBatchId] = useState<number | null>(() => {
-    const id = Number(new URLSearchParams(window.location.search).get('batch'));
-    return Number.isInteger(id) && id > 0 ? id : null;
-  });
-  const [activeTab, setActiveTab] = useState<'queue' | 'todo' | 'batches' | 'history' | 'timeline' | 'pipelines'>(() => {
-    // URL deep-link wins so the legacy /pipelines/runs redirect lands on the
-    // right tab. localStorage holds the per-user last-selected fallback.
-    const search = new URLSearchParams(window.location.search);
-    const url = search.get('tab');
-    // A link to one batch (/queue?batch=<id>) opens the tab that shows it.
-    if (search.get('batch')) return 'batches';
-    if (url === 'pipelines' || url === 'history' || url === 'timeline' || url === 'queue' || url === 'batches' || url === 'todo') {
-      return url;
-    }
+  // Follow deep links even when navigation stays on the Queue page. The
+  // fleet keeps its existing local-only tab changes.
+  const [search, setSearch] = useSearchParams();
+  const batchId = Number(search.get('batch'));
+  const focusBatchId = Number.isInteger(batchId) && batchId > 0 ? batchId : null;
+  const urlTab = search.get('batch') ? 'batches' : search.get('tab');
+  const requestedTab = urlTab === 'pipelines' || urlTab === 'history' || urlTab === 'timeline' ||
+    urlTab === 'queue' || urlTab === 'batches' || urlTab === 'todo' ? urlTab : null;
+  const [lastTab, setLastTab] = useState<QueueTab>(() => {
+    if (requestedTab) return requestedTab;
     // The To do tab is not restored: it is empty again once the work is done.
     const saved = localStorage.getItem('queue.activeTab');
     if (saved === 'history' || saved === 'timeline' || saved === 'pipelines' || saved === 'batches') return saved;
     return 'queue';
   });
+  const activeTab = personal && requestedTab ? requestedTab : lastTab;
+  const setActiveTab = (tab: QueueTab) => {
+    setPanel(null);
+    setLastTab(tab);
+    if (personal) {
+      const next = new URLSearchParams(search);
+      next.delete('batch');
+      next.set('tab', tab);
+      setSearch(next, { replace: true });
+    }
+  };
+
   // Active-tab layout toggle. "position" = today's flat list; "printer"
   // groups items under per-printer section headers with aggregate stats.
   const [activeLayout, setActiveLayout] = useState<'position' | 'printer'>(() => {
@@ -2067,12 +2102,11 @@ export function QueuePage() {
     localStorage.setItem('queue.historySortAsc', String(historySortAsc));
   }, [historySortAsc]);
 
-  // Collapse History back to a single page when the user re-sorts or changes
-  // the location filter (deliberate view changes). Intentionally excludes the
-  // queue poll so periodic refetches keep the expanded count.
+  // Collapse History back to a single page on a deliberate re-sort or filter
+  // change. Periodic refetches should leave the expanded count alone.
   useEffect(() => {
     setHistoryVisibleCount(HISTORY_PAGE_SIZE);
-  }, [historySortBy, historySortAsc, filterLocation]);
+  }, [historySortBy, historySortAsc, filterLocation, filterPrinter, historyStatus, historyLabel]);
 
   useEffect(() => {
     localStorage.setItem('queue.pendingSortBy', pendingSortBy);
@@ -2118,16 +2152,19 @@ export function QueuePage() {
   // Resume-after-failure banner. History has its own paged query below. This
   // used to be the whole queue, history included, every five seconds; on a
   // farm that was thousands of rows and stalled the server.
-  const activeStatuses = filterStatus
+  // In the workspace, filter status locally so a hidden active job cannot
+  // make its printer appear available to the start-now estimate.
+  const activeStatuses = !personal && filterStatus
     ? (ACTIVE_STATUSES.includes(filterStatus) ? filterStatus : null)
     : ACTIVE_STATUSES.join(',');
-  const { data: activeQueue, isLoading } = useQuery({
+  const activeQuery = useQuery({
     queryKey: ['queue', filterPrinter, activeStatuses],
     queryFn: () => api.getQueue(filterPrinter || undefined, activeStatuses ?? undefined),
     refetchInterval: 5000,
     // A finished status selected in the filter leaves nothing active to show
     enabled: activeStatuses !== null,
   });
+  const { data: activeQueue, isLoading } = activeQuery;
   const queue = activeStatuses === null ? EMPTY_QUEUE : activeQueue;
 
   // One page of history at a time, filtered and sorted on the server.
@@ -2135,11 +2172,11 @@ export function QueuePage() {
   // batch row always sees the rest of its runs.
   const historyFilters = {
     printerId: filterPrinter,
-    status: filterStatus || undefined,
+    status: (personal ? historyStatus : filterStatus) || undefined,
     location: filterLocation || undefined,
     label: historyLabel || undefined,
   };
-  const { data: historyPage, isLoading: historyLoading } = useQuery({
+  const historyQuery = useQuery({
     queryKey: ['queue', 'history', historyFilters, historySortBy, historySortAsc, historyVisibleCount],
     queryFn: () =>
       api.getQueueHistory({
@@ -2154,6 +2191,7 @@ export function QueuePage() {
     refetchInterval: activeTab === 'history' && historyVisibleCount <= HISTORY_PAGE_SIZE ? 5000 : 30000,
     placeholderData: keepPreviousData,
   });
+  const { data: historyPage, isLoading: historyLoading } = historyQuery;
   const historyTotal = historyPage?.total ?? 0;
 
   const { data: printers } = useQuery({
@@ -2163,6 +2201,7 @@ export function QueuePage() {
 
   const sjfMutation = useMutation({
     mutationFn: (enabled: boolean) => api.updateSettings({ queue_shortest_first: enabled }),
+    onError: () => showToast(t('errors.saveFailed'), 'error'),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['settings'] });
       queryClient.invalidateQueries({ queryKey: ['ui-settings'] });
@@ -2206,7 +2245,8 @@ export function QueuePage() {
   // Start with the filament "Print anyway" confirmations (#1496, #2799),
   // shared with the "To do" list (#3615).
   const { startMutation, modals: startModals } = useStartQueueItem();
-  const { data: queueTodo, isLoading: queueTodoLoading } = useQueueTodo();
+  const todoQuery = useQueueTodo();
+  const { data: queueTodo, isLoading: queueTodoLoading } = todoQuery;
 
   const reorderMutation = useMutation({
     mutationFn: (items: { id: number; position: number }[]) => api.reorderQueue(items),
@@ -2384,6 +2424,7 @@ export function QueuePage() {
   }, [filterLabel]);
 
   const pendingItems = useMemo(() => {
+    if (personal && filterStatus === 'printing') return EMPTY_QUEUE;
     let items = queue?.filter(i => i.status === 'pending') || [];
 
     // Apply location filter
@@ -2422,7 +2463,7 @@ export function QueuePage() {
       }
       return pendingSortAsc ? cmp : -cmp;
     });
-  }, [queue, pendingSortBy, pendingSortAsc, matchesLocationFilter, matchesLabelFilter, filterLocation, settings?.queue_shortest_first]);
+  }, [queue, pendingSortBy, pendingSortAsc, matchesLocationFilter, matchesLabelFilter, filterLocation, settings?.queue_shortest_first, personal, filterStatus]);
 
   // A filter that hides a selected job takes it out of the selection, so a
   // bulk action only reaches jobs on screen.
@@ -2441,12 +2482,13 @@ export function QueuePage() {
   };
 
   const activeItems = useMemo(() => {
+    if (personal && filterStatus === 'pending') return EMPTY_QUEUE;
     let items = queue?.filter(i => i.status === 'printing') || [];
     if (filterLocation) {
       items = items.filter(matchesLocationFilter);
     }
     return items.filter(matchesLabelFilter);
-  }, [queue, filterLocation, matchesLocationFilter, matchesLabelFilter]);
+  }, [queue, filterLocation, matchesLocationFilter, matchesLabelFilter, personal, filterStatus]);
 
   // Queue items eligible for an "if started now" ETA (#2740).
   //
@@ -2469,11 +2511,6 @@ export function QueuePage() {
       if (item.status === 'printing' && item.printer_id) busyPrinters.add(item.printer_id);
     });
 
-    const isFutureScheduled = (item: PrintQueueItem): boolean => {
-      if (!item.scheduled_time) return false;
-      return (parseUTCDate(item.scheduled_time)?.getTime() ?? 0) > Date.now();
-    };
-
     // Mirrors the scheduler's own ordering so "next up" here means the item the
     // scheduler would actually dispatch next, not whatever the user sorted by.
     // Bucketed by printer immediately below, so the within-lane comparator is
@@ -2484,27 +2521,9 @@ export function QueuePage() {
     // Claimants for each printer, in the order the scheduler would take them.
     // Staged and future-scheduled items are excluded: the scheduler skips both
     // without marking the printer busy, so neither holds up the item behind it.
-    const isSkippedForFilament = (item: PrintQueueItem): boolean => {
-      const reason = item.waiting_reason;
-      if (!reason) return false;
-      return (
-        (reason.includes('Waiting for filament: ') || reason.includes('No matching material/color')) &&
-        !reason.endsWith(' · has priority')
-      );
-    };
     const contenders = new Map<number, PrintQueueItem[]>();
     queue
-      .filter(
-        item =>
-          item.status === 'pending' &&
-          item.printer_id != null &&
-          !item.manual_start &&
-          !isFutureScheduled(item) &&
-          // Loaded filament first (#3587): a job skipped for missing filament is
-          // not what dispatches next, so it must not block the job behind it.
-          // One with priority does hold its printer, so it stays.
-          !isSkippedForFilament(item)
-      )
+      .filter(item => item.printer_id != null && isAutomaticCandidate(item))
       .sort(schedulerOrder)
       .forEach(item => {
         const list = contenders.get(item.printer_id!) ?? [];
@@ -2952,37 +2971,149 @@ export function QueuePage() {
     return { count, time, weight };
   };
 
+  const viewingHistory = activeTab === 'history';
+  const filterable = activeTab === 'queue' || viewingHistory || activeTab === 'timeline';
+  const filteringHistory = personal && viewingHistory;
+  const displayedStatus = filteringHistory ? historyStatus : filterStatus;
+  const filterCount = [filterPrinter, displayedStatus, filterLocation, filterLabel.trim()].filter(Boolean).length;
+  const clearFilters = () => {
+    setFilterPrinter(null);
+    if (filteringHistory) setHistoryStatus('');
+    else setFilterStatus('');
+    setFilterLocation('');
+    setFilterLabel('');
+    setHistoryLabel('');
+  };
+  const queueCount = pendingItems.length + activeItems.length;
+  const tabQuery = viewingHistory ? historyQuery : activeTab === 'todo' ? todoQuery : activeQuery;
+  const historyChanging = historyQuery.isPlaceholderData || historyLabel !== filterLabel.trim();
+  const showEmpty = personal && (
+    (activeTab === 'queue' && !queueCount) || (viewingHistory && !historyTotal) ||
+    (activeTab === 'timeline' && !!filterCount && !queueCount)
+  );
+  // Keep the previous rows mounted while extending history. Replacing them
+  // with a spinner would reset the user's scroll position on Show more.
+  const contentLoading = personal && viewingHistory
+    ? historyLoading || (historyChanging && historyVisibleCount <= HISTORY_PAGE_SIZE)
+    : isLoading || (viewingHistory && historyLoading);
+  const timelineIds = useMemo(() => {
+    if (!personal || activeTab !== 'timeline' || !filterCount) return undefined;
+    return new Set([...pendingItems, ...activeItems].map(item => item.id));
+  }, [personal, activeTab, filterCount, pendingItems, activeItems]);
+  const canBrowseFiles = workspace?.visible.includes('files');
+  const batchesTab = { id: 'batches' as const, label: t('queue.tabs.batches'), icon: Package, count: activeBatchCount };
+  const additionalTabs = [
+    { id: 'timeline' as const, label: t('queue.tabs.timeline'), icon: GanttChart, count: null },
+    ...(personal ? [batchesTab] : []),
+    { id: 'pipelines' as const, label: t('queue.tabs.pipelines'), icon: Workflow, count: null },
+  ];
+  const compactTabs = personal && mobile;
+  const currentAdditionalTab = additionalTabs.find(tab => tab.id === activeTab);
+  const sortQueue = (
+    <div className="flex items-center gap-2">
+      <select
+        aria-label={t('common.sort')}
+        className="px-2 sm:px-3 py-1.5 text-xs sm:text-sm bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
+        value={pendingSortBy}
+        onChange={(e) => setPendingSortBy(e.target.value as 'position' | 'name' | 'printer' | 'time')}
+      >
+        <option value="position">{t('queue.sort.byPosition')}</option>
+        <option value="name">{t('queue.sort.byName')}</option>
+        <option value="printer">{t('queue.sort.byPrinter')}</option>
+        <option value="time">{t('queue.sort.bySchedule')}</option>
+      </select>
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={() => setPendingSortAsc(!pendingSortAsc)}
+        title={pendingSortAsc ? t('common.ascending') : t('common.descending')}
+        className="px-2"
+      >
+        {pendingSortAsc ? <ArrowUp className="w-4 h-4" /> : <ArrowDown className="w-4 h-4" />}
+      </Button>
+    </div>
+  );
+  const selectAll = (
+    <Button
+      variant="ghost"
+      size="sm"
+      onClick={handleSelectAll}
+      className="flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm"
+    >
+      {selectedItems.length === pendingItems.length && pendingItems.length > 0 ? (
+        <CheckSquare className="w-4 h-4 text-bambu-green" />
+      ) : (
+        <Square className="w-4 h-4" />
+      )}
+      {selectedItems.length === pendingItems.length && pendingItems.length > 0 ? t('queue.bulkEdit.deselectAll') : t('queue.bulkEdit.selectAll')}
+    </Button>
+  );
+  const clearHistory = (
+    activeTab === 'history' && historyTotal > 0 && (
+      <Button
+        className="w-full sm:w-auto"
+        variant="secondary"
+        size="sm"
+        onClick={() => setShowClearHistoryConfirm(true)}
+        disabled={!hasPermission('queue:delete_all')}
+        title={!hasPermission('queue:delete_all') ? t('queue.permissions.noClearHistory') : undefined}
+      >
+        <Trash2 className="w-4 h-4" />
+        {t('queue.clearHistory')}
+      </Button>
+    )
+  );
+
   return (
     <QueueDuplicateContext.Provider value={duplicateContext}>
-    <div className="p-4 md:p-8">
+    <div className="ws-queue p-4 md:p-8">
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="ws-q-head flex items-center justify-between mb-6">
         <div>
           <h1 className="text-2xl font-bold text-white flex items-center gap-3">
             <ListOrdered className="w-7 h-7 text-bambu-green" />
             {t('queue.title')}
           </h1>
-          <p className="text-bambu-gray mt-1">{t('queue.subtitle')}</p>
+          {!personal && <p className="text-bambu-gray mt-1">{t('queue.subtitle')}</p>}
         </div>
+        {personal && filterable && (
+          <div className="ws-q-tools">
+            <button type="button" className="ws-filter-trigger"
+              aria-expanded={panel === 'filters'} onClick={() => setPanel(panel === 'filters' ? null : 'filters')}>
+              <ChevronDown size={16} />{t('printers.toolbar.filters')}
+              {filterCount > 0 && <span className="ws-count">{filterCount}</span>}
+            </button>
+            {activeTab === 'queue' && (
+              <button type="button" className="ws-action ws-q-settings"
+                aria-expanded={panel === 'options'}
+                aria-label={t('queue.bulkEdit.queueOptions')}
+                title={t('queue.bulkEdit.queueOptions')}
+                onClick={() => setPanel(panel === 'options' ? null : 'options')}>
+                <SlidersHorizontal /><span>{t('queue.bulkEdit.queueOptions')}</span>
+              </button>
+            )}
+            {clearHistory && !historyChanging && hasPermission('queue:delete_all') && (
+              <WorkspaceTools>{clearHistory}</WorkspaceTools>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Tab strip — Active queue is the main view; History and Timeline
           live in their own tabs so the queue page stays focused. */}
-      <div className="flex gap-1 border-b border-bambu-dark-tertiary mb-6 overflow-x-auto">
+      <div className="ws-tabs flex gap-1 border-b border-bambu-dark-tertiary mb-6 overflow-x-auto">
         {([
-          { id: 'queue' as const, label: t('queue.tabs.queue'), icon: Clock, count: pendingItems.length + activeItems.length },
+          { id: 'queue' as const, label: t('queue.tabs.queue'), icon: Clock, count: queueCount },
           // #3615: same query as the To do button in the navigation, so the counts agree.
           { id: 'todo' as const, label: t('queueTodo.title'), icon: ListChecks, count: queueTodo?.count ?? 0 },
-          { id: 'batches' as const, label: t('queue.tabs.batches'), icon: Package, count: activeBatchCount },
+          ...(!personal ? [batchesTab] : []),
           { id: 'history' as const, label: t('queue.tabs.history'), icon: ListOrdered, count: historyTotal },
-          { id: 'timeline' as const, label: t('queue.tabs.timeline'), icon: GanttChart, count: null as number | null },
-          // Slicer Pipelines dashboard (#1425 PR C). Lives here instead of
-          // its own sidebar entry so the Print Queue page is the single
-          // place an operator looks for "what's running / what ran".
-          { id: 'pipelines' as const, label: t('queue.tabs.pipelines'), icon: Workflow, count: null as number | null },
+          ...(compactTabs ? [] : additionalTabs),
         ]).map(({ id, label, icon: Icon, count }) => (
           <button
             key={id}
+            data-section={id}
+            aria-pressed={activeTab === id}
             onClick={() => setActiveTab(id)}
             className={`px-4 py-2.5 text-sm flex items-center gap-2 border-b-2 -mb-px transition-colors whitespace-nowrap ${
               activeTab === id
@@ -3001,10 +3132,25 @@ export function QueuePage() {
             )}
           </button>
         ))}
+        {compactTabs && (
+          <label className="ws-q-tab-picker" data-active={!!currentAdditionalTab}>
+            {currentAdditionalTab?.label ?? t('workspace.more')}<ChevronDown size={14} />
+            <select
+              aria-label={`${t('queue.title')} · ${t('workspace.more')}`}
+              value={currentAdditionalTab?.id ?? ''}
+              onChange={event => setActiveTab(event.target.value as QueueTab)}
+            >
+              <option disabled value="">{t('workspace.more')}</option>
+              {additionalTabs.map(tab => (
+                <option key={tab.id} value={tab.id}>{tab.label}{tab.count ? ` (${tab.count})` : ''}</option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
 
       {/* Summary Stats — about the print queue, not pipelines. */}
-      {activeTab !== 'pipelines' && activeTab !== 'batches' && activeTab !== 'todo' && <QueueStatsBar
+      {!personal && filterable && <QueueStatsBar
         activeCount={activeItems.length}
         pendingCount={pendingItems.length}
         totalTime={totalQueueTime}
@@ -3081,10 +3227,11 @@ export function QueuePage() {
       {/* Filters — about the print queue items (printer / status / location).
           The Pipelines tab has its own pipeline + status filters inside the
           dashboard, so this row is hidden when that tab is active. */}
-      {activeTab !== 'pipelines' && activeTab !== 'batches' && activeTab !== 'todo' && (
-      <div className="flex flex-wrap items-center gap-2 sm:gap-4 mb-6">
+      {filterable && (!personal || panel === 'filters') && (
+      <div className="ws-q-panel flex flex-wrap items-center gap-2 sm:gap-4 mb-6">
         <select
           className="px-2 sm:px-3 py-2 text-sm sm:text-base bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none min-w-0 flex-1 sm:flex-none"
+          aria-label={t('common.printer')}
           value={filterPrinter === -1 ? 'unassigned' : (filterPrinter || '')}
           onChange={(e) => {
             const val = e.target.value;
@@ -3102,21 +3249,27 @@ export function QueuePage() {
 
         <select
           className="px-2 sm:px-3 py-2 text-sm sm:text-base bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none min-w-0 flex-1 sm:flex-none"
-          value={filterStatus}
-          onChange={(e) => setFilterStatus(e.target.value)}
+          aria-label={t('common.status')}
+          value={displayedStatus}
+          onChange={(e) => filteringHistory ? setHistoryStatus(e.target.value) : setFilterStatus(e.target.value)}
         >
           <option value="">{t('queue.filter.allStatus')}</option>
-          <option value="pending">{t('queue.status.pending')}</option>
-          <option value="printing">{t('queue.status.printing')}</option>
-          <option value="completed">{t('queue.status.completed')}</option>
-          <option value="failed">{t('queue.status.failed')}</option>
-          <option value="skipped">{t('queue.status.skipped')}</option>
-          <option value="cancelled">{t('queue.status.cancelled')}</option>
+          {(!personal || !viewingHistory) && <>
+            <option value="pending">{t('queue.status.pending')}</option>
+            <option value="printing">{t('queue.status.printing')}</option>
+          </>}
+          {(!personal || viewingHistory) && <>
+            <option value="completed">{t('queue.status.completed')}</option>
+            <option value="failed">{t('queue.status.failed')}</option>
+            <option value="skipped">{t('queue.status.skipped')}</option>
+            <option value="cancelled">{t('queue.status.cancelled')}</option>
+          </>}
         </select>
 
         {uniqueLocations.length > 0 && (
           <select
             className="px-2 sm:px-3 py-2 text-sm sm:text-base bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none min-w-0 flex-1 sm:flex-none"
+            aria-label={t('queue.filter.allLocations')}
             value={filterLocation}
             onChange={(e) => setFilterLocation(e.target.value)}
           >
@@ -3136,33 +3289,22 @@ export function QueuePage() {
           className="px-2 sm:px-3 py-2 text-sm sm:text-base bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:border-bambu-green focus:outline-none min-w-0 flex-1 sm:flex-none sm:w-48"
         />
 
-        <div className="hidden sm:block flex-1" />
-
-        {activeTab === 'history' && historyTotal > 0 && (
-          <Button
-            className="w-full sm:w-auto"
-            variant="secondary"
-            size="sm"
-            onClick={() => setShowClearHistoryConfirm(true)}
-            disabled={!hasPermission('queue:delete_all')}
-            title={!hasPermission('queue:delete_all') ? t('queue.permissions.noClearHistory') : undefined}
-          >
-            <Trash2 className="w-4 h-4" />
-            {t('queue.clearHistory')}
-          </Button>
-        )}
+        {personal ? filterCount > 0 && !showEmpty && (
+          <button className="ws-action" onClick={clearFilters}>{t('inventory.clearFilters')}</button>
+        ) : <><div className="hidden sm:block flex-1" />{clearHistory}</>}
       </div>
       )}
 
       {/* Queue-tab controls: layout toggle (Position / Printer) + SJF.
           Hidden on History/Timeline tabs since they don't apply. */}
-      {activeTab === 'queue' && (
-        <div className="flex flex-wrap items-center gap-3 mb-6">
+      {activeTab === 'queue' && (!personal || panel === 'options') && (
+        <div className="ws-q-panel ws-q-options flex flex-wrap items-center gap-3 mb-6">
           <div className="inline-flex items-center bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg p-0.5">
             <button
               className={`px-3 py-1.5 text-xs sm:text-sm rounded-md transition-colors flex items-center gap-1.5 ${
                 activeLayout === 'position' ? 'bg-bambu-dark-tertiary text-white' : 'text-bambu-gray hover:text-white'
               }`}
+              aria-pressed={activeLayout === 'position'}
               onClick={() => setActiveLayout('position')}
               title={t('queue.layout.flatList')}
             >
@@ -3173,6 +3315,7 @@ export function QueuePage() {
               className={`px-3 py-1.5 text-xs sm:text-sm rounded-md transition-colors flex items-center gap-1.5 ${
                 activeLayout === 'printer' ? 'bg-bambu-dark-tertiary text-white' : 'text-bambu-gray hover:text-white'
               }`}
+              aria-pressed={activeLayout === 'printer'}
               onClick={() => setActiveLayout('printer')}
               title={t('queue.layout.groupByPrinter')}
             >
@@ -3180,12 +3323,15 @@ export function QueuePage() {
               <span className="hidden sm:inline">{t('queue.layout.byPrinter')}</span>
             </button>
           </div>
+          {personal && !settings?.queue_shortest_first && sortQueue}
           <button
+            aria-pressed={!!settings?.queue_shortest_first}
+            disabled={personal && (!hasPermission('settings:update') || sjfMutation.isPending || !settings)}
             onClick={() => {
               const newValue = !(settings?.queue_shortest_first ?? false);
               sjfMutation.mutate(newValue);
             }}
-            className={`flex items-center gap-1 px-2 py-1.5 text-xs rounded-lg border transition-colors ${
+            className={`ws-q-scheduler flex items-center gap-1 px-2 py-1.5 text-xs rounded-lg border transition-colors ${
               settings?.queue_shortest_first
                 ? 'bg-bambu-green/20 border-bambu-green text-bambu-green'
                 : 'bg-bambu-dark-secondary border-bambu-dark-tertiary text-bambu-gray hover:text-white hover:border-bambu-gray'
@@ -3193,7 +3339,7 @@ export function QueuePage() {
             title={t('queue.sjf.tooltip', 'Shortest Job First — scheduler prioritizes shorter prints')}
           >
             <Snail className="w-4 h-4" />
-            <span className="hidden sm:inline">{t('queue.sjf.label', 'SJF')}</span>
+            <span className="hidden sm:inline">{personal ? t('queue.sjf.shortLabel') : t('queue.sjf.label', 'SJF')}</span>
             <span className={`w-1.5 h-1.5 rounded-full ${settings?.queue_shortest_first ? 'bg-bambu-green' : 'bg-bambu-gray'}`} />
           </button>
         </div>
@@ -3205,6 +3351,14 @@ export function QueuePage() {
         <PipelineRunsView />
       ) : activeTab === 'batches' ? (
         <BatchOrdersView hasPermission={hasPermission} t={t} focusBatchId={focusBatchId} />
+      ) : personal && tabQuery.isError && !tabQuery.data ? (
+        <Card className="ws-queue-empty" role="alert">
+          <AlertCircle aria-hidden />
+          <h2>{t('errors.loadFailed')}</h2>
+          <button className="ws-action" onClick={() => void tabQuery.refetch()}>
+            <RefreshCw />{t('common.retry')}
+          </button>
+        </Card>
       ) : activeTab === 'todo' ? (
         // #3615: everything the queue waits on, grouped by printer.
         queueTodoLoading ? (
@@ -3217,10 +3371,57 @@ export function QueuePage() {
             <p className="text-bambu-gray max-w-md mx-auto">{t('queueTodo.empty')}</p>
           </Card>
         )
-      ) : isLoading || (activeTab === 'history' && historyLoading) ? (
-        <div className="text-center py-12 text-bambu-gray">{t('common.loading')}</div>
-      ) : queue?.length === 0 && !historyLoading && historyTotal === 0 ? (
-        <Card className="p-12 text-center border-dashed">
+      ) : contentLoading ? (
+        <div className="text-center py-12 text-bambu-gray" role="status">{t('common.loading')}</div>
+      ) : showEmpty && filterCount > 0 ? (
+        <Card className="ws-queue-empty">
+          <h2>{t('inventory.noResults')}</h2>
+          <button className="ws-action" onClick={clearFilters}>
+            <X />{t('inventory.clearFilters')}
+          </button>
+        </Card>
+      ) : showEmpty && viewingHistory ? (
+        <Card className="ws-queue-empty">
+          <ListOrdered aria-hidden />
+          <h2>{t('queue.history.emptyTitle')}</h2>
+          <p>{t('queue.history.emptyDescription')}</p>
+        </Card>
+      ) : showEmpty ? (
+        <>
+          <Card className="ws-queue-empty ws-q-ready">
+            <Layers aria-hidden />
+            <h2>{t('queue.empty.title')}</h2>
+            <div className="ws-q-next">
+              {canBrowseFiles && (
+                <Link className="ws-action ws-primary" to="/files"><FolderOpen />{t('uploadModal.browseFiles')}</Link>
+              )}
+              {workspace?.visible.includes('archives') && (
+                <Link className={canBrowseFiles ? 'ws-action' : 'ws-action ws-primary'} to="/archives">
+                  <Archive />{t('nav.archives')}
+                </Link>
+              )}
+            </div>
+          </Card>
+          {/* Use the already loaded first page, respecting the user's History
+              sort. Re-queue opens the usual print dialog, never starts a job. */}
+          {!historyChanging && !historyStatus && historyItems.length > 0 && (
+            <section className="ws-q-preview">
+              <h2>
+                <button onClick={() => setActiveTab('history')}>{t('queue.tabs.history')}<ChevronRight /></button>
+              </h2>
+              <div className="ws-q-history-grid">
+                {historyItems.slice(0, 2).map((item) => (
+                  <CompactHistoryRow key={item.id} item={item}
+                    onRequeue={() => setRequeueItem(item)} timeFormat={timeFormat}
+                    hasPermission={hasPermission} canModify={canModify} t={t}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+        </>
+      ) : !personal && queue?.length === 0 && !historyLoading && historyTotal === 0 ? (
+        <Card className="ws-queue-empty p-12 text-center border-dashed">
           <Calendar className="w-16 h-16 text-bambu-gray mx-auto mb-4 opacity-50" />
           <h3 className="text-xl font-medium text-white mb-2">{t('queue.empty.title')}</h3>
           <p className="text-bambu-gray max-w-md mx-auto">
@@ -3229,7 +3430,8 @@ export function QueuePage() {
         </Card>
       ) : activeTab === 'timeline' ? (
         <QueueTimelineView
-          queueItems={queue || []}
+          queueItems={queue || EMPTY_QUEUE}
+          visibleItemIds={timelineIds}
           printers={printers || []}
           printerStatuses={printerStatusMap}
           sjfEnabled={settings?.queue_shortest_first ?? false}
@@ -3297,55 +3499,44 @@ export function QueuePage() {
           {/* Pending Queue */}
           {pendingItems.length > 0 && (
             <div>
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-3 sm:mb-4">
+              <div className="ws-q-pending flex flex-wrap items-center justify-between gap-2 mb-3 sm:mb-4">
                 <h2 className="text-base sm:text-lg font-semibold text-white flex items-center gap-2">
                   <Clock className="w-4 h-4 sm:w-5 sm:h-5 text-yellow-600 dark:text-yellow-400" />
                   {t('queue.sections.queued')}
-                  <span className="text-xs sm:text-sm font-normal text-bambu-gray">
-                    ({t('queue.itemCount', { count: pendingItems.length })})
-                  </span>
-                  <span className="hidden sm:inline text-xs text-bambu-gray ml-2" title={t('queue.reorderHint')}>
-                    {t('queue.dragToReorder')}
-                  </span>
+                  {personal ? (
+                    <span className="ws-q-count">{pendingItems.length}</span>
+                  ) : (
+                    <>
+                      <span className="text-xs sm:text-sm font-normal text-bambu-gray">
+                        ({t('queue.itemCount', { count: pendingItems.length })})
+                      </span>
+                      <span className="hidden sm:inline text-xs text-bambu-gray ml-2" title={t('queue.reorderHint')}>
+                        {t('queue.dragToReorder')}
+                      </span>
+                    </>
+                  )}
                 </h2>
-                <div className="flex items-center gap-2">
-                  <select
-                    className="px-2 sm:px-3 py-1.5 text-xs sm:text-sm bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
-                    value={pendingSortBy}
-                    onChange={(e) => setPendingSortBy(e.target.value as 'position' | 'name' | 'printer' | 'time')}
-                  >
-                    <option value="position">{t('queue.sort.byPosition')}</option>
-                    <option value="name">{t('queue.sort.byName')}</option>
-                    <option value="printer">{t('queue.sort.byPrinter')}</option>
-                    <option value="time">{t('queue.sort.bySchedule')}</option>
-                  </select>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setPendingSortAsc(!pendingSortAsc)}
-                    title={pendingSortAsc ? t('common.ascending') : t('common.descending')}
-                    className="px-2"
-                  >
-                    {pendingSortAsc ? <ArrowUp className="w-4 h-4" /> : <ArrowDown className="w-4 h-4" />}
-                  </Button>
-                </div>
+                {personal && (
+                  <div className="ws-q-totals">
+                    {pendingItems.length > 1 && pendingItems.every(item => item.print_time_seconds && item.print_time_seconds > 0) && (
+                      <span title={t('queue.summary.totalTime')}>
+                        <Timer /><span className="sr-only">{t('queue.summary.totalTime')}</span>{formatDuration(totalQueueTime)}
+                      </span>
+                    )}
+                    {pendingItems.length > 1 && pendingItems.every(item => item.filament_used_grams && item.filament_used_grams > 0) && (
+                      <span title={t('queue.summary.totalWeight')}>
+                        <Weight /><span className="sr-only">{t('queue.summary.totalWeight')}</span>{formatWeight(totalWeight, true)}
+                      </span>
+                    )}
+                    {settings?.queue_shortest_first && <span><Snail />{t('queue.sjf.shortLabel')}</span>}
+                  </div>
+                )}
+                {personal ? selectAll : sortQueue}
               </div>
 
               {/* Bulk action toolbar (now with "Group as batch") */}
-              <div className="flex flex-wrap items-center gap-2 sm:gap-3 mb-3 sm:mb-4 p-2 sm:p-3 bg-bambu-dark rounded-lg">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={handleSelectAll}
-                  className="flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm"
-                >
-                  {selectedItems.length === pendingItems.length && pendingItems.length > 0 ? (
-                    <CheckSquare className="w-4 h-4 text-bambu-green" />
-                  ) : (
-                    <Square className="w-4 h-4" />
-                  )}
-                  {selectedItems.length === pendingItems.length && pendingItems.length > 0 ? t('queue.bulkEdit.deselectAll') : t('queue.bulkEdit.selectAll')}
-                </Button>
+              <div className="ws-q-bulk flex flex-wrap items-center gap-2 sm:gap-3 mb-3 sm:mb-4 p-2 sm:p-3 bg-bambu-dark rounded-lg">
+                {!personal && selectAll}
                 {selectedItems.length > 0 && (
                   <>
                     <span className="text-xs sm:text-sm text-bambu-gray">
@@ -3421,6 +3612,7 @@ export function QueuePage() {
               >
                 <SortableContext
                   items={sortableIds}
+                  disabled={personal && (!canReorderManually || pendingItems.length < 2)}
                   strategy={verticalListSortingStrategy}
                 >
                   {activeLayout === 'position' ? (

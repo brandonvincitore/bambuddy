@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useId } from 'react';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 import { X, Keyboard, ExternalLink } from 'lucide-react';
 import { Trans, useTranslation } from 'react-i18next';
 import { Card, CardContent } from './Card';
@@ -16,6 +17,7 @@ interface SidebarItem {
 }
 
 interface KeyboardShortcutsModalProps {
+  workspace?: boolean;
   onClose: () => void;
   navItems?: NavItem[];
   sidebarItems?: SidebarItem[];
@@ -78,30 +80,31 @@ function KeyBadge({ children }: { children: string }) {
   );
 }
 
-export function KeyboardShortcutsModal({ onClose, navItems, sidebarItems }: KeyboardShortcutsModalProps) {
+export function KeyboardShortcutsModal({ onClose, navItems, sidebarItems, workspace }: KeyboardShortcutsModalProps) {
   const { t } = useTranslation();
+  const titleId = useId();
+  const dialog = useDialogFocus(true, false, onClose);
   const shortcuts = getShortcuts(sidebarItems, navItems, t);
-
-  // Close on Escape key
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  if (workspace) {
+    shortcuts[0].items.unshift({
+      keys: [/Mac|iPad|iPhone/.test(navigator.platform) ? '⌘' : 'Ctrl', 'K'],
+      description: t('workspace.findPage'), isExternal: false,
+    });
+  }
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" onClick={onClose}>
-      <Card className="w-full max-w-md" onClick={(e) => e.stopPropagation()}>
+      <Card ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
+        className="ws-shortcuts w-full max-w-md" onClick={(e) => e.stopPropagation()}>
         <CardContent className="p-0">
           {/* Header */}
           <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
             <div className="flex items-center gap-2">
               <Keyboard className="w-5 h-5 text-bambu-green" />
-              <h2 className="text-xl font-semibold text-white">{t('keyboardShortcuts.title')}</h2>
+              <h2 id={titleId} className="text-xl font-semibold text-white">{t('keyboardShortcuts.title')}</h2>
             </div>
             <button
+              aria-label={t('common.close')}
               onClick={onClose}
               className="text-bambu-gray hover:text-white transition-colors"
             >
@@ -110,7 +113,7 @@ export function KeyboardShortcutsModal({ onClose, navItems, sidebarItems }: Keyb
           </div>
 
           {/* Shortcuts List */}
-          <div className="p-4 space-y-6 max-h-[60vh] overflow-y-auto">
+          <div tabIndex={0} role="region" aria-labelledby={titleId} className="p-4 space-y-6 max-h-[60vh] overflow-y-auto">
             {shortcuts.map((section) => (
               <div key={section.category}>
                 <h3 className="text-sm font-medium text-bambu-gray mb-3">{section.category}</h3>

@@ -476,6 +476,23 @@ describe('Where an overlay is shown, by where it was opened', () => {
     );
   }
 
+  it.each(['from card', 'from sidebar'])('opens a transient fullscreen viewer on phones %s', async source => {
+    const match = window.matchMedia;
+    vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...match(query), matches: query.includes('pointer: coarse') }));
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () { this.open = false; };
+    const saved = JSON.stringify([{ id: 1, name: 'Workshop X1C', scope: 'app' }]);
+    localStorage.setItem('openEmbeddedCameras', saved);
+    render(<Harness />);
+    fireEvent.click(screen.getByText(source));
+    const viewer = await screen.findByRole('dialog', { name: 'Office P1S' }, { timeout: 4000 });
+    expect(viewer.querySelector('canvas')).toBeVisible();
+    expect(overlayCount()).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Exit fullscreen' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(localStorage.getItem('openEmbeddedCameras')).toBe(saved);
+  });
+
   it('a camera opened from a printer card stays on the Printers page, open, and is back on returning', async () => {
     render(<Harness />);
     fireEvent.click(screen.getByText('from card'));

@@ -1,0 +1,67 @@
+/* General settings put local appearance controls first, with a compact index
+   of the server settings underneath. Other categories own their layouts. */
+.ws-main .ws-settings-body { container-type: inline-size; overflow-wrap: anywhere; }
+.ws-main .ws-settings-columns { display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
+.ws-main .ws-settings-columns > div { display: contents; }
+.ws-main .ws-settings-columns > div > * { margin: 0; min-width: 0; }
+.ws-main .ws-appearance, .ws-settings-group {
+  background: var(--ws-card); border: 1px solid var(--ws-line); border-radius: 15px;
+  scroll-margin-block-start: 18px;
+}
+.ws-main .ws-appearance {
+  display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(220px, 1fr); padding: 16px;
+  align-items: center; gap: 22px; margin-bottom: 16px;
+}
+.ws-appearance .ws-styles { margin: 0; }
+.ws-appearance .ws-styles legend, .ws-appearance > div > span { color: var(--ws-text); font-weight: 630; font-size: 15px; }
+.ws-appearance > div { align-self: start; min-width: 0; }
+.ws-appearance > div > div { display: flex; gap: 5px; margin-top: 10px; padding: 4px; background: var(--ws-bg); border-radius: 12px; }
+.ws-appearance > div button {
+  padding: 6px; flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 84px;
+  align-items: center; justify-content: center; font-size: 14px; font-weight: 540; color: var(--ws-muted);
+  border-radius: 10px; border: 1px solid transparent; overflow-wrap: anywhere;
+}
+.ws-appearance > div button[aria-pressed=true] { color: var(--ws-green); background: var(--ws-tint); border-color: var(--ws-green); }
+.ws-settings-group summary {
+  display: flex; align-items: center; gap: 13px; padding: 13px 17px; cursor: pointer;
+  border-radius: 14px; list-style: none;
+}
+.ws-settings-group summary::-webkit-details-marker { display: none; }
+.ws-settings-group summary svg { width: 20px; height: 20px; color: var(--ws-muted); flex-shrink: 0; }
+.ws-settings-group summary span { flex: 1; min-width: 0; display: grid; gap: 2px; overflow-wrap: anywhere; }
+.ws-settings-group summary strong { font-weight: 610; color: var(--ws-text); font-size: 15px; }
+.ws-settings-group summary small { color: var(--ws-muted); font-size: 13px; }
+.ws-settings-group summary svg:last-child { width: 17px; }
+.ws-settings-group[open] > summary { border-bottom: 1px solid var(--ws-line); border-radius: 14px 14px 0 0; }
+.ws-settings-group[open] > summary svg:first-child { color: var(--ws-green); }
+.ws-settings-group[open] > summary svg:last-child { transform: rotate(180deg); }
+.ws-main .ws-settings-group > .app-card-content { padding: clamp(14px, 2.5cqw, 24px); }
+.ws-main .ws-settings-group .app-card-content .justify-between { gap: 14px; }
+.ws-main .ws-settings-group .app-card-content label.inline-flex { flex-shrink: 0; }
+.ws-main .ws-settings-group select { min-height: 40px; }
+.ws-main .ws-settings-group .app-card-content :is(select,input):not([type=checkbox]) { font-size: 16px; max-width: 100%; }
+.ws-main #card-sidebar-links { border: 0; box-shadow: none; }
+.ws-main #card-sidebar-links h2 { display: none; }
+.ws-main .ws-support { margin: 20px 0 0; }
+.ws-main .ws-support > div { display: flex; flex-flow: row wrap; padding: 14px; gap: 12px; }
+.ws-main .ws-support > div > div:first-child { padding: 8px; }
+.ws-main .ws-support > div > div:nth-child(2) { flex: 1 1 210px; }
+.ws-main .ws-settings-search [data-highlighted=true] { background: var(--ws-tint); }
+.ws-main .ws-settings-search input { font-size: 16px; min-height: 44px; }
+.ws-main .ws-settings-search [role=listbox] { max-height: min(46dvh, 410px); overflow-y: auto; overscroll-behavior: contain; }
+.ws-main .ws-settings-search [role=option] { min-height: 44px; }
+.ws-main .ws-settings-nav { max-height: calc(100dvh - 40px); overflow-y: auto; scrollbar-width: thin; }
+@container (max-width: 635px) {
+  .ws-main .ws-appearance { grid-template-columns: 1fr; padding: 13px; gap: 13px; }
+  .ws-appearance > div { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+  .ws-appearance > div > div { flex: 1 1 210px; margin: 0; gap: 3px; }
+  .ws-appearance > div button { min-height: 40px; font-size: 13px; padding: 4px 3px; }
+  .ws-appearance > div button svg { display: none; }
+  .ws-settings-group summary { gap: 10px; padding: 12px; }
+}
+@media (hover:hover) {
+  .ws-settings-group summary:hover, .ws-appearance button:not([aria-pressed=true]):hover { background-color: var(--ws-tint); }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .ws-settings-group > summary svg:last-child { transition: transform 150ms ease; }
+}

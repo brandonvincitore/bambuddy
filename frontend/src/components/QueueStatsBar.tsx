@@ -30,7 +30,7 @@ export function QueueStatsBar({
   ];
 
   return (
-    <div className="flex items-center gap-3 sm:gap-5 flex-wrap px-4 py-3 bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary mb-6">
+    <div className="ws-queue-summary flex items-center gap-3 sm:gap-5 flex-wrap px-4 py-3 bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary mb-6">
       {stats.map((stat, i) => (
         <div key={i} className="flex items-center gap-3">
           {i > 0 && <span className="hidden sm:block text-bambu-dark-tertiary">|</span>}

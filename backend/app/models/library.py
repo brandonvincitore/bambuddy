@@ -2,7 +2,22 @@
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, Select, String, Text, false, func, select
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Select,
+    String,
+    Text,
+    UniqueConstraint,
+    false,
+    func,
+    select,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.core.database import Base
@@ -256,6 +271,40 @@ class LibraryTag(Base):
         secondary="library_file_tags",
         back_populates="tags",
     )
+
+
+class PreparedPrint(Base):
+    """A private selection of a reviewed plate, never a scheduler input.
+
+    Retired selections keep their IDs so a late retry cannot re-publish a
+    superseded option or resurrect a submitted job.
+    """
+
+    __tablename__ = "prepared_prints"
+    __table_args__ = (
+        Index(
+            "uq_current_preparation",
+            "owner_id",
+            "printer_id",
+            "job_key",
+            unique=True,
+            sqlite_where=text("state = 'ready'"),
+            postgresql_where=text("state = 'ready'"),
+        ),
+        UniqueConstraint("owner_id", "printer_id", "job_key", "revision", "file_hash", "plate_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    printer_id: Mapped[int] = mapped_column(ForeignKey("printers.id", ondelete="CASCADE"))
+    file_id: Mapped[int] = mapped_column(ForeignKey("library_files.id", ondelete="CASCADE"), index=True)
+    file_hash: Mapped[str] = mapped_column(String(64))
+    plate_id: Mapped[int]
+    job_key: Mapped[str] = mapped_column(String(128))
+    revision: Mapped[str] = mapped_column(String(80))
+    state: Mapped[str] = mapped_column(String(16))
+    details: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
 class LibraryFileTag(Base):

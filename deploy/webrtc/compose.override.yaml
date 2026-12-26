@@ -1,0 +1,39 @@
+# For the private, bridge-networked Bambuddy 1.4.0 installation described
+# in README.md. All four mounts are staged files, not the live checkout.
+services:
+  bambuddy:
+    environment:
+      BAMBUDDY_WEBRTC: "1"
+    ports:
+      - "${BAMBUDDY_BIND_ADDRESS:?Set a private address}:8189:8189/udp"
+      - "${BAMBUDDY_BIND_ADDRESS:?Set a private address}:8189:8189/tcp"
+    volumes:
+      - ./personal/webrtc/camera.py:/app/backend/app/api/routes/camera.py:ro
+      - ./personal/webrtc/camera_webrtc.py:/app/backend/app/services/camera_webrtc.py:ro
+
+  camera-relay:
+    # Reuse the installed FFmpeg. No app entrypoint, volumes, or credentials.
+    image: ghcr.io/maziggy/bambuddy:1.4.0@sha256:8dfabc059864b353b277927d2cea31f10722b465d849857468e0ffa0f7f018e2
+    network_mode: service:bambuddy
+    depends_on:
+      bambuddy:
+        condition: service_started
+        restart: true
+    entrypoint: ["/opt/mediamtx"]
+    command: ["/opt/mediamtx.yml"]
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    environment:
+      MTX_WEBRTCADDITIONALHOSTS: "${BAMBUDDY_BIND_ADDRESS:?Set a private address}"
+    volumes:
+      - ./personal/webrtc/mediamtx:/opt/mediamtx:ro
+      - ./personal/webrtc/mediamtx.yml:/opt/mediamtx.yml:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:19997/v3/paths/list"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s

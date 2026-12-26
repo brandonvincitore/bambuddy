@@ -1,0 +1,119 @@
+.ws-glance-trigger {
+  display: flex; align-items: center; justify-content: center; gap: 9px; padding: 0 13px; min-height: 42px;
+  margin-left: auto; border-radius: 10px; color: var(--ws-muted); font-weight: 580; border: 1px solid transparent;
+}
+.ws-heading .ws-glance-trigger + .ws-customize { margin-left: 0; }
+.ws-glance-trigger:hover { background: var(--ws-card); color: var(--ws-text); border-color: var(--ws-line); }
+.ws-dialog.ws-glance {
+  --ws-edge: clamp(20px, 4vw, 90px);
+  width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0;
+  background: var(--ws-bg); font-variant-numeric: tabular-nums;
+}
+.ws-dialog.ws-glance > div {
+  display: flex; flex-direction: column; padding: 0 var(--ws-edge) max(20px, env(safe-area-inset-bottom));
+  min-height: 100%; margin-inline: auto; max-width: 2000px;
+}
+.ws-glance header {
+  margin: 0; padding-top: env(safe-area-inset-top); background-color: var(--ws-bg);
+  min-height: calc(clamp(70px, 9vh, 120px) + env(safe-area-inset-top)); font-size: clamp(20px, 2vw, 36px);
+}
+.ws-glance header button { flex: none; min-width: 46px; height: 46px; background: var(--ws-card); border: 1px solid var(--ws-line); }
+.ws-glance header h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ws-monitor, .ws-glance-main, .ws-glance-values, .ws-glance-summary { display: grid; align-items: center; gap: var(--ws-edge); }
+.ws-monitor { flex: 1; align-content: center; padding-block: 12px; }
+.ws-glance-main { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
+.ws-glance-main > .ws-stream {
+  position: relative; width: 100%; margin: 0; border-radius: clamp(14px, 2vw, 30px);
+  aspect-ratio: 16/9; max-height: 55dvh; min-height: 0;
+}
+.ws-glance-summary { gap: clamp(12px, 3vh, 42px); justify-items: stretch; min-width: 0; }
+.ws-glance-summary > p, .ws-glance-spool, .ws-glance-values dt { display: flex; align-items: center; gap: .44em; }
+.ws-glance-summary > p { font-weight: 600; letter-spacing: -.025em; color: var(--ws-green); font-size: clamp(20px, 2.4vw, 44px); }
+.ws-glance-summary .ws-attention { color: var(--ws-amber); }
+.ws-glance .ws-job-details { font-size: clamp(17px, 2vw, 38px); gap: clamp(12px, 2.3vh, 36px); }
+.ws-glance .ws-job-details h2 {
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  font-size: clamp(28px, 3.6vw, 72px); font-weight: 660; letter-spacing: -.045em; line-height: 1.08; overflow-wrap: anywhere;
+}
+.ws-glance .ws-job-details strong { color: var(--ws-text); font-size: clamp(82px, min(12vw, 18vh), 220px); font-weight: 650; line-height: 1; letter-spacing: -.075em; }
+.ws-glance .ws-job-details progress { height: clamp(10px, 1.2vw, 20px); accent-color: var(--ws-meter); width: 100%; }
+.ws-glance .ws-layer-count { color: var(--ws-muted); }
+.ws-glance .ws-times { gap: 6px 16px; }
+.ws-glance .ws-glance-summary svg { width: 1em; height: 1em; }
+.ws-glance-spool { font-size: clamp(16px, 1.6vw, 33px); flex-wrap: wrap; color: var(--ws-muted); }
+.ws-glance-spool i { width: .78em; height: .78em; border: 1px solid var(--ws-line); border-radius: 50%; }
+.ws-glance-spool strong { color: var(--ws-text); overflow-wrap: anywhere; }
+.ws-glance-values { grid-template-columns: repeat(auto-fit,minmax(min(440px,100%),1fr)); gap: 14px; align-items: stretch; }
+.ws-glance-values dl {
+  display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+  background: var(--ws-card); padding: clamp(16px,2vw,42px) 0; border: 1px solid var(--ws-line);
+  border-radius: clamp(16px,1.5vw,28px); text-align: center;
+}
+.ws-glance-values dl > div { display: flex; flex-direction: column; gap: 6px; justify-content: center; padding: 0 5px; min-width: 0; }
+.ws-glance-values dl > div + div { border-left: 1px solid var(--ws-line); }
+.ws-glance-values dt { font-size: clamp(13px,1.05vw,21px); color: var(--ws-muted); justify-content: center; line-height: 1.2; text-wrap: balance; overflow-wrap: anywhere; }
+.ws-glance-values dt svg { width: 1em; height: 1em; }
+.ws-glance-values dd { letter-spacing: -.04em; font-size: clamp(23px, 2.75vw, 56px); font-weight: 640; line-height: 1.1; }
+.ws-glance-values dd + dd { font-size: clamp(12px,1.1vw,20px); color: var(--ws-muted); font-weight: 500; letter-spacing: 0; }
+.ws-monitor[data-camera=false] .ws-glance-main { grid-template-columns: minmax(0,1fr); width: min(100%, 840px); margin: auto; }
+.ws-monitor[data-camera=false] .ws-glance-summary { text-align: center; }
+.ws-monitor[data-camera=false] :is(.ws-glance-summary > p, .ws-layer-count, .ws-glance-spool) { justify-content: center; }
+.ws-monitor[data-camera=false] .ws-times { justify-content: center; gap: 1.2em; }
+@media (max-width: 1099px) {
+  .ws-glance-trigger { padding: 0; flex: 0 0 42px; border-color: var(--ws-line); background: var(--ws-card); color: var(--ws-text); }
+  .ws-glance-trigger > span { display: none; }
+  .ws-glance-values dl { padding-block: 15px; }
+  .ws-glance-values dt svg { display: none; }
+}
+@media (max-width: 760px), (orientation: portrait) {
+  .ws-glance-main { grid-template-columns: minmax(0,1fr); }
+  .ws-glance-summary { gap: 10px; }
+  .ws-glance .ws-job-details {
+    grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 9px 15px;
+  }
+  .ws-glance .ws-job-details > h2 { font-size: clamp(22px, 5.75vw, 44px); }
+  .ws-glance .ws-job-details strong { grid-column: 2; grid-row: 1/3; font-size: clamp(46px,14vw,112px); }
+  .ws-glance .ws-job-details .ws-layer-count { grid-area: 2/1; white-space: normal; font-size: clamp(15px, 3vw, 28px); }
+  .ws-glance .ws-job-details :is(progress, .ws-times) { grid-column: 1/-1; }
+  .ws-glance-main .ws-stream { max-height: 40dvh; }
+  .ws-monitor[data-camera=false] .ws-glance-summary { text-align: left; }
+}
+@media (max-width: 760px) {
+  .ws-heading > :is(h1, select) { flex-shrink: 1; min-width: 0; }
+  .ws-heading .ws-glance-trigger { margin-right: -4px; }
+  .ws-heading > span { max-width: 25%; overflow-wrap: anywhere; }
+  .ws-dialog.ws-glance { --ws-edge: 15px; }
+  .ws-glance-values { gap: 8px; }
+  .ws-glance-values dt { font-size: 12px; }
+  .ws-glance-values dd + dd { font-size: 11px; }
+  .ws-glance-values dd { font-size: clamp(19px,5.5vw,28px); }
+  .ws-glance-values dl { padding: 12px 0; }
+  .ws-glance-values dl > div { padding-inline: 3px; }
+  .ws-glance header { min-height: calc(60px + env(safe-area-inset-top)); }
+}
+@media (max-width: 760px) {
+  .ws-heading > span { flex-shrink: 0; }
+  .ws-glance .ws-job-details .ws-layer-count svg { display: inline-block; }
+  .ws-glance .ws-monitor { align-content: space-evenly; }
+  .ws-glance-main { gap: clamp(12px, 3vh, 36px); }
+}
+@media (max-width: 360px) {
+  .ws-heading > :is(h1,select) { font-size: 16px; }
+  .ws-heading > span { font-size: 11px; }
+  .ws-shell .ws-heading { gap: 7px; }
+}
+@media (min-width: 740px) and (max-height: 570px) {
+  .ws-dialog.ws-glance { --ws-edge: 15px; }
+  .ws-glance header { min-height: 49px; }
+  .ws-glance .ws-monitor { gap: 12px; padding: 0; }
+  .ws-glance-summary, .ws-glance .ws-job-details { gap: 6px; }
+  .ws-glance-summary > p, .ws-glance-spool, .ws-glance .ws-job-details { font-size: 15px; }
+  .ws-glance .ws-job-details strong { font-size: 13vh; }
+  .ws-glance .ws-job-details h2 { font-size: 22px; }
+  .ws-glance-values { grid-template-columns: 1fr 1fr; gap: 6px; }
+  .ws-glance-values dl { padding-block: 9px; }
+  .ws-glance-values dl > div { gap: 3px; }
+  .ws-glance-values dt { font-size: 12px; }
+  .ws-glance-values dd { font-size: 18px; }
+  .ws-glance-values dd + dd { font-size: 11px; }
+}
