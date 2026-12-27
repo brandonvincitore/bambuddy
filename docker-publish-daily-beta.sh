@@ -1,5 +1,6 @@
 #!/bin/bash
 # Daily beta build: build Docker image, push to registries, create/update GitHub prerelease
+# For a local cached rehearsal without publishing, run scripts/check-beta.sh [--both].
 #
 # Usage:
 #   ./docker-publish-daily-beta.sh [--parallel] [--ghcr-only] [--dockerhub-only] [--skip-release]
