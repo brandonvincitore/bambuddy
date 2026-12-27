@@ -15,9 +15,10 @@ import sys
 import tempfile
 import zipfile
 import zlib
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Lock
 from typing import Literal
 from xml.etree.ElementTree import Element
 
@@ -88,17 +89,43 @@ def _settings(zf: zipfile.ZipFile) -> Element | None:
     return read_model_settings(zf) if MODEL_SETTINGS_PATH in zf.namelist() else None
 
 
+# Bound both the number of files and the data retained per file. ZIP reads
+# happen outside the lock so an unrelated lookup never waits on a slow disk.
+_Revision = tuple[str, int, int, int, int, int]
+_catalogs: OrderedDict[_Revision, dict[int, set[str]]] = OrderedDict()
+_catalog_lock = Lock()
+_MAX_CATALOGS = 128
+
+
+def _revision(path: Path) -> _Revision:
+    stat = path.stat()
+    return str(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
 def peek_preview_plates(path: Path) -> dict[int, set[str]]:
-    """Read the directory and small settings only. No mesh or G-code inflation."""
+    """Read the directory and small settings once per unchanged archive."""
     try:
-        if path.stat().st_size > _MAX_ARCHIVE_BYTES:
+        revision = _revision(path)
+        if revision[3] > _MAX_ARCHIVE_BYTES:
             return {}
+        with _catalog_lock:
+            if cached := _catalogs.get(revision):
+                _catalogs.move_to_end(revision)
+                return {index: kinds.copy() for index, kinds in cached.items()}
         with zipfile.ZipFile(path) as zf:
             _check_zip(zf)
             try:
-                return _catalog(zf, _settings(zf))
+                plates = _catalog(zf, _settings(zf))
             except _BAD_FILE:
                 return _catalog(zf, None)
+        if revision != _revision(path):
+            return {}
+        if 0 < len(plates) <= 64:
+            with _catalog_lock:
+                _catalogs[revision] = {index: kinds.copy() for index, kinds in plates.items()}
+                if len(_catalogs) > _MAX_CATALOGS:
+                    _catalogs.popitem(last=False)
+        return plates
     except (*_BAD_FILE, OSError):
         return {}
 
@@ -263,8 +290,7 @@ def _worker(path: Path, plate_id: int | None) -> None:
 
 
 def _cache_path(path: Path, plate_id: int | None, cache_dir: Path) -> Path:
-    stat = path.stat()
-    revision = (str(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, plate_id)
+    revision = (*_revision(path), plate_id)
     key = hashlib.sha256(repr(revision).encode()).hexdigest()
     return cache_dir / f"preview-v1-{key}.glb.gz"
 
