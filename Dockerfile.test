@@ -52,10 +52,8 @@ HEALTHCHECK NONE
 # -v dropped: 5300+ "PASSED foo::bar" lines per worker eat noticeable
 # stdout I/O time and clutter test_docker.sh output. --tb=short still
 # gives full failure tracebacks when something breaks.
-# -n 30: the test host's worker count. Not -n auto (with psutil installed
-# that counts physical cores only, 16) nor -n logical (the Docker host's 32
-# CPUs, more than this machine is meant to use).
-CMD ["pytest", "backend/tests/", "--tb=short", "-p", "no:cacheprovider", "-n", "30"]
+ENV BAMBUDDY_TEST_WORKERS=4 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+CMD ["sh", "-c", "exec pytest backend/tests/ --tb=short -p no:cacheprovider -n \"$BAMBUDDY_TEST_WORKERS\""]
 
 # -------------------------------------------
 # Frontend test stage
