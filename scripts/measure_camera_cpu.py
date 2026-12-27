@@ -1,7 +1,7 @@
 """Sample selected local FFmpeg workers without reading URLs or process arguments.
 
-Linux only. Run for the same duration per scenario, with and without the
-experimental JPEG cadence. Supply the source and any active profile PIDs.
+Linux only. Use the same duration and viewer profiles when comparing builds.
+Supply the source and any active profile PIDs.
 Use no PIDs for the zero-viewer baseline if there is no active source.
 """
 
