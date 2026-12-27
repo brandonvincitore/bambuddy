@@ -5,12 +5,13 @@ import hashlib
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -86,7 +87,7 @@ class PreparedResponse(Preparation):
 
 def _response(row: PreparedPrint) -> PreparedResponse:
     return PreparedResponse(
-        id=row.id,
+        id=UUID(row.id),
         created_at=row.created_at.replace(tzinfo=timezone.utc),
         **{k: getattr(row, k) for k in _FIELDS},
         **row.details,
@@ -201,7 +202,8 @@ async def prepare_print(
     if data.source_file_id is not None:
         source = await db.scalar(LibraryFile.active().where(LibraryFile.id == data.source_file_id))
         if not source or (
-            source.created_by_id != owner_id and not actor.has_permission(Permission.LIBRARY_READ_ALL.value)
+            source.created_by_id != owner_id
+            and (actor is None or not actor.has_permission(Permission.LIBRARY_READ_ALL.value))
         ):
             raise HTTPException(404, "Source file not found")
     await _validate(data, file, printer)
@@ -251,7 +253,7 @@ async def _retire(db: AsyncSession, row: PreparedPrint, state: str) -> None:
     result = await db.execute(
         update(PreparedPrint).where(PreparedPrint.id == row.id, PreparedPrint.state == "ready").values(state=state)
     )
-    if result.rowcount != 1:
+    if cast(CursorResult, result).rowcount != 1:
         raise HTTPException(409, _STALE)
 
 

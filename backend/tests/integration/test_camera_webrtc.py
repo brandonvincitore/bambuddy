@@ -215,7 +215,8 @@ async def remux(monkeypatch):
 
     def terminate():
         process.returncode = 0
-        process.stdout.feed_eof()
+        if process.stdout is not None:
+            process.stdout.feed_eof()
         process.stderr.feed_eof()
 
     process.terminate.side_effect = process.kill.side_effect = terminate
@@ -264,7 +265,9 @@ async def test_video_copies_local_track_and_shares_printer_with_mjpeg(async_clie
     assert args[-3:] == ("-f", "mp4", "pipe:1")
 
 
-@pytest.mark.parametrize("failure", ["missing_ffmpeg", "invalid_source", "offline", "spawn", "redirect", "empty"])
+@pytest.mark.parametrize(
+    "failure", ["missing_ffmpeg", "invalid_source", "offline", "spawn", "missing_stdout", "redirect", "empty"]
+)
 async def test_video_start_failure_does_not_send_media_or_leave_a_subscription(
     async_client, source, relay, remux, monkeypatch, failure
 ):
@@ -284,7 +287,10 @@ async def test_video_start_failure_does_not_send_media_or_leave_a_subscription(
     elif failure == "redirect":
         remux.return_value.stderr.feed_data(b"Redirecting to rtsp://example.invalid/other\n")
         remux.return_value.stdout.feed_data(b"rejected")
-    remux.return_value.stdout.feed_eof()
+    if failure == "missing_stdout":
+        remux.return_value.stdout = None
+    else:
+        remux.return_value.stdout.feed_eof()
     response = await async_client.post(f"/api/v1/printers/{printer.id}/camera/video")
     assert response.status_code == 503
     assert not camera_fanout.get_subscriber_count(f"printer-{printer.id}")
@@ -297,6 +303,8 @@ async def test_video_start_failure_does_not_send_media_or_leave_a_subscription(
         remux.assert_not_awaited()
     if failure == "redirect":
         remux.return_value.kill.assert_called_once()
+    if failure == "missing_stdout":
+        remux.return_value.terminate.assert_called_once()
 
 
 async def test_video_disconnect_while_waiting_for_a_valid_frame(source, relay, remux, monkeypatch):

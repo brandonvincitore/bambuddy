@@ -138,7 +138,7 @@ def _requests(owner: int, scope: PrinterScope):
     return q if clause is None else q.where(clause)
 
 
-async def _find(db, owner, scope, request_id):
+async def _find(db, owner, scope, request_id) -> MakeRequest:
     row = await db.scalar(_requests(owner, scope).where(MakeRequest.id == str(request_id)))
     if not row:
         raise HTTPException(404, "Request not found")
@@ -149,7 +149,7 @@ def _now():
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-async def _change(db, row, expected_event, allowed, **values):
+async def _change(db, row: MakeRequest, expected_event, allowed, **values) -> MakeRequest:
     # A late callback or two tabs answering at once must never resurrect an old turn.
     if row.status not in allowed or str(expected_event) != row.event_id:
         raise HTTPException(409, _STALE)
@@ -169,7 +169,7 @@ async def _change(db, row, expected_event, allowed, **values):
     return row
 
 
-@router.get("")
+@router.get("", response_model=list[Receipt])
 async def list_requests(
     db: DB,
     printer_id: int | None = None,
@@ -178,7 +178,7 @@ async def list_requests(
     summary: bool = False,
     actor: Actor = RequestActor,
     scope: PrinterScope = RequestPrinterScope,
-) -> list[Receipt]:
+) -> list[MakeRequest]:
     if actor is None or not _CONFIG.is_file():
         return []
     query = _requests(_owner(actor), scope)
@@ -200,17 +200,17 @@ async def list_requests(
     return list(await db.scalars(page))
 
 
-@router.get("/{request_id}")
+@router.get("/{request_id}", response_model=Receipt)
 async def get_request(
     request_id: UUID, db: DB, actor: Actor = RequestActor, scope: PrinterScope = RequestPrinterScope
-) -> Receipt:
+) -> MakeRequest:
     return await _find(db, _owner(actor), scope, request_id)
 
 
-@router.post("")
+@router.post("", response_model=Receipt)
 async def create_request(
     data: NewRequest, db: DB, actor: Actor = RequestActor, scope: PrinterScope = RequestPrinterScope
-) -> Receipt:
+) -> MakeRequest:
     owner = _owner(actor)
     scope.ensure(data.printer_id)
     printer = await db.get(Printer, data.printer_id)
@@ -231,10 +231,10 @@ async def create_request(
     return row
 
 
-@router.post("/{request_id}/progress")
+@router.post("/{request_id}/progress", response_model=Receipt)
 async def progress(
     request_id: UUID, data: Progress, db: DB, actor: Actor = RequestActor, scope: PrinterScope = RequestPrinterScope
-) -> Receipt:
+) -> MakeRequest:
     row = await _find(db, _owner(actor), scope, request_id)
     if data.environment_id != connection().environment_id or (
         row.status == "working" and row.thread_id != data.thread_id
@@ -250,10 +250,10 @@ async def progress(
     )
 
 
-@router.post("/{request_id}/reply")
+@router.post("/{request_id}/reply", response_model=Receipt)
 async def reply(
     request_id: UUID, data: Reply, db: DB, actor: Actor = RequestActor, scope: PrinterScope = RequestPrinterScope
-) -> Receipt:
+) -> MakeRequest:
     row = await _find(db, _owner(actor), scope, request_id)
     if len(row.answers) >= 32:
         raise HTTPException(409, "Continue this project in T3")
@@ -270,10 +270,10 @@ async def reply(
     )
 
 
-@router.post("/{request_id}/retry")
+@router.post("/{request_id}/retry", response_model=Receipt)
 async def retry(
     request_id: UUID, data: Event, db: DB, actor: Actor = RequestActor, scope: PrinterScope = RequestPrinterScope
-) -> Receipt:
+) -> MakeRequest:
     row = await _find(db, _owner(actor), scope, request_id)
     if row.status != "failed" and row.updated_at > _now() - timedelta(minutes=30):
         raise HTTPException(409, "Preparation is still in progress")
@@ -289,10 +289,10 @@ async def retry(
     )
 
 
-@router.post("/{request_id}/cancel")
+@router.post("/{request_id}/cancel", response_model=Receipt)
 async def cancel(
     request_id: UUID, data: Event, db: DB, actor: Actor = RequestActor, scope: PrinterScope = RequestPrinterScope
-) -> Receipt:
+) -> MakeRequest:
     row = await _find(db, _owner(actor), scope, request_id)
     return await _change(
         db,

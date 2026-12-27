@@ -72,6 +72,9 @@ async def test_home_history_keeps_only_latest_visible_result(db_session, printer
     latest.feedback = {"rating": "great", "updated_at": "2026-01-10T00:00:00Z"}
     await db.flush()
     assert await read() == []
+    [detail] = await read(False)
+    rated = next(item for item in detail.attempts if str(item.id) == latest.id)
+    assert rated.feedback.rating == "great"
 
 
 async def test_home_inbox_retains_questions_latest_failure_and_ready_handoff(

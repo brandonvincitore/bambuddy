@@ -207,8 +207,12 @@ async def test_make_private_delivery_reply_and_handoff(connected, async_client, 
     assert response.status_code == 200, response.text
     request = response.json()
     assert request["status"] == "waiting"
+    assert "owner_id" not in request
+    assert request["created_at"].endswith("Z") and request["updated_at"].endswith("Z")
     rid = request["id"]
     path = REQUESTS + "/" + rid
+    assert (await client.get(path, headers=user)).json() == request
+    assert (await client.get(REQUESTS, headers=user)).json() == [request]
     event = {"event_id": request["event_id"]}
     for h in (user, agent, {}):
         assert (await client.get(DELIVERY, headers=h)).status_code == 401

@@ -1362,6 +1362,7 @@ async def _fragmented_video(
         source = asyncio.create_task(camera_webrtc.watch_source(broadcaster, queue))
         # A disconnect during process creation must not strand a subprocess
         # before its handle is available to the cleanup stack.
+        process = tail = None
         with anyio.CancelScope(shield=True):
             process = await asyncio.create_subprocess_exec(
                 ffmpeg,
@@ -1377,7 +1378,8 @@ async def _fragmented_video(
             stack.push_async_callback(tail.aclose)
             stack.push_async_callback(_terminate_ffmpeg, process)
 
-        assert process.stdout is not None
+        if process is None or tail is None or process.stdout is None:
+            return
         while not broadcaster.stopped:
             read = asyncio.create_task(process.stdout.read(65536))
             await asyncio.wait((source, read), timeout=8, return_when=asyncio.FIRST_COMPLETED)
@@ -1395,7 +1397,7 @@ async def _fragmented_video(
         logger.warning("Camera video relay unavailable for printer %s", printer.id)
     finally:
         with anyio.CancelScope(shield=True):
-            tasks = [task for task in (source, read) if task is not None]
+            tasks: list[asyncio.Task[bytes | None]] = [task for task in (source, read) if task is not None]
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

@@ -1,5 +1,6 @@
 """Revision history is private to the person who prepared the plate."""
 
+from collections.abc import AsyncIterator, Mapping
 from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
@@ -11,7 +12,7 @@ from sqlalchemy.orm import load_only
 
 from backend.app.api.routes.prepared_prints import PreparedResponse, _owner, _response
 from backend.app.api.routes.workshop_make import DB, Actor
-from backend.app.core.auth import RequestActor, RequestPrinterScope, require_ownership_permission
+from backend.app.core.auth import ApiKeyActor, RequestActor, RequestPrinterScope, require_ownership_permission
 from backend.app.core.permissions import Permission
 from backend.app.core.printer_scope import PrinterScope
 from backend.app.models.archive import PrintArchive
@@ -74,7 +75,15 @@ def _revisions(owner, scope):
     return query if clause is None else query.where(clause)
 
 
-async def _attempts(db, actor, scope, rows, attempt_id=None, *, summary=False):
+async def _attempts(
+    db: DB,
+    actor: User | ApiKeyActor,
+    scope: PrinterScope,
+    rows: Mapping[str, PreparedPrint | Revision],
+    attempt_id: UUID | None = None,
+    *,
+    summary: bool = False,
+) -> AsyncIterator[tuple[WorkshopAttempt, Attempt]]:
     query = (
         select(WorkshopAttempt, PrintQueueItem, PrintLogEntry, PrintArchive)
         .outerjoin(PrintQueueItem, PrintQueueItem.id == WorkshopAttempt.queue_id)
@@ -127,7 +136,7 @@ async def _attempts(db, actor, scope, rows, attempt_id=None, *, summary=False):
                 yield (
                     record,
                     Attempt(
-                        id=record.id,
+                        id=UUID(record.id),
                         queue_id=None,
                         archive_id=None,
                         created_at=record.created_at.replace(tzinfo=timezone.utc),
@@ -156,7 +165,7 @@ async def _attempts(db, actor, scope, rows, attempt_id=None, *, summary=False):
         yield (
             record,
             Attempt(
-                id=record.id,
+                id=UUID(record.id),
                 queue_id=queue.id if queue else None,
                 archive_id=archive.id if archive else None,
                 created_at=record.created_at.replace(tzinfo=timezone.utc),
@@ -166,7 +175,7 @@ async def _attempts(db, actor, scope, rows, attempt_id=None, *, summary=False):
                 seconds=run.duration_seconds if run and not run.duration_unmeasured else None,
                 failure=run.failure_reason if run else None,
                 photos=photos,
-                feedback=record.feedback,
+                feedback=Feedback.model_validate(record.feedback) if record.feedback is not None else None,
             ),
         )
 
