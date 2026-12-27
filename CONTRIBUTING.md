@@ -364,9 +364,29 @@ The easiest way to run tests is with the provided scripts in the project root:
 ./test_security.sh    # Security scans (bandit, pip-audit, npm-audit)
 ```
 
-`test_docker.sh` supports flags like `--backend-only`, `--skip-integration`, `--fresh` — run with `--help` for details.
+The default Docker run tests the complete backend suite once, then checks
+the running service with a fresh database on a private Compose network.
+Use `./test_docker.sh --live-only` for just the build, imports and live probes.
+`--integration-only` retains the in-process integration subset as well.
+Use `--compare-integration` during rollout to run that subset after the full
+suite. Any failing command fails the run. See `--help` for the other modes.
 
-`test_security.sh` runs fast scans by default. Use `--full` for the complete suite (CodeQL, Trivy, etc.) or specify individual scans like `./test_security.sh bandit codeql`.
+The runner prints a unique project name and a private run directory under
+`${XDG_STATE_HOME:-$HOME/.local/state}/bambuddy/docker`. Keep the runner alive
+in your terminal multiplexer or local job runner. From another terminal use
+`docker compose -p PROJECT -f docker-compose.test.yml ps -a` and
+`docker logs -f CONTAINER_ID` with the saved ID to follow a job. Closing
+that observer leaves the original run alone. Inspect the exit file before
+retrying. Only the original project and its disposable volumes are removed.
+The local log directories can be deleted after review.
+
+Use `BAMBUDDY_TEST_WORKERS` to adjust the four backend workers. The frontend
+container forwards `BAMBUDDY_VITEST_WORKERS` to Vitest configuration.
+`test_security.sh` runs fast scans by default. Use `--full` for all scans
+or select individual scans such as `./test_security.sh bandit codeql`.
+CodeQL defaults to one thread per language. Set `BAMBUDDY_CODEQL_THREADS`
+to a positive integer to tune it. The full local pipeline hands the
+smoke-tested image ID to Trivy. Standalone image scans build a fresh target.
 
 ### Running Tests Individually
 

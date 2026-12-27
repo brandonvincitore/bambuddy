@@ -44,7 +44,9 @@ NC='\033[0m'
 
 # ── Temp directory for scan output ───────────────────────────────────────
 
-WORK_DIR=$(mktemp -d)
+threads=${BAMBUDDY_CODEQL_THREADS:-1}
+[[ $threads =~ ^[1-9][0-9]*$ ]] || { echo "Invalid BAMBUDDY_CODEQL_THREADS" >&2; exit 2; }
+WORK_DIR=$(mktemp -d) || exit 1
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 # Parallel job tracking
@@ -122,50 +124,56 @@ scan_bandit() {
 }
 
 scan_codeql_python() {
-    local sarif="$PROJECT_ROOT/codeql-python-results.sarif"
+    local sarif="$WORK_DIR/codeql-python-results.sarif"
     if ! has_codeql; then
         echo "SKIP: CodeQL CLI not installed. Install: gh extension install github/gh-codeql"
         return 2
     fi
     echo "Creating database..."
-    gh codeql database create --overwrite --language=python --threads=0 /tmp/bambuddy-codeql-python &>/dev/null
+    gh codeql database create --overwrite --language=python --threads="$threads" "$WORK_DIR/codeql-python" &>/dev/null || return 1
     echo "Analyzing..."
-    gh codeql database analyze /tmp/bambuddy-codeql-python \
+    gh codeql database analyze "$WORK_DIR/codeql-python" \
         "$PROJECT_ROOT/.codeql/python-bambuddy.qls" \
-        --threads=0 --format=sarifv2.1.0 --output="$sarif" &>/dev/null
+        --threads="$threads" --format=sarifv2.1.0 --output="$sarif" &>/dev/null || return 1
     echo ""
+    # Only publish a completed report. Parse this run's private copy.
+    cp "$sarif" "$PROJECT_ROOT/${sarif##*/}" || return 1
     parse_sarif "$sarif"
 }
 
 scan_codeql_js() {
-    local sarif="$PROJECT_ROOT/codeql-javascript-results.sarif"
+    local sarif="$WORK_DIR/codeql-javascript-results.sarif"
     if ! has_codeql; then
         echo "SKIP: CodeQL CLI not installed."
         return 2
     fi
     echo "Creating database..."
-    gh codeql database create --overwrite --language=javascript --source-root=frontend --threads=0 /tmp/bambuddy-codeql-javascript &>/dev/null
+    gh codeql database create --overwrite --language=javascript --source-root=frontend --threads="$threads" "$WORK_DIR/codeql-javascript" &>/dev/null || return 1
     echo "Analyzing..."
-    gh codeql database analyze /tmp/bambuddy-codeql-javascript \
+    gh codeql database analyze "$WORK_DIR/codeql-javascript" \
         "$PROJECT_ROOT/.codeql/javascript-bambuddy.qls" \
-        --threads=0 --format=sarifv2.1.0 --output="$sarif" &>/dev/null
+        --threads="$threads" --format=sarifv2.1.0 --output="$sarif" &>/dev/null || return 1
     echo ""
+    # Only publish a completed report. Parse this run's private copy.
+    cp "$sarif" "$PROJECT_ROOT/${sarif##*/}" || return 1
     parse_sarif "$sarif"
 }
 
 scan_codeql_actions() {
-    local sarif="$PROJECT_ROOT/codeql-actions-results.sarif"
+    local sarif="$WORK_DIR/codeql-actions-results.sarif"
     if ! has_codeql; then
         echo "SKIP: CodeQL CLI not installed."
         return 2
     fi
     echo "Creating database..."
-    gh codeql database create --overwrite --language=actions --threads=0 /tmp/bambuddy-codeql-actions &>/dev/null
+    gh codeql database create --overwrite --language=actions --threads="$threads" "$WORK_DIR/codeql-actions" &>/dev/null || return 1
     echo "Analyzing..."
-    gh codeql database analyze /tmp/bambuddy-codeql-actions \
+    gh codeql database analyze "$WORK_DIR/codeql-actions" \
         codeql/actions-queries \
-        --threads=0 --format=sarifv2.1.0 --output="$sarif" &>/dev/null
+        --threads="$threads" --format=sarifv2.1.0 --output="$sarif" &>/dev/null || return 1
     echo ""
+    # Only publish a completed report. Parse this run's private copy.
+    cp "$sarif" "$PROJECT_ROOT/${sarif##*/}" || return 1
     parse_sarif "$sarif"
 }
 
@@ -178,10 +186,18 @@ scan_trivy_image() {
         echo "SKIP: 'docker' not found."
         return 2
     fi
-    echo "Building Docker image..."
-    docker build -t bambuddy:security-scan . 2>&1
-    echo ""
-    trivy image --severity CRITICAL,HIGH,MEDIUM bambuddy:security-scan 2>&1
+    local image=${BAMBUDDY_TESTED_IMAGE_ID:-}
+    if [[ -z $image ]]; then
+        scripts/build-test-image.sh "bambuddy:security-scan-$$" || return 1
+        image=$(docker image inspect --format '{{.Id}}' "bambuddy:security-scan-$$") || return 1
+    fi
+    [[ $image =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+    trivy image --image-src docker --severity CRITICAL,HIGH,MEDIUM "$image" 2>&1
+    local result=$?
+    if [[ -z ${BAMBUDDY_TESTED_IMAGE_ID:-} ]]; then
+        docker image rm "bambuddy:security-scan-$$" >/dev/null || true
+    fi
+    return "$result"
 }
 
 scan_trivy_config() {
@@ -322,6 +338,8 @@ print_summary() {
         [ ! -f "$log" ] && continue
 
         local status="${RESULTS[$name]}"
+        # Output was streamed above. Only replay failures for diagnosis.
+        [[ "$status" = FAIL ]] || continue
         local status_color
 
         case "$status" in
