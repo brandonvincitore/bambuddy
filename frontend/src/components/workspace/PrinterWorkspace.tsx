@@ -183,7 +183,10 @@ export function PrinterWorkspace(props: WorkspaceProps) {
     gcTime: 0,
     refetchOnWindowFocus: true,
     // Older installations do not expose the optional handoff endpoint.
-    refetchInterval: ({ state: { error } }) => error instanceof ApiError && [403, 404].includes(error.status) ? false : 20_000,
+    refetchInterval: ({ state: { error, data } }) => {
+      if (error instanceof ApiError && [401, 403, 404].includes(error.status)) return false;
+      return canMake && !making && data?.length === 0 ? 60_000 : 20_000;
+    },
   });
   const drafts = canReview && prepared.isSuccess && Array.isArray(prepared.data)
     ? prepared.data.filter(item => item.printer_id === printer.id) : [];
