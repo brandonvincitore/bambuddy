@@ -85,6 +85,7 @@ export default defineConfig({
     workshopManifest(),
   ],
   build: {
+    reportCompressedSize: process.env.BAMBUDDY_SCRATCH_BUILD !== '1',
     outDir: '../static',
     emptyOutDir: true,
     chunkSizeWarningLimit: 3000,

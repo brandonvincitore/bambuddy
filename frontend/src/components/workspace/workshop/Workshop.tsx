@@ -17,16 +17,16 @@ type Screen = { tab: 'new' } | { tab: 'requests'; id?: string } | { tab: 'histor
 
 function useWorkshopPages<T extends { printer_id: number; id: string }>(
   name: string, userId: number, printerId: number, load: (printerId: number, offset: number) => Promise<T[]>,
-  interval: number, enabled = true,
+  interval: number, open: boolean, enabled = true,
 ) {
-  const key = [name, userId, printerId];
+  const key = [name, userId, printerId, open ? 'detail' : 'summary'];
   const query = useInfiniteQuery({
     queryKey: key,
     queryFn: ({ pageParam }) => load(printerId, pageParam),
     initialPageParam: 0,
-    getNextPageParam: (last, pages) => last.length === workshopPageSize ? pages.length * workshopPageSize : undefined,
+    getNextPageParam: (last, pages) => open && last.length === workshopPageSize ? pages.length * workshopPageSize : undefined,
     enabled, retry: false, gcTime: 0,
-    refetchInterval: ({ state: { error } }) => error instanceof ApiError && [403, 404].includes(error.status) ? false : interval,
+    refetchInterval: ({ state: { error } }) => error instanceof ApiError && [401, 403, 404].includes(error.status) ? false : interval,
   });
   const items = useMemo(() => {
     const seen = new Set<string>();
@@ -51,8 +51,10 @@ export function Workshop({ open, setOpen, printer, userId, active, canReview, ca
   const [screen, setScreen] = useState<Screen>({ tab: 'new' });
   const [prompt, setPrompt] = useState('');
   const [dismissed, setDismissed] = useState<string>();
-  const requests = useWorkshopPages('make-requests', userId, printer.id, api.getMakeRequests, open ? 8_000 : 20_000);
-  const history = useWorkshopPages('workshop-history', userId, printer.id, api.getWorkshopHistory, open ? 20_000 : 60_000, canRead);
+  const requests = useWorkshopPages('make-requests', userId, printer.id,
+    (id, offset) => api.getMakeRequests(id, offset, !open), open ? 8_000 : 20_000, open);
+  const history = useWorkshopPages('workshop-history', userId, printer.id,
+    (id, offset) => api.getWorkshopHistory(id, offset, undefined, !open), open ? 20_000 : 60_000, open, canRead);
   const jobs = useMemo(() => groupRevisions(history.items), [history.items]);
   const latest = useMemo(() => latestResult(history.items), [history.items]);
   const pending = requests.items.filter(isOpen);
@@ -66,7 +68,7 @@ export function Workshop({ open, setOpen, printer, userId, active, canReview, ca
       void client.invalidateQueries({ queryKey: ['prepared-prints', userId] });
       void client.invalidateQueries({ queryKey: ['workshop-history', userId, printer.id] });
     }
-    previous.current = ready;
+    if (ready) previous.current = ready;
   }, [ready, userId, printer.id, client]);
 
   useEffect(() => {
@@ -108,7 +110,7 @@ export function Workshop({ open, setOpen, printer, userId, active, canReview, ca
       setPrompt('');
       setScreen(current => current.tab === 'new' ? { tab: 'requests', id: item.id } : current);
     },
-    onSettled: () => { void client.invalidateQueries({ queryKey: requests.key }); },
+    onSettled: () => { void client.invalidateQueries({ queryKey: ['make-requests', userId, printer.id] }); },
   });
   const request = screen.tab === 'requests' && requests.items.find(item => item.id === screen.id);
   const revisions = screen.tab === 'history' && jobs.find(group => group.some(item => item.id === screen.id));
