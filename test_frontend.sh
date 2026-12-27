@@ -5,30 +5,41 @@
 
 cd frontend || exit 1
 
-npm run typecheck > /tmp/bambuddy-typecheck.$$ 2>&1 &
-typecheck_pid=$!
-npm run lint > /tmp/bambuddy-lint.$$ 2>&1 &
-lint_pid=$!
-npm run check:knip > /tmp/bambuddy-knip.$$ 2>&1 &
-knip_pid=$!
+if [ "${BAMBUDDY_LOW_MEMORY:-0}" = 1 ]; then
+    npm run typecheck
+    typecheck_rc=$?
+    npm run lint -- --concurrency off
+    lint_rc=$?
+    npm run check:knip
+    knip_rc=$?
+    export BAMBUDDY_VITEST_WORKERS="${BAMBUDDY_VITEST_WORKERS:-2}"
+else
+    checks=$(mktemp -d) || exit 1
+    npm run typecheck > "$checks/typecheck" 2>&1 &
+    typecheck_pid=$!
+    npm run lint > "$checks/lint" 2>&1 &
+    lint_pid=$!
+    npm run check:knip > "$checks/knip" 2>&1 &
+    knip_pid=$!
 
-wait $typecheck_pid
-typecheck_rc=$?
-wait $lint_pid
-lint_rc=$?
-wait $knip_pid
-knip_rc=$?
+    wait $typecheck_pid
+    typecheck_rc=$?
+    wait $lint_pid
+    lint_rc=$?
+    wait $knip_pid
+    knip_rc=$?
 
-cat /tmp/bambuddy-typecheck.$$ /tmp/bambuddy-lint.$$ /tmp/bambuddy-knip.$$
-rm -f /tmp/bambuddy-typecheck.$$ /tmp/bambuddy-lint.$$ /tmp/bambuddy-knip.$$
+    cat "$checks/typecheck" "$checks/lint" "$checks/knip"
+    rm -rf "$checks"
+fi
 
 npm run test:run
 test_rc=$?
 
 # The production build and its browser baseline check, into a temporary
 # directory: the tracked static/ is only rebuilt on purpose.
-build_dir=$(mktemp -d)
-npx vite build --outDir "$build_dir" --emptyOutDir && node scripts/check-browser-baseline.mjs "$build_dir/assets"
+build_dir=$(mktemp -d) || exit 1
+BAMBUDDY_SCRATCH_BUILD=1 npx vite build --outDir "$build_dir" --emptyOutDir && node scripts/check-browser-baseline.mjs "$build_dir/assets"
 build_rc=$?
 rm -rf "$build_dir"
 

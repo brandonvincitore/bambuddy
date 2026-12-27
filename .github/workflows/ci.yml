@@ -182,15 +182,48 @@ jobs:
           # $CWD/.test_durations, and this job runs from backend/ while the
           # Docker job below runs from the image root. Left implicit, one of
           # them silently finds no file and falls back to the count split.
-          # Regenerate after adding slow tests:
-          #   cd backend && python -m pytest tests/ --store-durations \
-          #     --durations-path tests/.test_durations
+          # Record only this shard on a manual run. Use the existing timing
+          # file for selection, then discard stale IDs after the run.
+          timings=()
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            timings=(--store-durations --clean-durations)
+          fi
           python -m pytest tests/ \
             --tb=short \
             --timeout=60 --timeout-method=thread \
             -n auto \
             --splits 4 --group ${{ matrix.shard }} \
-            --durations-path tests/.test_durations
+            --durations-path tests/.test_durations "${timings[@]}"
+
+      - name: Stage the successful shard
+        if: github.event_name == 'workflow_dispatch'
+        run: cp backend/tests/.test_durations shard-${{ matrix.shard }}.json
+
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: pytest-times-${{ matrix.shard }}
+          path: shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 3
+
+  refresh-timings:
+    needs: backend-tests
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: pytest-times-*
+          merge-multiple: true
+          path: timings
+      - run: python3 scripts/ci_compute.py merge timings test_durations.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: proposed-test-durations
+          path: test_durations.json
+          if-no-files-found: error
 
   spoolbuddy-tests:
     # The SpoolBuddy daemon (spoolbuddy/daemon) runs on the Raspberry Pi, not
