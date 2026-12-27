@@ -47,15 +47,6 @@ print_info() {
     echo -e "${YELLOW}→ $1${NC}"
 }
 
-cleanup() {
-    print_info "Cleaning up test containers..."
-    sudo docker compose -f docker-compose.test.yml down -v --remove-orphans 2>/dev/null || true
-    sudo docker compose down -v --remove-orphans 2>/dev/null || true
-}
-
-# Cleanup on exit
-trap cleanup EXIT
-
 # Parse arguments
 RUN_BUILD=true
 RUN_BACKEND=true
@@ -122,6 +113,63 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# Keep each run independent of the deployment and other checkouts.
+cd "$(dirname "$0")"
+if [[ ! ${BAMBUDDY_TEST_WORKERS:-4} =~ ^[1-9][0-9]*$ ]]; then
+    echo "BAMBUDDY_TEST_WORKERS must be a positive integer" >&2
+    exit 2
+fi
+docker_cmd=(docker)
+if ! docker info >/dev/null 2>&1; then
+    docker_cmd=(sudo --preserve-env=BAMBUDDY_TEST_CONTEXT,BAMBUDDY_TEST_WORKERS,BAMBUDDY_VITEST_WORKERS docker)
+fi
+root="${XDG_STATE_HOME:-$HOME/.local/state}/bambuddy/docker"
+mkdir -p "$root"
+run=$(mktemp -d "$root/test-XXXXXXXX")
+project="bb-${run##*/}"
+project=${project,,}
+compose=("${docker_cmd[@]}" compose -p "$project" -f docker-compose.test.yml)
+tag="bambuddy-test:$project"
+echo "Compose project $project. Run records in $run"
+echo "$project" > "$run/project"
+git rev-parse HEAD > "$run/revision"
+cleanup() {
+    result=$?
+    trap - EXIT
+    "${compose[@]}" down -v --rmi local --remove-orphans || result=1
+    if [[ -s "$run/image" ]]; then
+        "${docker_cmd[@]}" image rm "$tag" >/dev/null || true
+    fi
+    rm -rf "$run/context"
+    echo "$result" > "$run/exit"
+    exit "$result"
+}
+trap cleanup EXIT
+export BAMBUDDY_TEST_CONTEXT=.
+if [[ -f .git && ( $RUN_BUILD = true || $RUN_INTEGRATION = true ) ]]; then
+    # A linked checkout has a .git file. Stage only the production inputs
+    # and the real HEAD file required by the Dockerfile.
+    export BAMBUDDY_TEST_CONTEXT="$run/context"
+    mkdir -p "$run/context/.git"
+    cp "$(git rev-parse --git-path HEAD)" "$run/context/.git/HEAD"
+    (set -o pipefail
+     tar --exclude=node_modules --exclude=__pycache__ --exclude=.env --exclude=.venv \
+         -cf - Dockerfile .dockerignore backend frontend requirements.txt requirements.lock deploy/docker-entrypoint.sh |
+         tar -xpf - -C "$run/context")
+fi
+
+run_suite() {
+    local service=$1 id status
+    id=$("${compose[@]}" run -d --no-deps "$service") || return 1
+    [[ -n $id ]] || return 1
+    echo "$id" > "$run/$service.id"
+    "${docker_cmd[@]}" logs -f "$id" 2>&1 | tee "$run/$service.log"
+    status=$("${docker_cmd[@]}" wait "$id") || return 1
+    echo "$status" > "$run/$service.exit"
+    "${docker_cmd[@]}" rm -v "$id" >/dev/null || return 1
+    return "$status"
+}
+
 # Set cache flag based on --fresh option
 CACHE_FLAG=""
 if [ "$FRESH_BUILD" = true ]; then
@@ -150,7 +198,7 @@ fi
 
 if [ -n "$IMAGES_TO_BUILD" ]; then
     print_info "Building test images in parallel:$IMAGES_TO_BUILD"
-    if sudo docker compose -f docker-compose.test.yml build --parallel $CACHE_FLAG $IMAGES_TO_BUILD; then
+    if "${compose[@]}" build --parallel $CACHE_FLAG $IMAGES_TO_BUILD; then
         print_success "Test images built successfully"
     else
         print_failure "Test image build failed"
@@ -165,18 +213,19 @@ if [ "$RUN_BUILD" = true ]; then
     print_header "Test 1: Docker Build (Production)"
     print_info "Building production Docker image..."
 
-    if sudo docker build -t bambuddy:test . $CACHE_FLAG --progress=plain; then
+    if "${docker_cmd[@]}" build -t "$tag" $CACHE_FLAG --progress=plain "$BAMBUDDY_TEST_CONTEXT"; then
+        "${docker_cmd[@]}" image inspect --format '{{.Id}}' "$tag" > "$run/image"
         print_success "Production image builds successfully"
 
         # Verify image has expected labels/structure
         print_info "Verifying image structure..."
-        if sudo docker run --rm bambuddy:test python -c "import backend.app.main; print('Backend imports OK')"; then
+        if "${docker_cmd[@]}" run --rm "$tag" python -c "import backend.app.main; print('Backend imports OK')"; then
             print_success "Backend module imports correctly"
         else
             print_failure "Backend module import failed"
         fi
 
-        if sudo docker run --rm bambuddy:test test -d /app/static; then
+        if "${docker_cmd[@]}" run --rm "$tag" test -d /app/static; then
             print_success "Static files directory exists"
         else
             print_failure "Static files directory missing"
@@ -192,7 +241,7 @@ fi
 if [ "$RUN_BACKEND" = true ]; then
     print_header "Test 2: Backend Unit Tests"
     print_info "Running backend tests..."
-    if sudo docker compose -f docker-compose.test.yml run --rm backend-test; then
+    if run_suite backend-test; then
         print_success "Backend unit tests passed"
     else
         print_failure "Backend unit tests failed"
@@ -205,7 +254,7 @@ fi
 if [ "$RUN_FRONTEND" = true ]; then
     print_header "Test 3: Frontend Unit Tests"
     print_info "Running frontend tests..."
-    if sudo docker compose -f docker-compose.test.yml run --rm frontend-test; then
+    if run_suite frontend-test; then
         print_success "Frontend unit tests passed"
     else
         print_failure "Frontend unit tests failed"
@@ -220,13 +269,14 @@ if [ "$RUN_INTEGRATION" = true ]; then
     print_info "Starting application container..."
 
     # Start the integration container
-    sudo docker compose -f docker-compose.test.yml up --remove-orphans -d integration
+    "${compose[@]}" up -d integration
+    "${compose[@]}" ps -q integration > "$run/integration.id"
 
     # Wait for health check
     print_info "Waiting for application to be healthy..."
     RETRIES=30
     while [ $RETRIES -gt 0 ]; do
-        if sudo docker compose -f docker-compose.test.yml ps integration | grep -q "healthy"; then
+        if "${compose[@]}" ps --format '{{.Health}}' integration | grep -qx "healthy"; then
             break
         fi
         sleep 2
@@ -235,7 +285,7 @@ if [ "$RUN_INTEGRATION" = true ]; then
 
     if [ $RETRIES -eq 0 ]; then
         print_failure "Application failed to become healthy"
-        sudo docker compose -f docker-compose.test.yml logs integration
+        "${compose[@]}" logs integration
     else
         print_success "Application is healthy"
 
@@ -243,15 +293,15 @@ if [ "$RUN_INTEGRATION" = true ]; then
         print_info "Running integration tests..."
 
         # Test health endpoint
-        HEALTH_RESPONSE=$(sudo docker compose -f docker-compose.test.yml exec -T integration curl -s http://localhost:${PORT}/health)
-        if echo "$HEALTH_RESPONSE" | grep -q "healthy"; then
+        HEALTH_RESPONSE=$("${compose[@]}" exec -T integration curl -s http://localhost:${PORT}/health)
+        if echo "$HEALTH_RESPONSE" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"healthy"'; then
             print_success "Health endpoint responds correctly"
         else
             print_failure "Health endpoint check failed"
         fi
 
         # Test API endpoints
-        API_RESPONSE=$(sudo docker compose -f docker-compose.test.yml exec -T integration curl -s http://localhost:${PORT}/api/v1/settings)
+        API_RESPONSE=$("${compose[@]}" exec -T integration curl -s http://localhost:${PORT}/api/v1/settings)
         if echo "$API_RESPONSE" | grep -q "settings"; then
             print_success "Settings API endpoint responds"
         else
@@ -260,7 +310,7 @@ if [ "$RUN_INTEGRATION" = true ]; then
         fi
 
         # Test static files
-        STATIC_RESPONSE=$(sudo docker compose -f docker-compose.test.yml exec -T integration curl -s -o /dev/null -w "%{http_code}" http://localhost:${PORT}/)
+        STATIC_RESPONSE=$("${compose[@]}" exec -T integration curl -s -o /dev/null -w "%{http_code}" http://localhost:${PORT}/)
         if [ "$STATIC_RESPONSE" = "200" ]; then
             print_success "Static files served correctly"
         else
@@ -268,15 +318,13 @@ if [ "$RUN_INTEGRATION" = true ]; then
         fi
 
         # Run pytest integration tests if they exist
-        if sudo docker compose -f docker-compose.test.yml run --rm integration-test-runner 2>/dev/null; then
+        if run_suite integration-test-runner; then
             print_success "Integration test suite passed"
         else
-            print_info "No Docker-specific integration tests found (this is OK)"
+            print_failure "Integration test suite failed"
         fi
     fi
 
-    # Cleanup integration containers
-    sudo docker compose -f docker-compose.test.yml down -v
 fi
 
 # ============================================
