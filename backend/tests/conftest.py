@@ -544,6 +544,31 @@ async def _app_engine_released_after_each_test():
     await _release_app_engine()
 
 
+# Cache only immutable DDL in this worker, never a connection, loop or data.
+# A new :memory: database still belongs to each test. Opt in while validating
+# parity with the standard fixture across the full suite.
+_sqlite_template: tuple[tuple, str] | None = None
+
+
+async def _create_sqlite_schema(conn, metadata):
+    global _sqlite_template
+    layout = tuple(
+        (table, tuple(table.columns), frozenset(table.constraints), frozenset(table.indexes))
+        for table in metadata.tables.values()
+    )
+    if _sqlite_template is None or _sqlite_template[0] != layout:
+        await conn.run_sync(metadata.create_all)
+        rows = await conn.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY rowid"
+        )
+        _sqlite_template = layout, ";\n".join(rows.scalars())
+        return
+    raw = await conn.get_raw_connection()
+    # Use aiosqlite's worker, preserving the connection's thread affinity.
+    async with raw.driver_connection.executescript(_sqlite_template[1]):
+        pass
+
+
 @pytest.fixture
 async def test_engine():
     """Create a test database engine."""
@@ -569,19 +594,25 @@ async def test_engine():
         await engine.dispose()
         return
 
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    template = os.environ.get("BAMBUDDY_SQLITE_TEMPLATE") == "1" and TEST_DATABASE_URL == "sqlite+aiosqlite:///:memory:"
+    try:
+        async with engine.begin() as conn:
+            if template:
+                await _create_sqlite_schema(conn, Base.metadata)
+            else:
+                await conn.run_sync(Base.metadata.create_all)
+        yield engine
+        await _release_app_engine()
 
-    yield engine
-    await _release_app_engine()
-
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-    await engine.dispose()
-    # Allow aiosqlite's background thread to finish processing the close
-    # response before the per-function event loop shuts down, preventing
-    # "RuntimeError: Event loop is closed" in call_soon_threadsafe.
-    await asyncio.sleep(0.1)
+        # Closing the only connection discards an in-memory database.
+        if not template:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.drop_all)
+    finally:
+        await engine.dispose()
+        # Allow aiosqlite's background thread to finish processing the close
+        # response before the per-function event loop shuts down.
+        await asyncio.sleep(0.1)
 
 
 @pytest.fixture
