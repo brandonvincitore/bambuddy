@@ -175,6 +175,7 @@ async def list_requests(
     printer_id: int | None = None,
     limit: int = Query(100, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    summary: bool = False,
     actor: Actor = RequestActor,
     scope: PrinterScope = RequestPrinterScope,
 ) -> list[Receipt]:
@@ -183,9 +184,20 @@ async def list_requests(
     query = _requests(_owner(actor), scope)
     if printer_id is not None:
         query = query.where(MakeRequest.printer_id == printer_id)
-    return list(
-        await db.scalars(query.order_by(MakeRequest.updated_at.desc(), MakeRequest.id).offset(offset).limit(limit))
-    )
+    page = query.order_by(MakeRequest.updated_at.desc(), MakeRequest.id).offset(offset).limit(limit)
+    if summary:
+        # Keep the newest entry (including failures), open requests and
+        # the latest ready handoff from the same page as the dialog.
+        ids = list(await db.execute(page.with_only_columns(MakeRequest.id, MakeRequest.status)))
+        if not ids:
+            return []
+        keep = {ids[0].id}
+        keep.update(row.id for row in ids if row.status in {"waiting", "sent", "working", "question"})
+        ready = next((row.id for row in ids if row.status == "ready"), None)
+        if ready:
+            keep.add(ready)
+        page = query.where(MakeRequest.id.in_(keep)).order_by(MakeRequest.updated_at.desc(), MakeRequest.id)
+    return list(await db.scalars(page))
 
 
 @router.get("/{request_id}")

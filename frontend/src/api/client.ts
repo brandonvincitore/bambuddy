@@ -9055,11 +9055,12 @@ export const api = {
     request<void>(`/library/variant-groups/${groupId}/members/${fileId}`, { method: 'DELETE' }),
 
   getLibraryFile: (id: number) => request<LibraryFile>(`/library/files/${id}`),
-  getWorkshopHistory: (printer: number, offset = 0, job?: string) =>
+  getWorkshopHistory: (printer: number, offset = 0, job?: string, summary = false) =>
     request<WorkshopModel[]>(`/library/workshop/history?printer_id=${printer}&limit=${workshopPageSize}&offset=${offset}` +
-      (job == null ? '' : '&job_key=' + encodeURIComponent(job))),
-  getMakeRequests: (printer: number, offset = 0) =>
-    request<MakeRequest[]>(`/library/workshop/requests?printer_id=${printer}&limit=${workshopPageSize}&offset=${offset}`),
+      (job == null ? '' : '&job_key=' + encodeURIComponent(job)) + (summary ? '&summary=true' : '')),
+  getMakeRequests: (printer: number, offset = 0, summary = false) =>
+    request<MakeRequest[]>(`/library/workshop/requests?printer_id=${printer}&limit=${workshopPageSize}&offset=${offset}` +
+      (summary ? '&summary=true' : '')),
   createMakeRequest: (input: { printer_id: number; prompt: string; source_url?: string }) =>
     request<MakeRequest>('/library/workshop/requests', { method: 'POST', body: JSON.stringify(input) }),
   updateMakeRequest: ({ id, event_id }: MakeRequest, change: RequestAction) =>
