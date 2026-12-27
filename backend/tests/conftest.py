@@ -124,6 +124,7 @@ def _assert_disposable_database(url, source: str) -> None:
 
 from httpx import ASGITransport, AsyncClient  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine  # noqa: E402
+from sqlalchemy.schema import CreateIndex, CreateTable  # noqa: E402
 
 # Ensure settings use our env vars - import and override before database import
 from backend.app.core.config import settings  # noqa: E402
@@ -547,16 +548,34 @@ async def _app_engine_released_after_each_test():
 # Cache only immutable DDL in this worker, never a connection, loop or data.
 # A new :memory: database still belongs to each test. Opt in while validating
 # parity with the standard fixture across the full suite.
-_sqlite_template: tuple[tuple, str] | None = None
+_sqlite_template: tuple[tuple[str, ...], str] | None = None
+
+
+def _sqlite_schema_key(metadata, dialect) -> tuple[str, ...] | None:
+    # Compiling captures in-place changes to columns, constraints and indexes.
+    # Creation hooks and conditional DDL can depend on the live connection.
+    def needs_create_all(item):
+        return item.dispatch.before_create or item.dispatch.after_create or getattr(item, "_ddl_if", None) is not None
+
+    if needs_create_all(metadata):
+        return None
+    statements = []
+    for table in metadata.tables.values():
+        if any(needs_create_all(item) for item in (table, *table.constraints, *table.indexes)):
+            return None
+        statements.append(str(CreateTable(table).compile(dialect=dialect)))
+        statements.extend(sorted(str(CreateIndex(index).compile(dialect=dialect)) for index in table.indexes))
+    return tuple(statements)
 
 
 async def _create_sqlite_schema(conn, metadata):
     global _sqlite_template
-    layout = tuple(
-        (table, tuple(table.columns), frozenset(table.constraints), frozenset(table.indexes))
-        for table in metadata.tables.values()
-    )
-    if _sqlite_template is None or _sqlite_template[0] != layout:
+    layout = _sqlite_schema_key(metadata, conn.dialect)
+    if layout is None:
+        await conn.run_sync(metadata.create_all)
+        return
+    template = _sqlite_template
+    if template is None or template[0] != layout:
         await conn.run_sync(metadata.create_all)
         rows = await conn.exec_driver_sql(
             "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY rowid"
@@ -565,7 +584,7 @@ async def _create_sqlite_schema(conn, metadata):
         return
     raw = await conn.get_raw_connection()
     # Use aiosqlite's worker, preserving the connection's thread affinity.
-    async with raw.driver_connection.executescript(_sqlite_template[1]):
+    async with raw.driver_connection.executescript(template[1]):
         pass
 
 
