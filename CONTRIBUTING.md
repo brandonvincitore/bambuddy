@@ -358,9 +358,10 @@ The easiest way to run tests is with the provided scripts in the project root:
 
 ```bash
 ./test_frontend.sh    # TypeScript check + ESLint + knip + Vitest
+./test_backend.sh --preflight  # Check the local test environment with in-memory SQLite
 ./test_backend.sh     # Ruff lint/format + type check (if .typecheck-venv exists) + PostgreSQL upgrade check (if Docker is available) + pytest (parallel)
 ./test_docker.sh      # Full Docker build, unit tests, and integration tests
-./test_all.sh         # All of the above (frontend → backend → docker)
+./test_all.sh         # Backend preflight → frontend → backend → Docker → security
 ./test_security.sh    # Security scans (bandit, pip-audit, npm-audit)
 ```
 
@@ -388,7 +389,8 @@ CodeQL defaults to one thread per language. Set `BAMBUDDY_CODEQL_THREADS`
 to a positive integer to tune it. The full local pipeline hands the
 smoke-tested image ID to Trivy. Standalone image scans build a fresh target.
 
-See the [shared check workflow](docs/compute-checks.md) for queuing, reconnecting, fixture checks and CI timing refreshes.
+See the [shared check workflow](docs/compute-checks.md) for targeted tests and
+lint, detached runs, bounded waits, fixture checks and CI timing refreshes.
 
 ### Running Tests Individually
 

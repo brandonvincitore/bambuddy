@@ -6,6 +6,18 @@ case "$workers" in
     *[!0-9]*|0*) echo "BAMBUDDY_TEST_WORKERS must be a positive integer" >&2; exit 2 ;;
 esac
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+if ! command -v ruff >/dev/null 2>&1 && [ -x venv/bin/ruff ]; then
+    PATH="$PWD/venv/bin:$PATH"
+fi
+
+if [ "$1" = "--preflight" ]; then
+    if [ ! -x venv/bin/python3 ]; then
+        echo "Missing venv/bin/python3. Follow Backend Setup in CONTRIBUTING.md." >&2
+        exit 1
+    fi
+    command -v ruff >/dev/null 2>&1 || { echo "Missing ruff. Follow Backend Setup in CONTRIBUTING.md." >&2; exit 1; }
+    exec venv/bin/python3 scripts/check_backend.py "$workers"
+fi
 
 cd backend || exit 1
 { ruff check && ruff format --check; } || exit 1
@@ -78,17 +90,9 @@ else
     # signal too (and then exit as interrupted).
     trap 'docker rm -f "$name" >/dev/null 2>&1' EXIT
     trap 'docker rm -f "$name" >/dev/null 2>&1; exit 130' INT TERM
-    ready=0
-    for _ in $(seq 60); do
-        if docker exec "$name" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; then ready=1; break; fi
-        sleep 1
-    done
-    if [ "$ready" != 1 ]; then
-        echo "PostgreSQL upgrade check: the container did not become ready."
-        exit 1
-    fi
+    sh scripts/wait_for_postgres.sh "$name" || exit $?
     venv/bin/python scripts/check_postgres_upgrade.py --url "postgresql://postgres:check@127.0.0.1:$port/postgres"
-) || exit 1
+) || exit $?
 fi
 
 if [ "$1" = "--full" ]; then
@@ -117,16 +121,8 @@ else
         -c max_connections=2000 -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null || exit 1
     trap 'docker rm -f "$name" >/dev/null 2>&1' EXIT
     trap 'docker rm -f "$name" >/dev/null 2>&1; exit 130' INT TERM
-    ready=0
-    for _ in $(seq 60); do
-        if docker exec "$name" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; then ready=1; break; fi
-        sleep 1
-    done
-    if [ "$ready" != 1 ]; then
-        echo "Tests on PostgreSQL: the container did not become ready."
-        exit 1
-    fi
+    sh ../scripts/wait_for_postgres.sh "$name" || exit $?
     TEST_POSTGRES_URL="postgresql+asyncpg://postgres:tests@127.0.0.1:$port/postgres" \
         ../venv/bin/python3 -m pytest tests/ -n "$workers"
-) || exit 1
+) || exit $?
 fi

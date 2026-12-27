@@ -7,30 +7,55 @@ directory. It does not throttle unrelated processes.
 
 ## While editing
 
-- Gather affected files and their callers. Pass related Vitest files together.
-  The runner validates and deduplicates paths and forwards the worker limit.
-  Leave file isolation enabled.
-- Use one writable dependency installation per checkout. Run npm ci after a
-  lockfile or runtime change. Keep TypeScript's incremental files, Vite's
-  working files and ESLint's cache in that installation between edits.
-  The types command rejects symlinks to shared incremental state.
+- Start with the changed files and their callers. Pass known Vitest files
+  together to `frontend`. Use `related` to find tests through static imports
+  when unsure. Shared modules may select many files and dynamic dependencies
+  can be missed. Keep file isolation enabled. Use `lint` for specific source
+  files. The normal `npm --prefix frontend run lint` still checks the full tree.
+- Seed an empty checkout with `python scripts/frontend_snapshot.py --install`.
+  Keep the writable installation, TypeScript, Vite and ESLint caches private
+  to that checkout between edits. Run `npm --prefix frontend ci` after a
+  dependency or runtime change. Use [verified previews](frontend-snapshots.md)
+  for repeated reviews of a committed frontend and scratch builds for edits.
 - Use the queue for expensive jobs. Run small independent probes directly.
   Start with two workers when sharing a host. Compare throughput, queue
   time and memory pressure before raising this limit.
 
 ```sh
 python scripts/compute.py frontend frontend/src/__tests__/pages/WorkspacePrintColor.test.ts frontend/src/__tests__/pages/WorkspaceReadings.test.ts
+python scripts/compute.py related frontend/src/components/workspace/printColor.ts
+python scripts/compute.py lint frontend/src/components/workspace/printColor.ts
 python scripts/compute.py types
-python scripts/compute.py --workers 2 --detach run ./test_backend.sh
-python scripts/compute.py status RUN_ID
 ```
 
-The runner prints an ID and a local log path. Follow that log with
-`tail -f`. Closing this observer leaves a detached job running. Submission
-of a detached job only confirms it was queued. Check the final status.
-A missing exit code is inconclusive. If a host or supervisor died, verify
-the saved PID and any Docker job before retrying. Retain evidence through
-review and remove old logs after it. Logs can contain sensitive test data.
+## Long checks
+
+`./test_backend.sh --preflight` checks the local interpreter, test dependencies,
+worker setting and an in-memory SQLite round trip. The combined suite runs
+this before frontend checks. PostgreSQL readiness is checked against each
+disposable container when it starts.
+
+```sh
+python scripts/compute.py --workers 2 --json --detach run ./test_backend.sh
+python scripts/compute.py --json status RUN_ID
+python scripts/compute.py --json --wait 60 status RUN_ID
+```
+
+Save the submitted ID and log path. Use `status` for a progress request
+and `--wait` when blocked on the result. It wakes on completion or returns
+after the given seconds without stopping the job. A queued or running job
+has no `exit` field and status returns 2. A finished job returns its recorded
+exit code, which can also be 2. A missing result is inconclusive. Check the
+saved PID and any Docker job before retrying after a supervisor failure.
+Logs can contain sensitive data. Remove them after review.
+
+For a local stream or recovery test, run
+`python scripts/compute.py --json --detach --timeout 900 run COMMAND ARG...`.
+Set the deadline above the entire scenario including recovery. It starts
+after the queue. On expiry the runner terminates the local process group,
+records `timed_out` and returns 124. External services need separate cleanup.
+Keep the full observation period, avoid competing load, and verify the
+interval count and recovery assertions in the log as well as the exit code.
 
 Docker runs print a unique Compose project and private run directory. Use
 `docker compose -p PROJECT -f docker-compose.test.yml ps -a` or
@@ -38,6 +63,9 @@ Docker runs print a unique Compose project and private run directory. Use
 The suite logs, container IDs, checkout revision and exit statuses live
 under `${XDG_STATE_HOME:-$HOME/.local/state}/bambuddy/docker`. Cleanup is
 limited to that project. The integration service has no fixed host port.
+The default `./test_docker.sh` runs integration tests with the backend and
+checks the live service separately. Use `--live-only` for the narrower build
+and probe check and `--compare-integration` only to measure a repeat run.
 
 ## Failure and handoff
 

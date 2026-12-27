@@ -14,6 +14,7 @@ import signal
 import subprocess
 import time
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 import psutil
@@ -81,10 +82,54 @@ def snapshot(path, data):
     temp.replace(path)
 
 
-def run_check(args, command, path, info):
+def wait_for_result(log, seconds):
+    """Wait on this run's completion, without claiming the shared job slot."""
+
+    def expired(_signum, _frame):
+        raise TimeoutError
+
+    with log.open("rb") as stream:
+        previous = signal.signal(signal.SIGALRM, expired)
+        try:
+            signal.alarm(seconds)
+            with suppress(TimeoutError):
+                fcntl.flock(stream, fcntl.LOCK_SH)
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+
+
+def monitor(child, timeout):
+    """Sample resources and enforce an optional deadline on the private process group."""
+    deadline = time.monotonic() + timeout if timeout else None
+    peak = 0
+    try:
+        while child.poll() is None:
+            with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+                root = psutil.Process(child.pid)
+                peak = max(peak, sum(proc.memory_info().rss for proc in [root, *root.children(recursive=True)]))
+            delay = 0.25
+            if deadline is not None:
+                delay = min(delay, deadline - time.monotonic())
+                if delay <= 0:
+                    return peak, True
+            with suppress(subprocess.TimeoutExpired):
+                child.wait(timeout=delay)
+        return peak, False
+    finally:
+        if timeout and child.returncode is None:
+            # Keep the leader unreaped during the grace period so its group ID
+            # cannot be recycled. A shell can exit before its subprocesses.
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGTERM)
+                time.sleep(1)
+                os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+
+
+def run_check(args, command, path, info, output):
     queued = time.monotonic()
-    log = path.with_suffix(".log")
-    with log.open("xb") as output, (STATE / "heavy.lock").open("a") as lock:
+    with (STATE / "heavy.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX)
             started = time.monotonic()
@@ -103,7 +148,6 @@ def run_check(args, command, path, info):
             )
             before = pressure()
             cpu = resource.getrusage(resource.RUSAGE_CHILDREN)
-            peak = 0
             # A surviving child keeps the slot if the supervisor is interrupted.
             with subprocess.Popen(
                 command,
@@ -113,16 +157,11 @@ def run_check(args, command, path, info):
                 stderr=subprocess.STDOUT,
                 env=env,
                 pass_fds=(lock.fileno(),),
+                start_new_session=bool(args.timeout),
             ) as child:
                 info["pid"] = child.pid
                 snapshot(path, info)
-                while child.poll() is None:
-                    try:
-                        root = psutil.Process(child.pid)
-                        peak = max(peak, sum(proc.memory_info().rss for proc in [root, *root.children(recursive=True)]))
-                    except (psutil.NoSuchProcess, psutil.AccessDenied):
-                        pass
-                    time.sleep(0.25)
+                peak, timed_out = monitor(child, args.timeout)
             after = pressure()
             used = resource.getrusage(resource.RUSAGE_CHILDREN)
             info.update(
@@ -133,54 +172,88 @@ def run_check(args, command, path, info):
                 exit=child.returncode,
                 status="passed" if child.returncode == 0 else "failed",
             )
+            if timed_out:
+                output.write(f"Command exceeded {args.timeout} second deadline\n".encode())
+                info.update(status="timed_out", exit=124)
             if args.action == "final" and revision() != info["input"]:
                 info.update(status="changed", exit=1)
         except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
-            output.write(f"{type(exc).__name__}: check could not run or checkout changed\n".encode())
+            output.write(f"{type(exc).__name__}: {exc}\n".encode())
             info.update(status="error", exit=1)
         except KeyboardInterrupt:
             info.update(status="interrupted", exit=130)
         finally:
+            output.flush()
             snapshot(path, info)
+            fcntl.flock(output, fcntl.LOCK_UN)
     return info["exit"]
 
 
+def private_cache(package, *directories):
+    """Keep writable tool caches local to the checkout, including their parents."""
+    cache = ROOT / "frontend"
+    for part in ("node_modules", *directories):
+        cache /= part
+        if cache.is_symlink():
+            raise ValueError("Use a private frontend installation and cache for this checkout")
+    if not (ROOT / "frontend/node_modules" / package / "package.json").is_file():
+        raise ValueError("Install frontend dependencies first (python scripts/frontend_snapshot.py --install)")
+    if cache.is_dir() and any(p.is_symlink() for p in cache.iterdir()):
+        raise ValueError("Use a private cache for this checkout")
+
+
 def typecheck():
-    """Keep TypeScript's existing incremental files local to one checkout."""
-    frontend = ROOT / "frontend"
-    modules = frontend / "node_modules"
-    cache = modules / ".tmp"
-    if not (modules / "typescript/package.json").is_file():
-        raise ValueError("Install frontend dependencies first")
-    if modules.is_symlink() or cache.is_symlink() or any(p.is_symlink() for p in cache.glob("*.tsbuildinfo")):
-        raise ValueError("Use a private frontend installation and incremental cache for this checkout")
+    private_cache("typescript", ".tmp")
     return ["npm", "--prefix", "frontend", "run", "typecheck"]
 
 
-def batch(paths, workers=2):
+def frontend_files(paths, *, tests_only=False):
     files = []
     base = (ROOT / "frontend").resolve()
     for name in dict.fromkeys(paths):
         path = (ROOT / name).resolve()
-        if (
-            not path.is_relative_to(base / "src")
-            or not path.is_file()
-            or not re.search(r"\.(test|spec)\.[jt]sx?$", path.name)
-        ):
-            raise ValueError(f"Expected a frontend test path relative to the repo root: {name}")
+        if not path.is_relative_to(base / "src") or not path.is_file() or not re.search(r"\.[cm]?[jt]sx?$", path.name):
+            raise ValueError(f"Expected a file in frontend/src: {name}")
+        if tests_only and not re.search(r"\.(test|spec)\.[cm]?[jt]sx?$", path.name):
+            raise ValueError(f"Expected a frontend test file: {name}")
         files.append(str(path.relative_to(base)))
-    return ["npm", "--prefix", "frontend", "test", "--", "--run", f"--maxWorkers={workers}", *dict.fromkeys(files)]
+    if not files:
+        raise ValueError("Specify frontend source or test files relative to the repo root")
+    return list(dict.fromkeys(files))
+
+
+def batch(paths, workers=2, *, related=False):
+    files = frontend_files(paths, tests_only=not related)
+    mode = ["related"] if related else []
+    return ["npm", "--prefix", "frontend", "test", "--", *mode, "--run", f"--maxWorkers={workers}", *files]
+
+
+def lint(paths):
+    files = frontend_files(paths)
+    private_cache("eslint", ".cache", "eslint")
+    return ["npm", "--prefix", "frontend", "run", "lint", "--", "--concurrency", "off", *files]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", choices=["hit", "miss", "unknown"], default="unknown")
     parser.add_argument("--detach", action="store_true")
+    parser.add_argument("--json", action="store_true", help="Emit one JSON record including the log path")
+    parser.add_argument("--timeout", type=int, metavar="SECONDS", help="Limit execution time of a run command")
+    parser.add_argument(
+        "--wait", type=int, metavar="SECONDS", help="Wait up to this long for status, without cancelling"
+    )
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--reason", choices=["initial", "repro", "fix", "capacity"], default="initial")
-    parser.add_argument("action", choices=["run", "frontend", "types", "final", "status", "capacity"])
+    parser.add_argument(
+        "action", choices=["run", "frontend", "related", "lint", "types", "final", "status", "capacity"]
+    )
     parser.add_argument("items", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.wait is not None and (args.action != "status" or args.wait <= 0):
+        parser.error("--wait requires status and a positive number of seconds")
+    if args.timeout is not None and (args.action != "run" or args.timeout <= 0):
+        parser.error("--timeout requires run and a positive number of seconds")
     if args.action == "capacity":
         capacity()
         return 0
@@ -191,25 +264,33 @@ def main():
         if len(args.items) != 1 or not re.fullmatch("[a-f0-9]{32}", args.items[0]):
             parser.error("Supply the run ID")
         path = STATE / (args.items[0] + ".json")
-        info = json.loads(path.read_text())
-        print(json.dumps(info, indent=2))
-        print("Log", path.with_suffix(".log"))
+        try:
+            info = json.loads(path.read_text())
+            if args.wait and "exit" not in info:
+                wait_for_result(path.with_suffix(".log"), args.wait)
+                info = json.loads(path.read_text())
+        except FileNotFoundError:
+            parser.error(f"Unknown run or missing log for {path.stem}")
+        info["log"] = str(path.with_suffix(".log"))
+        print(json.dumps(info, indent=None if args.json else 2))
+        if not args.json:
+            print("Log", info["log"])
         return info.get("exit", 2)
     if args.workers < 1:
         parser.error("Workers must be positive")
     command = args.items
-    if args.action == "types":
-        if command:
-            parser.error("The types check takes no extra arguments")
-        try:
+    try:
+        if args.action == "types":
+            if command:
+                parser.error("The types check takes no extra arguments")
             command = typecheck()
-        except ValueError as exc:
-            parser.error(str(exc))
-    if args.action == "frontend" and command:
-        try:
-            command = batch(command, args.workers)
-        except ValueError as exc:
-            parser.error(str(exc))
+        elif args.action in ("frontend", "related"):
+            command = batch(command, args.workers, related=args.action == "related")
+            private_cache("vitest", ".vite")
+        elif args.action == "lint":
+            command = lint(command)
+    except ValueError as exc:
+        parser.error(str(exc))
     inputs = revision()
     if args.action == "final":
         if inputs["dirty"] or command:
@@ -228,7 +309,10 @@ def main():
         "host": hashlib.sha256(platform.node().encode()).hexdigest()[:12],
         "status": "queued",
         "submitted": int(time.time()),
+        "log": str(path.with_suffix(".log")),
     }
+    if args.timeout:
+        info["timeout_s"] = args.timeout
     if args.action == "final":
         # Keep this descriptor open in the supervisor until the run ends.
         # A second submitter should follow the original run, never claim a pass.
@@ -241,17 +325,23 @@ def main():
         owner.truncate(0)
         owner.write(path.stem)
         owner.flush()
-    print("Run", path.stem, "log", path.with_suffix(".log"), flush=True)
-    snapshot(path, info)
-    if args.detach:
-        if os.fork():
-            return 0
-        os.setsid()
-        signal.signal(signal.SIGHUP, signal.SIG_IGN)
-        with Path(os.devnull).open("r+b") as null:
-            for fd in (0, 1, 2):
-                os.dup2(null.fileno(), fd)
-    result = run_check(args, command, path, info)
+    with path.with_suffix(".log").open("xb") as output:
+        # Lock before publishing the queued state, including across fork.
+        fcntl.flock(output, fcntl.LOCK_EX)
+        snapshot(path, info)
+        if not args.json:
+            print("Run", path.stem, "log", info["log"], flush=True)
+        if args.detach:
+            if os.fork():
+                if args.json:
+                    print(json.dumps(info))
+                return 0
+            os.setsid()
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            with Path(os.devnull).open("r+b") as null:
+                for fd in (0, 1, 2):
+                    os.dup2(null.fileno(), fd)
+        result = run_check(args, command, path, info, output)
     print(json.dumps(info))
     return result
 
