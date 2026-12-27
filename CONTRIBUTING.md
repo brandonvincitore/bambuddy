@@ -368,6 +368,8 @@ The easiest way to run tests is with the provided scripts in the project root:
 
 `test_security.sh` runs fast scans by default. Use `--full` for the complete suite (CodeQL, Trivy, etc.) or specify individual scans like `./test_security.sh bandit codeql`.
 
+See the [shared check workflow](docs/compute-checks.md) for queuing, reconnecting, fixture checks and CI timing refreshes.
+
 ### Running Tests Individually
 
 **Backend** — tests are in `backend/tests/` with `unit/` and `integration/` subdirectories:

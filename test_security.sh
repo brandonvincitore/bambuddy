@@ -322,6 +322,8 @@ print_summary() {
         [ ! -f "$log" ] && continue
 
         local status="${RESULTS[$name]}"
+        # Output was streamed above. Only replay failures for diagnosis.
+        [[ "$status" = FAIL ]] || continue
         local status_color
 
         case "$status" in

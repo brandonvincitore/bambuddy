@@ -64,10 +64,10 @@ const mockPrinterStatus = {
   vt_tray: [],
 };
 
-function RefreshOctoEverywhereStatus() {
+function RefreshDetectionStatus({ provider }: { provider: string }) {
   const queryClient = useQueryClient();
   return (
-    <button onClick={() => queryClient.invalidateQueries({ queryKey: ['octoeverywhere-printer-status'] })}>
+    <button onClick={() => queryClient.invalidateQueries({ queryKey: [provider + '-printer-status'] })}>
       Refresh detection status
     </button>
   );
@@ -96,11 +96,11 @@ describe('PrintersPage AI detection badge (#1546)', () => {
     vi.useRealTimers();
   });
 
-  it('discovers disabled OctoEverywhere once without continuing to poll', async () => {
+  it.each(['obico', 'octoeverywhere'])('discovers disabled %s once without continuing to poll', async (provider) => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     let requests = 0;
     server.use(
-      http.get('/api/v1/octoeverywhere/printer-status', () => {
+      http.get('/api/v1/' + provider + '/printer-status', () => {
         requests++;
         return HttpResponse.json({ enabled: false, monitored_printers: null, per_printer: {}, last_error: null });
       }),
@@ -114,18 +114,18 @@ describe('PrintersPage AI detection badge (#1546)', () => {
     expect(requests).toBe(1);
   });
 
-  it('starts polling when settings invalidate enabled detection and stops again when disabled', async () => {
+  it.each(['obico', 'octoeverywhere'])('polls %s only while enabled, including after settings changes', async (provider) => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     let enabled = false;
     let requests = 0;
     server.use(
-      http.get('/api/v1/octoeverywhere/printer-status', () => {
+      http.get('/api/v1/' + provider + '/printer-status', () => {
         requests++;
         return HttpResponse.json({ enabled, monitored_printers: [1], per_printer: {}, last_error: null });
       }),
     );
 
-    render(<><PrintersPage /><RefreshOctoEverywhereStatus /></>);
+    render(<><PrintersPage /><RefreshDetectionStatus provider={provider} /></>);
     await screen.findByText('X1 Carbon');
     await waitFor(() => expect(requests).toBe(1));
 
