@@ -6,6 +6,8 @@ Auto starts at the original camera quality unless the browser reports a constrai
 
 High copies H.264 from the printer. Balanced and Data saver each share one on-demand, lower bitrate H.264 encoder across viewers. The server still makes JPEGs so monitoring, snapshots, and the original camera clients can use the same printer connection. The wall, standalone camera page and external cameras keep their existing players. A change keeps the current player active until the new player presents a frame. Selecting Auto and High uses one player when the profile is unchanged.
 
+For H2D and O1D relay sources started at 8 fps, FFmpeg uses one thread to encode the shared JPEGs. The requested frame rate, JPEG quality and High H.264 copy stay the same. Other source rates and models keep FFmpeg’s default thread selection.
+
 On initial connection the player can show one JPEG from the shared broadcaster while the video decoder starts. The spinner remains until the first video frame. A fast start skips the extra request. The H2D relay also preserves the first keyframe FFmpeg reads when probing the stream.
 
 Home keeps one playing video for up to 12 seconds during navigation within the same tab. Hiding the tab, changing account or printer, losing access, or closing the camera releases it. Data saver and MJPEG skip this grace period. The browser keeps no saved camera images. The server's separate five-second grace period still lets other viewers join the upstream.

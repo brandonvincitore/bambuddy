@@ -38,14 +38,26 @@ def _rtsp_path(printer_id: int, profile: Profile) -> str:
     return f"rtsp://127.0.0.1:18554/bb-{printer_id}-{profile}"
 
 
+def _is_h2d_relay(printer_id: int | None, model: str | None) -> bool:
+    return printer_id is not None and enabled() and (model or "").strip().upper() in {"H2D", "O1D"}
+
+
 def probe_flags(printer_id: int | None, model: str | None) -> list[str]:
     # The H2D sends a keyframe on connect. With the default tiny probe,
     # "nobuffer" discards that frame and both outputs wait a full GOP.
     # Retain probe packets only on this tested relay path. Decoding still
     # uses low_delay, and the normal RTSP validation is unchanged.
-    if printer_id is not None and enabled() and (model or "").strip().upper() in {"H2D", "O1D"}:
+    if _is_h2d_relay(printer_id, model):
         return []
     return ["-fflags", "nobuffer"]
+
+
+def jpeg_encoder_flags(printer_id: int | None, model: str | None, fps: int) -> list[str]:
+    # One encoder thread keeps fewer full-resolution frames in memory. Limit
+    # this to the tested workspace rate since other viewers can start the source.
+    if fps == 8 and _is_h2d_relay(printer_id, model):
+        return ["-threads:v", "1"]
+    return []
 
 
 def relay_output(printer_id: int | None) -> list[str]:

@@ -374,3 +374,35 @@ async def test_video_disconnect_while_sending_releases_the_reader(source, relay,
         await asyncio.wait_for(response({"type": "http"}, receive, send), 1)
     assert not camera_fanout.get_subscriber_count(f"printer-{printer.id}")
     remux.return_value.terminate.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("model", "fps", "printer_id", "enabled", "single_thread"),
+    [
+        ("H2D", 8, 42, True, True),
+        (" o1d ", 8, 42, True, True),
+        ("H2D", 5, 42, True, False),
+        ("P2S", 8, 42, True, False),
+        ("H2D", 8, None, True, False),
+        ("H2D", 8, 42, False, False),
+    ],
+)
+async def test_single_thread_applies_only_to_the_relay_jpeg_encoder(
+    remux, monkeypatch, model, fps, printer_id, enabled, single_thread
+):
+    monkeypatch.setenv("BAMBUDDY_WEBRTC", "1" if enabled else "0")
+    monkeypatch.setattr(camera, "create_tls_proxy", AsyncMock(return_value=(48998, Mock())))
+    monkeypatch.setattr(camera, "close_tls_proxy", AsyncMock())
+    remux.return_value.stdout.feed_data(b"\xff\xd8frame\xff\xd9")
+    stream = camera.generate_rtsp_mjpeg_stream("192.0.2.1", "test", model, fps=fps, printer_id=printer_id)
+    try:
+        assert b"image/jpeg" in await asyncio.wait_for(anext(stream), 2)
+    finally:
+        await stream.aclose()
+
+    args = remux.await_args.args
+    output = args.index("-")
+    thread_args = ("-threads:v", "1") if single_thread else ()
+    assert "-threads:v" not in args[: args.index("-i")]
+    assert args[args.index("-i") + 2 : output] == ("-f", "mjpeg", "-q:v", "5", "-r", str(fps), *thread_args, "-an")
+    assert args[output + 1 :] == tuple(rtc.relay_output(printer_id))

@@ -711,6 +711,7 @@ async def generate_rtsp_mjpeg_stream(
         "5",
         "-r",
         str(fps),
+        *camera_webrtc.jpeg_encoder_flags(printer_id, model, fps),
         "-an",  # No audio
         "-",  # Output to stdout
         *camera_webrtc.relay_output(printer_id),
