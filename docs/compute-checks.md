@@ -38,7 +38,7 @@ disposable container when it starts.
 ```sh
 python scripts/compute.py --workers 2 --json --detach run ./test_backend.sh
 python scripts/compute.py --json status RUN_ID
-python scripts/compute.py --json --wait 60 status RUN_ID
+python scripts/compute.py --summary --wait 60 status RUN_ID
 ```
 
 Save the submitted ID and log path. Use `status` for a progress request
@@ -68,6 +68,15 @@ checks the live service separately. Use `--live-only` for the narrower build
 and probe check and `--compare-integration` only to measure a repeat run.
 
 ## Failure and handoff
+
+`--summary` works on checks and saved results. It emits a single JSON record
+with the revision, job ID, status, available timings, exit code and full log
+path. After completion it includes up to three short lines. On failure it
+looks for the first recognizable diagnostic and reports its line number.
+If none matches, `first_error_line` is null and the excerpt shows the last
+lines. This is a hint for finding the cause. Read the original log when
+needed. For sensitive jobs, use `--json` to exclude log text. Review any
+excerpt before sharing it.
 
 Save the first failure, exact selection, flags and revision. Reproduce the
 single test, repeat its file, then restore the original concurrency or order

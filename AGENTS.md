@@ -30,6 +30,10 @@
   and use `status` for a progress request. Join once with `--wait` when
   blocked. Verify the final exit code and scenario assertions. Preserve
   monitoring durations, sample counts and recovery checks.
+- For check results, use `python scripts/compute.py --summary status RUN_ID`
+  when excerpts are safe to share. Hand off the revision, exit code, key
+  result or first error, evidence path and outstanding checks. Keep the
+  complete log local. Read a specific excerpt if the summary is ambiguous.
 - With authorized delegation, split independent work and request results,
   test status and unresolved decisions. Follow the tool's completion signal
   and finish independent work before waiting. For studies, set a deadline

@@ -14,6 +14,7 @@ import signal
 import subprocess
 import time
 import uuid
+from collections import deque
 from contextlib import suppress
 from pathlib import Path
 
@@ -80,6 +81,53 @@ def snapshot(path, data):
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(data, sort_keys=True) + "\n")
     temp.replace(path)
+
+
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+FAILURE = re.compile(
+    r"^(?:FAIL(?:ED)?\b|fatal:|error\b|E\s{2,}|× |Traceback |Command exceeded |Checkout changed )"
+    r"|\b\w*(?:Error|Exception):|: error TS\d+|:\d+:\d+: [A-Z]+\d{3}\b",
+    re.I,
+)
+RESULT = re.compile(r"\b\d+ (?:passed|failed|skipped)\b|^Receipt |^All checks passed")
+
+
+def log_excerpt(log, failed):
+    """Read bounded lines without copying a large log into the manifest or stdout."""
+    recent = deque(maxlen=3)
+    first = None
+    with log.open("rb") as stream:
+        number = 0
+        while chunk := stream.readline(4096):
+            number += 1
+            line = ANSI.sub("", chunk.decode(errors="replace")).strip()
+            truncated = len(line) > 240 or len(chunk) == 4096 and not chunk.endswith(b"\n")
+            while len(chunk) == 4096 and not chunk.endswith(b"\n"):
+                chunk = stream.readline(4096)
+            if not line:
+                continue
+            line = line[:240] + ("…" if truncated else "")
+            if failed and first is None and FAILURE.search(line):
+                first = number
+                recent.clear()
+            if failed or RESULT.search(line):
+                recent.append(line)
+            if first is not None and len(recent) == recent.maxlen:
+                break
+    return {"first_error_line": first, "excerpt": list(recent)}
+
+
+def summary(info):
+    """Opt-in handoff. Keep raw output private for ordinary status requests."""
+    fields = ("id", "kind", "status", "exit", "queue_s", "wall_s", "log")
+    result = {key: info[key] for key in fields if key in info}
+    result.update(commit=info["input"]["commit"], dirty=info["input"]["dirty"])
+    if "exit" in info:
+        try:
+            result.update(log_excerpt(Path(info["log"]), info["exit"] != 0))
+        except OSError as exc:
+            result["log_error"] = str(exc)
+    return result
 
 
 def wait_for_result(log, seconds):
@@ -239,6 +287,7 @@ def main():
     parser.add_argument("--cache", choices=["hit", "miss", "unknown"], default="unknown")
     parser.add_argument("--detach", action="store_true")
     parser.add_argument("--json", action="store_true", help="Emit one JSON record including the log path")
+    parser.add_argument("--summary", action="store_true", help="Emit compact JSON with up to three lines of log text")
     parser.add_argument("--timeout", type=int, metavar="SECONDS", help="Limit execution time of a run command")
     parser.add_argument(
         "--wait", type=int, metavar="SECONDS", help="Wait up to this long for status, without cancelling"
@@ -250,6 +299,15 @@ def main():
     )
     parser.add_argument("items", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.summary:
+        if args.action == "capacity":
+            parser.error("--summary requires a check or status")
+        args.json = True
+
+    def report(info):
+        pretty = args.action == "status" and not args.json
+        print(json.dumps(summary(info) if args.summary else info, indent=2 if pretty else None))
+
     if args.wait is not None and (args.action != "status" or args.wait <= 0):
         parser.error("--wait requires status and a positive number of seconds")
     if args.timeout is not None and (args.action != "run" or args.timeout <= 0):
@@ -272,7 +330,7 @@ def main():
         except FileNotFoundError:
             parser.error(f"Unknown run or missing log for {path.stem}")
         info["log"] = str(path.with_suffix(".log"))
-        print(json.dumps(info, indent=None if args.json else 2))
+        report(info)
         if not args.json:
             print("Log", info["log"])
         return info.get("exit", 2)
@@ -334,7 +392,7 @@ def main():
         if args.detach:
             if os.fork():
                 if args.json:
-                    print(json.dumps(info))
+                    report(info)
                 return 0
             os.setsid()
             signal.signal(signal.SIGHUP, signal.SIG_IGN)
@@ -342,7 +400,7 @@ def main():
                 for fd in (0, 1, 2):
                     os.dup2(null.fileno(), fd)
         result = run_check(args, command, path, info, output)
-    print(json.dumps(info))
+    report(info)
     return result
 
 

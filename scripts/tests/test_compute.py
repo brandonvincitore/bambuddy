@@ -44,6 +44,43 @@ def test_missing_program_reports_the_failed_prerequisite(tmp_path):
     assert command in Path(record["log"]).read_text()
 
 
+def test_summary_finds_first_failure_and_keeps_long_output_local(tmp_path):
+    result = invoke(
+        tmp_path,
+        "--summary",
+        "run",
+        sys.executable,
+        "-c",
+        r"print('setup ' * 100000); print('\x1b[31mFAILED example\x1b[0m'); print('detail'); "
+        "print('b' * 100000); print('FAILED later'); raise SystemExit(7)",
+    )
+    record = json.loads(result.stdout)
+    assert result.returncode == record["exit"] == 7
+    assert record["first_error_line"] == 2
+    assert record["excerpt"] == ["FAILED example", "detail", "b" * 240 + "…"]
+    assert record["commit"] and record["wall_s"] > 0
+    assert len(result.stdout) < 1400
+    log = Path(record["log"])
+    assert log.stat().st_size > 700000 and log.read_text().endswith("FAILED later\n")
+    assert json.loads(invoke(tmp_path, "--summary", "status", record["id"]).stdout) == record
+    full = invoke(tmp_path, "--json", "status", record["id"])
+    assert "FAILED example" not in full.stdout
+    log.unlink()
+    missing = invoke(tmp_path, "--summary", "status", record["id"])
+    assert missing.returncode == 7 and "log_error" in json.loads(missing.stdout)
+
+
+def test_summary_limits_success_and_distinguishes_incomplete_and_unknown_failures(tmp_path):
+    log = tmp_path / "log"
+    log.write_bytes(b"internal details\n42 passed in 1s\nother details\n")
+    assert compute.log_excerpt(log, False) == {"first_error_line": None, "excerpt": ["42 passed in 1s"]}
+    log.write_bytes(b"header\n1\n2\n\xff\n")
+    assert compute.log_excerpt(log, True) == {"first_error_line": None, "excerpt": ["1", "2", "�"]}
+    pending = {"status": "running", "input": {"commit": "rev", "dirty": False}, "log": str(log)}
+    assert "excerpt" not in compute.summary(pending)
+    assert "exit" not in compute.summary(pending)
+
+
 def test_detached_status_and_bounded_join_keep_the_original_exit_code(tmp_path):
     gate = tmp_path / "gate"
     with gate.open("w") as lock:
