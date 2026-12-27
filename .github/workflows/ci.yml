@@ -6,7 +6,7 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-    # A manual full run also exports a fresh timing file for review.
+    # Manual runs and main pushes export a fresh timing file for review.
 
 # Skip CI for PRs authored by repo owner (they run tests locally)
 # Uses PR author instead of triggering actor so rebasing by owner doesn't skip CI
@@ -194,10 +194,10 @@ jobs:
           # $CWD/.test_durations, and this job runs from backend/ while the
           # Docker job below runs from the image root. Left implicit, one of
           # them silently finds no file and falls back to the count split.
-          # Record only this shard on a manual run. Use the existing timing
+          # Record this shard on main pushes and manual runs. Use the existing timing
           # file for selection, then discard stale IDs after the run.
           timings=()
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             timings=(--store-durations --clean-durations)
           fi
           python -m pytest tests/ \
@@ -208,11 +208,11 @@ jobs:
             --durations-path tests/.test_durations "${timings[@]}"
 
       - name: Stage the successful shard
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
         run: cp backend/tests/.test_durations shard-${{ matrix.shard }}.json
 
       - uses: actions/upload-artifact@v7
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
         with:
           name: pytest-times-${{ matrix.shard }}
           path: shard-${{ matrix.shard }}.json
@@ -221,7 +221,7 @@ jobs:
 
   refresh-timings:
     needs: backend-tests
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

@@ -10744,7 +10744,10 @@ export function PrintersPage() {
   const { data: obicoPrinterStatus } = useQuery({
     queryKey: ['obico-printer-status'],
     queryFn: api.getObicoPrinterStatus,
-    refetchInterval: 10000,
+    // Local settings changes invalidate the query. Rediscover changes made
+    // on another device on focus, and retry an unsuccessful first read.
+    refetchOnWindowFocus: 'always',
+    refetchInterval: (query) => query.state.data?.enabled === false ? false : 10000,
   });
   const { data: octoEverywherePrinterStatus } = useQuery({
     queryKey: ['octoeverywhere-printer-status'],
