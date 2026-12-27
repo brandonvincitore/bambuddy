@@ -121,12 +121,13 @@ trap cleanup EXIT
 run_suite() {
     local service=$1 id status
     "${compose[@]}" build "${cache[@]}" "$service"
-    "${compose[@]}" up --no-build -d "$service"
-    id=$("${compose[@]}" ps -aq "$service")
+    id=$("${compose[@]}" run -d --no-deps "$service") || return 1
+    [[ -n $id ]] || return 1
     echo "$id" > "$run/$service.id"
     "${docker_cmd[@]}" logs -f "$id" 2>&1 | tee "$run/$service.log"
-    status=$("${docker_cmd[@]}" wait "$id")
+    status=$("${docker_cmd[@]}" wait "$id") || return 1
     echo "$status" > "$run/$service.exit"
+    "${docker_cmd[@]}" rm -v "$id" >/dev/null || return 1
     return "$status"
 }
 

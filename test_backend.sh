@@ -1,6 +1,13 @@
 #!/bin/sh
 
-cd backend
+# Match the test container. Limit native pools inside each Python worker.
+workers=${BAMBUDDY_TEST_WORKERS:-4}
+case "$workers" in
+    *[!0-9]*|0*) echo "BAMBUDDY_TEST_WORKERS must be a positive integer" >&2; exit 2 ;;
+esac
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+cd backend || exit 1
 { ruff check && ruff format --check; } || exit 1
 # The SpoolBuddy daemon, linted and tested here too (its tests run below).
 { ruff check ../spoolbuddy && ruff format --check ../spoolbuddy; } || exit 1
@@ -85,9 +92,9 @@ else
 fi
 
 if [ "$1" = "--full" ]; then
-../venv/bin/python3 -m pytest tests/ -n 30 || exit 1
+../venv/bin/python3 -m pytest tests/ -n "$workers" || exit 1
 else
-../venv/bin/python3 -m pytest tests/ -n 30 --ignore=tests/unit/services/test_bambu_ftp.py || exit 1
+../venv/bin/python3 -m pytest tests/ -n "$workers" --ignore=tests/unit/services/test_bambu_ftp.py || exit 1
 fi
 
 # The SpoolBuddy daemon's tests. It runs on the Raspberry Pi, not in the
@@ -120,6 +127,6 @@ else
         exit 1
     fi
     TEST_POSTGRES_URL="postgresql+asyncpg://postgres:tests@127.0.0.1:$port/postgres" \
-        ../venv/bin/python3 -m pytest tests/ -n 30
+        ../venv/bin/python3 -m pytest tests/ -n "$workers"
 ) || exit 1
 fi

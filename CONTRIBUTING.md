@@ -388,6 +388,8 @@ CodeQL defaults to one thread per language. Set `BAMBUDDY_CODEQL_THREADS`
 to a positive integer to tune it. The full local pipeline hands the
 smoke-tested image ID to Trivy. Standalone image scans build a fresh target.
 
+See the [shared check workflow](docs/compute-checks.md) for queuing, reconnecting, fixture checks and CI timing refreshes.
+
 ### Running Tests Individually
 
 **Backend** — tests are in `backend/tests/` with `unit/` and `integration/` subdirectories:
@@ -439,6 +441,23 @@ npm run test:run       # Single run
 npm test               # Watch mode
 npm run test:coverage  # With coverage
 ```
+
+### Running checks on a shared machine
+
+Use `BAMBUDDY_LOW_MEMORY=1 ./test_frontend.sh` to run TypeScript, single-threaded
+ESLint and Knip in sequence, then Vitest with two workers. Otherwise Vitest uses
+up to four available workers. Set `BAMBUDDY_VITEST_WORKERS` to override this
+or pass `npm --prefix frontend run test:run -- --maxWorkers=2 path/to/file.test.ts`.
+npm runs locale parity after a successful run via its post script. Keep npm lifecycle
+scripts enabled or run `npm --prefix frontend run check:i18n` explicitly.
+
+`BAMBUDDY_TEST_WORKERS=2 ./test_backend.sh` adjusts both database runs (default
+four). The backend test image accepts the same variable. Native math libraries
+use one thread per worker. Use positive integers for both worker settings.
+
+The temporary build in `test_frontend.sh` skips the gzip size report via
+`BAMBUDDY_SCRATCH_BUILD=1`. It still checks the browser baseline. Normal
+production builds retain the size report.
 
 ## CI Pipeline
 
