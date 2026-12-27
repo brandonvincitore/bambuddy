@@ -16,7 +16,9 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import BinaryIO
 
+import anyio
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse as FastAPIFileResponse
 from sqlalchemy import delete, distinct, func, select, update
@@ -433,6 +435,49 @@ def validate_print_file_upload(filename: str, content: bytes) -> None:
                 "from your slicer using its 'Export Plate Sliced File' action."
             ),
         )
+
+
+# Share a small pool budget across concurrent imports. Keep each member's
+# stream, decompression and writes together in one worker until it closes.
+_IMPORT_LIMIT = anyio.CapacityLimiter(2)
+_COPY_BYTES = 256 * 1024
+
+
+def _store_stream(source: BinaryIO, path: Path, filename: str, *, validate: bool = True) -> tuple[int, str, str]:
+    header = source.read(4)
+    if validate:
+        validate_print_file_upload(filename, header)
+
+    digest = hashlib.sha256()
+    size = 0
+    # A writable external folder can change since destination resolution.
+    # Never overwrite (or clean up) a file another writer created first.
+    try:
+        output = path.open("xb")
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=f"A file named {filename!r} already exists") from exc
+    identity = None
+    try:
+        with output:
+            identity = os.fstat(output.fileno())
+            block = header
+            while block:
+                output.write(block)
+                digest.update(block)
+                size += len(block)
+                block = source.read(_COPY_BYTES)
+        return size, digest.hexdigest(), classify_file_type(filename, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            if identity is not None and os.path.samestat(identity, path.lstat()):
+                path.unlink()
+        raise
+
+
+def _store_member(archive: zipfile.ZipFile, member: str, path: Path) -> tuple[int, str, str]:
+    with archive.open(member) as source:
+        # As before, ZIPs may include supporting files such as raw G-code.
+        return _store_stream(source, path, os.path.basename(member), validate=False)
 
 
 def _resolve_upload_destination(target_folder: LibraryFolder | None, filename: str) -> tuple[Path, bool]:
@@ -2690,21 +2735,9 @@ async def upload_file(
         # ordering / tests.
         file_path, is_external_upload = _resolve_upload_destination(target_folder, filename)
 
-        # Read upload now so the validation can sniff magic bytes; the file
-        # is written to disk only after the checks. #1401.
-        content = await file.read()
-        validate_print_file_upload(filename, content)
-
-        # Save file
-        with open(file_path, "wb") as f:
-            f.write(content)
-
-        # Now that the bytes are on disk the zip can settle what the name only
-        # guessed at: a sliced 3MF uploaded as `Foo.3mf` is a sliced 3MF (#2993).
-        file_type = classify_file_type(filename, file_path)
-
-        # Calculate hash
-        file_hash = calculate_file_hash(file_path)
+        file_size, file_hash, file_type = await anyio.to_thread.run_sync(
+            _store_stream, file.file, file_path, filename, limiter=_IMPORT_LIMIT
+        )
 
         # Check for duplicates
         dup_result = await db.execute(
@@ -2720,7 +2753,7 @@ async def upload_file(
         if ext == ".3mf":
             try:
                 parser = ThreeMFParser(str(file_path))
-                raw_metadata = parser.parse()
+                raw_metadata = await anyio.to_thread.run_sync(parser.parse, limiter=_IMPORT_LIMIT)
 
                 # Extract thumbnail before cleaning metadata
                 thumbnail_data = raw_metadata.get("_thumbnail_data")
@@ -2798,7 +2831,7 @@ async def upload_file(
             filename=filename,
             file_path=_stored_file_path(file_path, is_external_upload),
             file_type=file_type,
-            file_size=len(content),
+            file_size=file_size,
             file_hash=file_hash,
             thumbnail_path=to_relative_path(thumbnail_path) if thumbnail_path else None,
             file_metadata=_without_print_name(metadata) if metadata else None,
@@ -2846,8 +2879,6 @@ async def extract_zip_file(
         create_folder_from_zip: If True, create a folder named after the ZIP file and extract into it
         generate_stl_thumbnails: If True, generate thumbnails for STL files
     """
-    import tempfile
-
     # Marking the extracted files as clearing their plate takes printers:clear_plate (#3576)
     if clears_plate:
         require_clear_plate_permission(actor)
@@ -2873,15 +2904,6 @@ async def extract_zip_file(
                     "Extract the ZIP on the external mount and run 'Scan External Folder' instead."
                 ),
             )
-
-    # Save ZIP to temp file
-    try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as tmp:
-            content = await file.read()
-            tmp.write(content)
-            tmp_path = tmp.name
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save ZIP file: {str(e)}")
 
     extracted_files: list[ZipExtractResult] = []
     errors: list[ZipExtractError] = []
@@ -2932,7 +2954,9 @@ async def extract_zip_file(
             logger.info("Created new folder '%s' with id=%s", zip_folder_name, zip_folder_id)
 
     try:
-        with zipfile.ZipFile(tmp_path, "r") as zf:
+        # UploadFile already owns a seekable spool. ZipFile leaves it open
+        # for FastAPI to close at the end of this request.
+        with await anyio.to_thread.run_sync(zipfile.ZipFile, file.file, limiter=_IMPORT_LIMIT) as zf:
             # Filter out directories and hidden/system files
             file_list = [
                 name
@@ -3011,18 +3035,9 @@ async def extract_zip_file(
                         get_library_files_dir() / unique_filename
                     )  # SEC-PATH-OK: unique_filename = uuid.uuid4().hex + ext
 
-                    # Extract and save file
-                    file_content = zf.read(zip_path)
-                    with open(file_path, "wb") as f:
-                        f.write(file_content)
-
-                    # Classified once the bytes are on disk so a sliced 3MF
-                    # named `Foo.3mf` inside the zip is recognised as sliced
-                    # (#2993) rather than trusted to say so in its name.
-                    file_type = classify_file_type(filename, file_path)
-
-                    # Calculate hash
-                    file_hash = calculate_file_hash(file_path)
+                    file_size, file_hash, file_type = await anyio.to_thread.run_sync(
+                        _store_member, zf, zip_path, file_path, limiter=_IMPORT_LIMIT
+                    )
 
                     # Extract metadata and thumbnail for 3MF files
                     metadata = {}
@@ -3032,7 +3047,7 @@ async def extract_zip_file(
                     if ext == ".3mf":
                         try:
                             parser = ThreeMFParser(str(file_path))
-                            raw_metadata = parser.parse()
+                            raw_metadata = await anyio.to_thread.run_sync(parser.parse, limiter=_IMPORT_LIMIT)
 
                             thumbnail_data = raw_metadata.get("_thumbnail_data")
                             thumbnail_ext = raw_metadata.get("_thumbnail_ext", ".png")
@@ -3089,7 +3104,7 @@ async def extract_zip_file(
                         # even a single triangle, and bulk-uploaded ZIPs of
                         # stub STLs would otherwise log one debug line per
                         # file via the empty-mesh branch in trimesh.load.
-                        if generate_stl_thumbnails and len(file_content) >= MIN_USABLE_STL_BYTES:
+                        if generate_stl_thumbnails and file_size >= MIN_USABLE_STL_BYTES:
                             thumbnail_path = await _render_stl_thumbnail(file_path, thumbnails_dir)
 
                     # Create database entry (store relative paths for portability)
@@ -3098,7 +3113,7 @@ async def extract_zip_file(
                         filename=filename,
                         file_path=to_relative_path(file_path),
                         file_type=file_type,
-                        file_size=len(file_content),
+                        file_size=file_size,
                         file_hash=file_hash,
                         thumbnail_path=to_relative_path(thumbnail_path) if thumbnail_path else None,
                         file_metadata=_without_print_name(metadata) if metadata else None,
@@ -3141,12 +3156,6 @@ async def extract_zip_file(
     except Exception as e:
         logger.error("ZIP extraction failed: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail=f"ZIP extraction failed: {str(e)}")
-    finally:
-        # Clean up temp file
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass  # Best-effort temp file cleanup; ignore if already removed
 
 
 # ============ STL Thumbnail Batch Generation ============
