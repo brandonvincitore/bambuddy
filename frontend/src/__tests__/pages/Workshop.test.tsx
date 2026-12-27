@@ -170,6 +170,18 @@ describe('Workshop on Home', () => {
     expect(queue).not.toHaveBeenCalled();
   });
 
+  it('switches from scoped Home summaries to complete first pages on open', async () => {
+    const requests = vi.spyOn(api, 'getMakeRequests');
+    const history = vi.spyOn(api, 'getWorkshopHistory');
+    home({ history: [older] });
+    await screen.findByText('How did it come out?');
+    expect(requests).toHaveBeenCalledWith(1, 0, true);
+    expect(history).toHaveBeenCalledWith(1, 0, undefined, true);
+    await make();
+    await waitFor(() => expect(history).toHaveBeenCalledWith(1, 0, undefined, false));
+    expect(requests).toHaveBeenCalledWith(1, 0, false);
+  });
+
   it('loads older revisions across page boundaries and keeps a single model row', async () => {
     const history = Array.from({ length: 100 }, (_, i) => ({ ...model, id: 'version-' + i }));
     const { reads } = home({ history: [...history, older] });
@@ -206,7 +218,7 @@ describe('Workshop on Home', () => {
       return HttpResponse.json(requests[1]);
     }));
     fireEvent.click(await screen.findByText('Which width?'));
-    expect(dialog().getByRole('link', { name: 'Open in T3' })).toHaveAttribute('href',
+    expect(await dialog().findByRole('link', { name: 'Open in T3' })).toHaveAttribute('href',
       'https://app.t3.codes/threads/' + common.environment_id + '/mcp%3Athread-1');
     const reply = dialog().getByRole('button', { name: 'Send reply' });
     expect(reply).toBeDisabled();
@@ -233,7 +245,7 @@ describe('Workshop on Home', () => {
       return HttpResponse.json(requests[0]);
     }));
     fireEvent.click(await screen.findByText('Preparation failed'));
-    fireEvent.click(dialog().getByRole('button', { name: 'Retry' }));
+    fireEvent.click(await dialog().findByRole('button', { name: 'Retry' }));
     expect(await dialog().findByText(/no longer available/)).toBeVisible();
     expect(retry).toHaveBeenCalledWith({ event_id: pending.event_id });
     expect(dialog().queryByRole('link', { name: 'Review & Print' })).toBeNull();
@@ -284,7 +296,7 @@ describe('Workshop on Home', () => {
     );
     home({ history });
     fireEvent.click(await screen.findByText('How did it come out?'));
-    expect(dialog().getByText(model.question!)).toBeVisible();
+    expect(await dialog().findByText(model.question!)).toBeVisible();
     expect(dialog().getByRole('img')).toHaveAttribute('src', '/api/v1/archives/74/photos/file%202.jpg');
     fireEvent.change(dialog().getByLabelText('Add photo', { selector: 'input' }), {
       target: { files: [new File(['sample'], 'finish.png', { type: 'image/png' })] },

@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.orm import load_only
 
 from backend.app.api.routes.prepared_prints import PreparedResponse, _owner, _response
 from backend.app.api.routes.workshop_make import DB, Actor
@@ -73,7 +74,7 @@ def _revisions(owner, scope):
     return query if clause is None else query.where(clause)
 
 
-async def _attempts(db, actor, scope, rows, attempt_id=None):
+async def _attempts(db, actor, scope, rows, attempt_id=None, *, summary=False):
     query = (
         select(WorkshopAttempt, PrintQueueItem, PrintLogEntry, PrintArchive)
         .outerjoin(PrintQueueItem, PrintQueueItem.id == WorkshopAttempt.queue_id)
@@ -83,6 +84,19 @@ async def _attempts(db, actor, scope, rows, attempt_id=None):
         .execution_options(include_open_runs=True)
         .order_by(WorkshopAttempt.created_at.desc(), WorkshopAttempt.id)
     )
+    if summary:
+        # Home needs the newest finished attempt visible to this caller, not
+        # every archive's settings, photos or other large JSON columns.
+        query = query.options(
+            load_only(WorkshopAttempt.preparation_id, WorkshopAttempt.created_at, WorkshopAttempt.feedback),
+            load_only(
+                PrintQueueItem.created_by_id, PrintQueueItem.printer_id, PrintQueueItem.plate_id, PrintQueueItem.status
+            ),
+            load_only(
+                PrintLogEntry.created_by_id, PrintLogEntry.printer_id, PrintLogEntry.plate_id, PrintLogEntry.status
+            ),
+            load_only(PrintArchive.deleted_at, PrintArchive.created_by_id),
+        )
     if attempt_id:
         query = query.where(WorkshopAttempt.id == str(attempt_id))
     queue_access = any(actor.has_permission(p.value) for p in (Permission.QUEUE_READ_ALL, Permission.QUEUE_READ_OWN))
@@ -104,6 +118,29 @@ async def _attempts(db, actor, scope, rows, attempt_id=None):
             continue
         if archive and (archive.deleted_at or (archive.created_by_id != actor.id and not all_archives)):
             continue
+        if summary:
+            status = run.status if run else queue.status if queue else "removed"
+            if status.lower() not in {"completed", "failed", "stopped", "cancelled", "aborted", "finished", "success"}:
+                continue
+            # Do not fall back to a previous result once the latest is rated.
+            if not record.feedback:
+                yield (
+                    record,
+                    Attempt(
+                        id=record.id,
+                        queue_id=None,
+                        archive_id=None,
+                        created_at=record.created_at.replace(tzinfo=timezone.utc),
+                        status=status,
+                        settings={},
+                        grams=None,
+                        seconds=None,
+                        failure=None,
+                        photos=[],
+                        feedback=None,
+                    ),
+                )
+            return
         photos = []
         if archive and archive.photos:
             from backend.app.api.routes.archives import _visible_photos
@@ -141,6 +178,7 @@ async def history(
     scope: PrinterScope = RequestPrinterScope,
     printer_id: int | None = None,
     job_key: str | None = None,
+    summary: bool = False,
     limit: int = Query(100, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> list[Revision]:
@@ -152,6 +190,13 @@ async def history(
     if job_key is not None:
         query = query.where(PreparedPrint.job_key == job_key)
     query = query.order_by(PreparedPrint.created_at.desc(), PreparedPrint.id).offset(offset).limit(limit)
+    if summary:
+        models = {row.id: row for row in await db.scalars(query)}
+        if models:
+            async for record, attempt in _attempts(db, actor, scope, models, summary=True):
+                model = models[record.preparation_id]
+                return [Revision(**_response(model).model_dump(), state=model.state, attempts=[attempt])]
+        return []
     rows = {row.id: Revision(**_response(row).model_dump(), state=row.state) for row in await db.scalars(query)}
     if rows:
         async for record, attempt in _attempts(db, actor, scope, rows):
