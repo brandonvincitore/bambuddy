@@ -38,6 +38,12 @@
   test status and unresolved decisions. Follow the tool's completion signal
   and finish independent work before waiting. For studies, set a deadline
   and fetch each result once. Report missing participants.
+- Before launching a study cohort, run the matching simulated scenario and
+  validate its receipt with `scripts/check_study.py`. Inspect the first
+  capture. Stop the launch if validation fails or the target changes. Use
+  `--workspace` for the Home style regression. Other tasks need their own
+  required actions. Keep the dry run separate from blind participants and
+  preserve the agreed sample size and required reviews.
 - For T3 history, keep a cursor and short result per thread and view. Reuse
   completed results while their run and update time remain unchanged. Index
   each page once with `t3_thread_read` from `afterPosition=-1`, then pass

@@ -113,8 +113,12 @@ def build(tree, runtime, env, flags):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--install", action="store_true", help="Seed a new checkout's absent node_modules only")
+    cli.add_argument("--expect-commit", help="Require this full commit ID and pin the exported tree to it")
     args = cli.parse_args()
-    tree = git("rev-parse", "HEAD:frontend")
+    commit = git("rev-parse", "HEAD")
+    if args.expect_commit and args.expect_commit != commit:
+        cli.error("The requested commit differs from HEAD")
+    tree = git("rev-parse", f"{commit}:frontend")
     scope = ["frontend/" + n for n in MANIFESTS] if args.install else ["frontend"]
     if git("status", "--porcelain", "--", *scope):
         cli.error("Uncommitted inputs. Use an ordinary scratch build or commit the changes first")

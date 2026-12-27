@@ -112,7 +112,45 @@ Resume when capacity returns. Keep independent participants, clean profiles
 and blind prompts where the study requires them.
 
 Run a deterministic dry run against a simulated device before inviting
-participants. Have the harness record the served commit, a digest of the
+participants. Use one coordinator to verify the receipt, inspect the first
+capture, collect results and clean up. Keep this evidence out of blind
+participant prompts.
+
+### Workspace style regression
+
+For the Home workspace flow, use a clean committed checkout. Install
+Playwright in the development environment once. The browser is optional
+for other checks and for verifying saved receipts.
+
+```sh
+python -m pip install playwright==1.65.2
+python -m playwright install chromium --only-shell
+python scripts/compute.py --summary run python scripts/check_study.py --workspace
+```
+
+One Chromium pass loads the verified standard frontend snapshot with a
+simulated read-only H2D. The harness intercepts browser requests locally,
+blocks service workers and simulates WebSockets. It opens Customize, switches
+from Focus to Studio, checks dismissal and focus restoration, reloads to
+check persistence, then restores Focus and verifies the reset after reload.
+Desktop and phone have independent storage. The phone profile uses 390 × 844
+CSS pixels at scale 2. Desktop uses 1280 × 800 at scale 1.
+
+The receipt and eight viewport screenshots live under
+`${XDG_STATE_HOME:-$HOME/.local/state}/bambuddy/studies`. Reuse the saved
+receipt for this scenario on the same clean revision. The validator checks
+both profiles, required actions, state digests, observed styles, overflow,
+physical screenshot sizes and file hashes. Pass the printed receipt path
+to recheck the evidence without a new browser session.
+
+```sh
+python scripts/check_study.py --workspace /path/to/receipt.json
+```
+
+### Other study scenarios
+
+Use a dry run that exercises the actual task and devices under study. Have
+the harness record the served commit, a digest of the
 fixture before and after reset, the required interactions and a screenshot
 relative to the receipt. Use physical pixel dimensions including display
 scale. For example, the harness could produce this JSON.
@@ -130,9 +168,23 @@ scale. For example, the harness could produce this JSON.
 ```
 
 Run `python scripts/check_study.py receipt.json --require open --require dismiss`
-against the clean target revision. Review the first capture for correctness.
-This validates recorded evidence and catches blank or cropped frames. The
-harness still needs to exercise the scenario and report its actual state.
+against the clean target revision. Repeat `--require` for every interaction.
+This checks the reported evidence, including blank or cropped frames. The
+harness is responsible for observing the actual fixture and its reset.
+
+### Start an authorized cohort
+
+For a command-line coordinator, append `--launch COMMAND ARG...` last to
+the receipt check. The command runs once from the repository root after
+validation on a clean, unchanged revision. It receives the absolute receipt
+path in `BAMBUDDY_STUDY_RECEIPT`. The checker propagates the command's exit
+status. Only supply a command you intend to run. Receipt contents never
+select the executable.
+
+For agent tools, check the receipt immediately before requesting participants.
+On a failed check, resolve the fixture problem and run a new dry run. Keep
+independent sessions and required product reviews. The scripted pass does
+not count toward the participant total.
 
 ## Final verification
 
