@@ -374,3 +374,22 @@ async def test_video_disconnect_while_sending_releases_the_reader(source, relay,
         await asyncio.wait_for(response({"type": "http"}, receive, send), 1)
     assert not camera_fanout.get_subscriber_count(f"printer-{printer.id}")
     remux.return_value.terminate.assert_called_once()
+
+
+async def test_jpeg_trial_only_applies_to_the_h2d_relay_at_eight_fps(monkeypatch):
+    monkeypatch.setenv("BAMBUDDY_WEBRTC", "1")
+    monkeypatch.delenv("BAMBUDDY_RELAY_JPEG_TRIAL", raising=False)
+    assert rtc.jpeg_rate_args(1, "H2D", 8) == ["-r", "8"]
+    original = rtc.relay_output(1)
+    monkeypatch.setenv("BAMBUDDY_RELAY_JPEG_TRIAL", "1")
+    for model in ("H2D", "o1d"):
+        args = rtc.jpeg_rate_args(1, model, 8)
+        assert "fps=8,mpdecimate=max=3:hi=0:lo=0:frac=0" in args
+        assert "vfr" in args
+        assert "-r" not in args
+    assert rtc.relay_output(1) == original
+    assert rtc.jpeg_rate_args(1, "P2S", 8) == ["-r", "8"]
+    assert rtc.jpeg_rate_args(None, "H2D", 8) == ["-r", "8"]
+    assert rtc.jpeg_rate_args(1, "H2D", 5) == ["-r", "5"]
+    monkeypatch.delenv("BAMBUDDY_WEBRTC")
+    assert rtc.jpeg_rate_args(1, "H2D", 8) == ["-r", "8"]

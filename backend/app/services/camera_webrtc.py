@@ -48,6 +48,23 @@ def probe_flags(printer_id: int | None, model: str | None) -> list[str]:
     return ["-fflags", "nobuffer"]
 
 
+def jpeg_rate_args(printer_id: int | None, model: str | None, fps: int) -> list[str]:
+    """Optional H2D relay trial. Keep the original timing on every other path."""
+    if (
+        os.environ.get("BAMBUDDY_RELAY_JPEG_TRIAL") == "1"
+        and enabled()
+        and printer_id is not None
+        and (model or "").strip().upper() in {"H2D", "O1D"}
+        and fps == 8
+    ):
+        # Sample before encoding. Drop at most three identical frames so
+        # snapshots and the frozen-frame watchdog still see a heartbeat.
+        # VFR avoids filling gaps with newly encoded copies. These options
+        # end at the first output and never filter the copied H.264 track.
+        return ["-vf", "fps=8,mpdecimate=max=3:hi=0:lo=0:frac=0", "-fps_mode", "vfr", "-threads:v", "1"]
+    return ["-r", str(fps)]
+
+
 def relay_output(printer_id: int | None) -> list[str]:
     if not enabled() or printer_id is None:
         return []
