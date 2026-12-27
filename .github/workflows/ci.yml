@@ -6,7 +6,7 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-    # Run on PRs targeting main, but skip for repo owner (runs local tests)
+    # Manual runs and main pushes export a fresh timing file for review.
 
 # Skip CI for PRs authored by repo owner (they run tests locally)
 # Uses PR author instead of triggering actor so rebasing by owner doesn't skip CI
@@ -33,8 +33,20 @@ jobs:
     name: Backend Lint
     runs-on: ubuntu-latest
     if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+
+      - name: Check the exact PR merge for documentation-only changes
+        id: scope
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci_compute.py docs "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -129,8 +141,8 @@ jobs:
   backend-tests:
     name: Backend Tests (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
     needs: backend-lint
+    if: needs.backend-lint.outputs.docs_only != 'true'
     strategy:
       # Don't cancel sibling shards if one fails — we want every shard's
       # failure list, not just the first one, so a single PR push shows
@@ -231,8 +243,8 @@ jobs:
     # spidev, smbus2), so they need only the backend's pinned packages.
     name: SpoolBuddy Tests
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
     needs: backend-lint
+    if: needs.backend-lint.outputs.docs_only != 'true'
     steps:
       - uses: actions/checkout@v6
 
@@ -267,8 +279,8 @@ jobs:
     # install (see scripts/check_postgres_upgrade.py).
     name: PostgreSQL Upgrade Check
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
     needs: backend-lint
+    if: needs.backend-lint.outputs.docs_only != 'true'
     services:
       postgres:
         # The version the docker-compose example and the wiki use.
@@ -320,7 +332,8 @@ jobs:
   frontend-lint:
     name: Frontend Lint
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
+    needs: backend-lint
+    if: needs.backend-lint.outputs.docs_only != 'true'
     steps:
       - uses: actions/checkout@v6
 
@@ -424,7 +437,8 @@ jobs:
   frontend-typecheck:
     name: Frontend Type Check
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
+    needs: backend-lint
+    if: needs.backend-lint.outputs.docs_only != 'true'
     steps:
       - uses: actions/checkout@v6
 
@@ -452,6 +466,8 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
     needs: [frontend-lint, frontend-typecheck]
+    outputs:
+      build: ${{ steps.production.outcome }}
     steps:
       - uses: actions/checkout@v6
 
@@ -472,28 +488,21 @@ jobs:
         working-directory: frontend
         run: npm run test:run
 
+      - name: Build with the same installation and check the browser baseline
+        id: production
+        working-directory: frontend
+        run: npm run build
+
+  # Keep the existing named check for branch protections and Docker.
   frontend-build:
     name: Frontend Build
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
-    needs: [frontend-tests]
+    needs: frontend-tests
     steps:
-      - uses: actions/checkout@v6
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install dependencies
-        working-directory: frontend
-        run: npm ci
-
-      - name: Build
-        working-directory: frontend
-        run: npm run build
+      - name: Verify the production build completed
+        env:
+          RESULT: ${{ needs.frontend-tests.outputs.build }}
+        run: test "$RESULT" = success
 
   # ============================================================================
   # Docker Tests (matches test_docker.sh)
@@ -509,7 +518,8 @@ jobs:
   docker-backend-tests:
     name: Docker Backend Tests (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
+    needs: backend-lint
+    if: needs.backend-lint.outputs.docs_only != 'true'
     timeout-minutes: 20
     strategy:
       fail-fast: false
