@@ -16,7 +16,10 @@ services:
     environment:
       - TESTING=1
       - PYTHONUNBUFFERED=1
-      - BAMBUDDY_TEST_WORKERS=${BAMBUDDY_TEST_WORKERS:-4}
+      - OPENBLAS_NUM_THREADS=1
+      - OMP_NUM_THREADS=1
+      - MKL_NUM_THREADS=1
+    command: ["pytest", "backend/tests/", "--tb=short", "-p", "no:cacheprovider", "-n", "${BAMBUDDY_TEST_WORKERS:-4}"]
 
   # Frontend unit tests
   frontend-test:
@@ -31,9 +34,8 @@ services:
 
   # Integration test - full application
   integration:
-    build:
-      context: ${BAMBUDDY_TEST_CONTEXT:-.}
-      dockerfile: Dockerfile
+    image: ${BAMBUDDY_TEST_IMAGE:-bambuddy:test}
+    pull_policy: never
     environment:
       - TESTING=1
       - DATA_DIR=/app/data
@@ -45,25 +47,6 @@ services:
       start_period: 10s
     volumes:
       - integration_test_data:/app/data
-
-  # Integration test runner
-  integration-test-runner:
-    build:
-      context: .
-      dockerfile: Dockerfile.test
-      target: backend-test
-    depends_on:
-      integration:
-        condition: service_healthy
-    environment:
-      - BAMBUDDY_TEST_URL=http://integration:8000
-      - TESTING=1
-    command: ["pytest", "backend/tests/integration/", "--tb=short", "-p", "no:cacheprovider", "-n", "${BAMBUDDY_TEST_WORKERS:-4}"]
-    init: true
-    volumes:
-      - ./backend:/app/backend:ro
-      - ./frontend/src:/app/frontend/src:ro
-      - ./scripts:/app/scripts:ro
 
 volumes:
   integration_test_data:
