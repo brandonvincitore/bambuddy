@@ -13,58 +13,6 @@ from httpx import AsyncClient
 class TestEndpointAuthenticationEnforcement:
     """Tests that endpoints enforce authentication when auth is enabled."""
 
-    @pytest.fixture
-    async def user_factory(self, db_session):
-        """Factory to create test users."""
-
-        async def _create_user(**kwargs):
-            from passlib.hash import bcrypt
-
-            from backend.app.models.user import User
-
-            defaults = {
-                "username": "testuser",
-                "password_hash": bcrypt.hash("testpass123"),
-                "is_admin": False,
-            }
-            defaults.update(kwargs)
-
-            user = User(**defaults)
-            db_session.add(user)
-            await db_session.commit()
-            await db_session.refresh(user)
-            return user
-
-        return _create_user
-
-    @pytest.fixture
-    async def admin_user(self, user_factory, db_session):
-        """Create an admin user for testing."""
-        from sqlalchemy import select
-
-        from backend.app.models.group import Group
-
-        # Get or create admin group
-        result = await db_session.execute(select(Group).where(Group.name == "Administrators"))
-        admin_group = result.scalar_one_or_none()
-
-        user = await user_factory(username="admin", is_admin=True)
-        if admin_group:
-            user.groups.append(admin_group)
-            await db_session.commit()
-        return user
-
-    @pytest.fixture
-    async def auth_token(self, admin_user, async_client: AsyncClient):
-        """Get a valid auth token for the admin user."""
-        response = await async_client.post(
-            "/api/v1/auth/login",
-            json={"username": "admin", "password": "testpass123"},
-        )
-        if response.status_code == 200:
-            return response.json().get("access_token")
-        return None
-
     @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_filaments_list_accessible_without_auth_when_disabled(self, async_client: AsyncClient):

@@ -1,6 +1,8 @@
 """Integration tests for Print Queue API endpoints."""
 
 import json
+from functools import partial
+from itertools import count
 
 import pytest
 from httpx import AsyncClient
@@ -19,99 +21,75 @@ async def enable_billing(db_session):
     await db_session.commit()
 
 
-class TestPrintQueueAPI:
-    """Integration tests for /api/v1/queue endpoints."""
+class _QueueFixtures:
+    """Queue tests can create an archive before a printer is assigned.
+
+    Keep this override local to these classes. Standalone stop tests use
+    the shared archive_factory, which also records a print log entry.
+    """
+
+    printer_model = "X1C"
 
     @pytest.fixture
-    async def printer_factory(self, db_session):
-        """Factory to create test printers."""
-        _counter = [0]
+    def printer_factory(self, printer_factory):
+        numbers = count(1)
 
-        async def _create_printer(**kwargs):
-            from backend.app.models.printer import Printer
+        async def create_printer(**kwargs):
+            kwargs.setdefault("name", f"Test Printer {next(numbers)}")
+            kwargs.setdefault("model", self.printer_model)
+            return await printer_factory(**kwargs)
 
-            _counter[0] += 1
-            counter = _counter[0]
-
-            defaults = {
-                "name": f"Test Printer {counter}",
-                "ip_address": f"192.168.1.{100 + counter}",
-                "serial_number": f"TESTSERIAL{counter:04d}",
-                "access_code": "12345678",
-                "model": "X1C",
-            }
-            defaults.update(kwargs)
-
-            printer = Printer(**defaults)
-            db_session.add(printer)
-            await db_session.commit()
-            await db_session.refresh(printer)
-            return printer
-
-        return _create_printer
+        return create_printer
 
     @pytest.fixture
-    async def archive_factory(self, db_session):
-        """Factory to create test archives."""
-        _counter = [0]
+    def archive_factory(self, db_session):
+        from backend.app.models.archive import PrintArchive
 
-        async def _create_archive(**kwargs):
-            from backend.app.models.archive import PrintArchive
+        numbers = count(1)
 
-            _counter[0] += 1
-            counter = _counter[0]
-
+        async def create_archive(**kwargs):
+            number = next(numbers)
             defaults = {
-                "filename": f"test_print_{counter}.3mf",
-                "print_name": f"Test Print {counter}",
-                "file_path": f"/tmp/test_print_{counter}.3mf",  # nosec B108 -- a stored path, never opened
+                "filename": f"test_print_{number}.3mf",
+                "print_name": f"Test Print {number}",
+                "file_path": f"/tmp/test_print_{number}.3mf",  # nosec B108 -- a stored path, never opened
                 "file_size": 1024,
-                "content_hash": f"testhash{counter:08d}",
+                "content_hash": f"testhash{number:08d}",
                 "status": "completed",
             }
-            defaults.update(kwargs)
-
-            archive = PrintArchive(**defaults)
+            archive = PrintArchive(**(defaults | kwargs))
             db_session.add(archive)
             await db_session.commit()
             await db_session.refresh(archive)
             return archive
 
-        return _create_archive
+        return create_archive
 
-    @pytest.fixture
-    async def queue_item_factory(self, db_session, printer_factory, archive_factory):
-        """Factory to create test queue items."""
-        _counter = [0]
 
-        async def _create_queue_item(**kwargs):
-            from backend.app.models.print_queue import PrintQueueItem
+@pytest.fixture
+def queue_item_factory(db_session, printer_factory, archive_factory):
+    from backend.app.models.print_queue import PrintQueueItem
 
-            _counter[0] += 1
-            counter = _counter[0]
+    positions = count(1)
 
-            # Create printer and archive if not provided
-            if "printer_id" not in kwargs:
-                printer = await printer_factory()
-                kwargs["printer_id"] = printer.id
+    async def create_item(**kwargs):
+        if "printer_id" not in kwargs and "target_model" not in kwargs:
+            kwargs["printer_id"] = (await printer_factory()).id
+        if "archive_id" not in kwargs:
+            kwargs["archive_id"] = (await archive_factory()).id
+        kwargs.setdefault("status", "pending")
+        kwargs.setdefault("position", next(positions))
+        item = PrintQueueItem(**kwargs)
+        db_session.add(item)
+        await db_session.commit()
+        await db_session.refresh(item)
+        return item
 
-            if "archive_id" not in kwargs:
-                archive = await archive_factory()
-                kwargs["archive_id"] = archive.id
+    return create_item
 
-            defaults = {
-                "status": "pending",
-                "position": counter,
-            }
-            defaults.update(kwargs)
 
-            item = PrintQueueItem(**defaults)
-            db_session.add(item)
-            await db_session.commit()
-            await db_session.refresh(item)
-            return item
-
-        return _create_queue_item
+class TestPrintQueueAPI(_QueueFixtures):
+    """Integration tests for /api/v1/queue endpoints."""
 
     @pytest.mark.asyncio
     @pytest.mark.integration
@@ -1053,98 +1031,8 @@ class TestPrintQueueAPI:
         assert response.status_code == 404
 
 
-class TestQueueStartEndpoint:
+class TestQueueStartEndpoint(_QueueFixtures):
     """Tests for the /queue/{item_id}/start endpoint."""
-
-    @pytest.fixture
-    async def printer_factory(self, db_session):
-        """Factory to create test printers."""
-        _counter = [0]
-
-        async def _create_printer(**kwargs):
-            from backend.app.models.printer import Printer
-
-            _counter[0] += 1
-            counter = _counter[0]
-
-            defaults = {
-                "name": f"Test Printer {counter}",
-                "ip_address": f"192.168.1.{100 + counter}",
-                "serial_number": f"TESTSERIAL{counter:04d}",
-                "access_code": "12345678",
-                "model": "X1C",
-            }
-            defaults.update(kwargs)
-
-            printer = Printer(**defaults)
-            db_session.add(printer)
-            await db_session.commit()
-            await db_session.refresh(printer)
-            return printer
-
-        return _create_printer
-
-    @pytest.fixture
-    async def archive_factory(self, db_session):
-        """Factory to create test archives."""
-        _counter = [0]
-
-        async def _create_archive(**kwargs):
-            from backend.app.models.archive import PrintArchive
-
-            _counter[0] += 1
-            counter = _counter[0]
-
-            defaults = {
-                "filename": f"test_print_{counter}.3mf",
-                "print_name": f"Test Print {counter}",
-                "file_path": f"/tmp/test_print_{counter}.3mf",  # nosec B108 -- a stored path, never opened
-                "file_size": 1024,
-                "content_hash": f"testhash{counter:08d}",
-                "status": "completed",
-            }
-            defaults.update(kwargs)
-
-            archive = PrintArchive(**defaults)
-            db_session.add(archive)
-            await db_session.commit()
-            await db_session.refresh(archive)
-            return archive
-
-        return _create_archive
-
-    @pytest.fixture
-    async def queue_item_factory(self, db_session, printer_factory, archive_factory):
-        """Factory to create test queue items."""
-        _counter = [0]
-
-        async def _create_queue_item(**kwargs):
-            from backend.app.models.print_queue import PrintQueueItem
-
-            _counter[0] += 1
-            counter = _counter[0]
-
-            if "printer_id" not in kwargs:
-                printer = await printer_factory()
-                kwargs["printer_id"] = printer.id
-
-            if "archive_id" not in kwargs:
-                archive = await archive_factory()
-                kwargs["archive_id"] = archive.id
-
-            defaults = {
-                "status": "pending",
-                "position": counter,
-            }
-            defaults.update(kwargs)
-
-            item = PrintQueueItem(**defaults)
-            db_session.add(item)
-            await db_session.commit()
-            await db_session.refresh(item)
-            return item
-
-        return _create_queue_item
 
     @pytest.mark.asyncio
     @pytest.mark.integration
@@ -1409,86 +1297,8 @@ class TestQueueStartEndpoint:
         assert item.skip_filament_check is False
 
 
-class TestQueueCancelEndpoint:
+class TestQueueCancelEndpoint(_QueueFixtures):
     """Tests for the /queue/{item_id}/cancel endpoint."""
-
-    @pytest.fixture
-    async def printer_factory(self, db_session):
-        """Factory to create test printers."""
-
-        async def _create_printer(**kwargs):
-            from backend.app.models.printer import Printer
-
-            defaults = {
-                "name": "Cancel Test Printer",
-                "ip_address": "192.168.1.200",
-                "serial_number": "TESTCANCEL001",
-                "access_code": "12345678",
-                "model": "X1C",
-            }
-            defaults.update(kwargs)
-
-            printer = Printer(**defaults)
-            db_session.add(printer)
-            await db_session.commit()
-            await db_session.refresh(printer)
-            return printer
-
-        return _create_printer
-
-    @pytest.fixture
-    async def archive_factory(self, db_session):
-        """Factory to create test archives."""
-
-        async def _create_archive(**kwargs):
-            from backend.app.models.archive import PrintArchive
-
-            defaults = {
-                "filename": "cancel_test.3mf",
-                "print_name": "Cancel Test Print",
-                "file_path": "/tmp/cancel_test.3mf",  # nosec B108 -- a stored path, never opened
-                "file_size": 1024,
-                "content_hash": "cancelhash001",
-                "status": "completed",
-            }
-            defaults.update(kwargs)
-
-            archive = PrintArchive(**defaults)
-            db_session.add(archive)
-            await db_session.commit()
-            await db_session.refresh(archive)
-            return archive
-
-        return _create_archive
-
-    @pytest.fixture
-    async def queue_item_factory(self, db_session, printer_factory, archive_factory):
-        """Factory to create test queue items."""
-
-        async def _create_queue_item(**kwargs):
-            from backend.app.models.print_queue import PrintQueueItem
-
-            if "printer_id" not in kwargs:
-                printer = await printer_factory()
-                kwargs["printer_id"] = printer.id
-
-            if "archive_id" not in kwargs:
-                archive = await archive_factory()
-                kwargs["archive_id"] = archive.id
-
-            defaults = {
-                "status": "pending",
-                "position": 1,
-            }
-            defaults.update(kwargs)
-
-            item = PrintQueueItem(**defaults)
-            db_session.add(item)
-            await db_session.commit()
-            await db_session.refresh(item)
-            return item
-
-        return _create_queue_item
 
     @pytest.mark.asyncio
     @pytest.mark.integration
@@ -1510,36 +1320,8 @@ class TestQueueCancelEndpoint:
         assert response.status_code == 400
 
 
-class TestQueueLibraryFileSupport:
+class TestQueueLibraryFileSupport(_QueueFixtures):
     """Tests for queue items with library_file_id (instead of archive_id)."""
-
-    @pytest.fixture
-    async def printer_factory(self, db_session):
-        """Factory to create test printers."""
-        _counter = [0]
-
-        async def _create_printer(**kwargs):
-            from backend.app.models.printer import Printer
-
-            _counter[0] += 1
-            counter = _counter[0]
-
-            defaults = {
-                "name": f"Library Test Printer {counter}",
-                "ip_address": f"192.168.1.{150 + counter}",
-                "serial_number": f"TESTLIB{counter:04d}",
-                "access_code": "12345678",
-                "model": "X1C",
-            }
-            defaults.update(kwargs)
-
-            printer = Printer(**defaults)
-            db_session.add(printer)
-            await db_session.commit()
-            await db_session.refresh(printer)
-            return printer
-
-        return _create_printer
 
     @pytest.fixture
     async def library_file_factory(self, db_session):
@@ -1720,97 +1502,12 @@ class TestQueueLibraryFileSupport:
         assert our_item["print_time_seconds"] == 7200
 
 
-class TestBulkUpdateEndpoint:
+class TestBulkUpdateEndpoint(_QueueFixtures):
     """Tests for the /queue/bulk endpoint."""
 
     @pytest.fixture
-    async def printer_factory(self, db_session):
-        """Factory to create test printers."""
-        _counter = [0]
-
-        async def _create_printer(**kwargs):
-            from backend.app.models.printer import Printer
-
-            _counter[0] += 1
-            counter = _counter[0]
-
-            defaults = {
-                "name": f"Bulk Test Printer {counter}",
-                "ip_address": f"192.168.1.{150 + counter}",
-                "serial_number": f"TESTBULK{counter:04d}",
-                "access_code": "12345678",
-                "model": "X1C",
-            }
-            defaults.update(kwargs)
-
-            printer = Printer(**defaults)
-            db_session.add(printer)
-            await db_session.commit()
-            await db_session.refresh(printer)
-            return printer
-
-        return _create_printer
-
-    @pytest.fixture
-    async def archive_factory(self, db_session):
-        """Factory to create test archives."""
-        _counter = [0]
-
-        async def _create_archive(**kwargs):
-            from backend.app.models.archive import PrintArchive
-
-            _counter[0] += 1
-            counter = _counter[0]
-
-            defaults = {
-                "filename": f"bulk_test_{counter}.3mf",
-                "print_name": f"Bulk Test Print {counter}",
-                "file_path": f"/tmp/bulk_test_{counter}.3mf",  # nosec B108 -- a stored path, never opened
-                "file_size": 1024,
-                "content_hash": f"bulkhash{counter:04d}",
-                "status": "completed",
-            }
-            defaults.update(kwargs)
-
-            archive = PrintArchive(**defaults)
-            db_session.add(archive)
-            await db_session.commit()
-            await db_session.refresh(archive)
-            return archive
-
-        return _create_archive
-
-    @pytest.fixture
-    async def queue_item_factory(self, db_session, printer_factory, archive_factory):
-        """Factory to create test queue items."""
-
-        async def _create_item(**kwargs):
-            from backend.app.models.print_queue import PrintQueueItem
-
-            if "printer_id" not in kwargs:
-                printer = await printer_factory()
-                kwargs["printer_id"] = printer.id
-
-            if "archive_id" not in kwargs:
-                archive = await archive_factory()
-                kwargs["archive_id"] = archive.id
-
-            defaults = {
-                "status": "pending",
-                "position": 1,
-                "bed_levelling": "on",
-                "flow_cali": "off",
-                "vibration_cali": True,
-            }
-            defaults.update(kwargs)
-
-            item = PrintQueueItem(**defaults)
-            db_session.add(item)
-            await db_session.commit()
-            await db_session.refresh(item)
-            return item
-
-        return _create_item
+    def queue_item_factory(self, queue_item_factory):
+        return partial(queue_item_factory, position=1, bed_levelling="on", flow_cali="off", vibration_cali=True)
 
     @pytest.mark.asyncio
     @pytest.mark.integration
@@ -2001,98 +1698,8 @@ class TestBulkUpdateEndpoint:
         assert item.estimated_cost is None
 
 
-class TestTargetLocationFeature:
+class TestTargetLocationFeature(_QueueFixtures):
     """Tests for queue items with target_location (Issue #220)."""
-
-    @pytest.fixture
-    async def printer_factory(self, db_session):
-        """Factory to create test printers."""
-        _counter = [0]
-
-        async def _create_printer(**kwargs):
-            from backend.app.models.printer import Printer
-
-            _counter[0] += 1
-            counter = _counter[0]
-
-            defaults = {
-                "name": f"Location Test Printer {counter}",
-                "ip_address": f"192.168.1.{50 + counter}",
-                "serial_number": f"TESTLOC{counter:04d}",
-                "access_code": "12345678",
-                "model": "X1C",
-            }
-            defaults.update(kwargs)
-
-            printer = Printer(**defaults)
-            db_session.add(printer)
-            await db_session.commit()
-            await db_session.refresh(printer)
-            return printer
-
-        return _create_printer
-
-    @pytest.fixture
-    async def archive_factory(self, db_session):
-        """Factory to create test archives."""
-        _counter = [0]
-
-        async def _create_archive(**kwargs):
-            from backend.app.models.archive import PrintArchive
-
-            _counter[0] += 1
-            counter = _counter[0]
-
-            defaults = {
-                "filename": f"location_test_{counter}.3mf",
-                "print_name": f"Location Test Print {counter}",
-                "file_path": f"/tmp/location_test_{counter}.3mf",  # nosec B108 -- a stored path, never opened
-                "file_size": 1024,
-                "content_hash": f"lochash{counter:08d}",
-                "status": "completed",
-            }
-            defaults.update(kwargs)
-
-            archive = PrintArchive(**defaults)
-            db_session.add(archive)
-            await db_session.commit()
-            await db_session.refresh(archive)
-            return archive
-
-        return _create_archive
-
-    @pytest.fixture
-    async def queue_item_factory(self, db_session, printer_factory, archive_factory):
-        """Factory to create test queue items."""
-        _counter = [0]
-
-        async def _create_queue_item(**kwargs):
-            from backend.app.models.print_queue import PrintQueueItem
-
-            _counter[0] += 1
-            counter = _counter[0]
-
-            if "printer_id" not in kwargs and "target_model" not in kwargs:
-                printer = await printer_factory()
-                kwargs["printer_id"] = printer.id
-
-            if "archive_id" not in kwargs:
-                archive = await archive_factory()
-                kwargs["archive_id"] = archive.id
-
-            defaults = {
-                "status": "pending",
-                "position": counter,
-            }
-            defaults.update(kwargs)
-
-            item = PrintQueueItem(**defaults)
-            db_session.add(item)
-            await db_session.commit()
-            await db_session.refresh(item)
-            return item
-
-        return _create_queue_item
 
     @pytest.mark.asyncio
     @pytest.mark.integration
@@ -2330,97 +1937,10 @@ class TestTargetLocationFeature:
         assert response.json()["target_model"] == "X1C"
 
 
-class TestAbortedStatusNormalisation:
+class TestAbortedStatusNormalisation(_QueueFixtures):
     """Tests for issue #558: 'aborted' queue status causes 500 error."""
 
-    @pytest.fixture
-    async def printer_factory(self, db_session):
-        """Factory to create test printers."""
-        _counter = [0]
-
-        async def _create_printer(**kwargs):
-            from backend.app.models.printer import Printer
-
-            _counter[0] += 1
-            counter = _counter[0]
-
-            defaults = {
-                "name": f"Abort Test Printer {counter}",
-                "ip_address": f"192.168.1.{60 + counter}",
-                "serial_number": f"TESTABORT{counter:04d}",
-                "access_code": "12345678",
-                "model": "P1S",
-            }
-            defaults.update(kwargs)
-
-            printer = Printer(**defaults)
-            db_session.add(printer)
-            await db_session.commit()
-            await db_session.refresh(printer)
-            return printer
-
-        return _create_printer
-
-    @pytest.fixture
-    async def archive_factory(self, db_session):
-        """Factory to create test archives."""
-        _counter = [0]
-
-        async def _create_archive(**kwargs):
-            from backend.app.models.archive import PrintArchive
-
-            _counter[0] += 1
-            counter = _counter[0]
-
-            defaults = {
-                "filename": f"abort_test_{counter}.3mf",
-                "print_name": f"Abort Test Print {counter}",
-                "file_path": f"/tmp/abort_test_{counter}.3mf",  # nosec B108 -- a stored path, never opened
-                "file_size": 1024,
-                "content_hash": f"aborthash{counter:06d}",
-                "status": "completed",
-            }
-            defaults.update(kwargs)
-
-            archive = PrintArchive(**defaults)
-            db_session.add(archive)
-            await db_session.commit()
-            await db_session.refresh(archive)
-            return archive
-
-        return _create_archive
-
-    @pytest.fixture
-    async def queue_item_factory(self, db_session, printer_factory, archive_factory):
-        """Factory to create test queue items."""
-        _counter = [0]
-
-        async def _create_queue_item(**kwargs):
-            from backend.app.models.print_queue import PrintQueueItem
-
-            _counter[0] += 1
-            counter = _counter[0]
-
-            if "printer_id" not in kwargs:
-                printer = await printer_factory()
-                kwargs["printer_id"] = printer.id
-            if "archive_id" not in kwargs:
-                archive = await archive_factory()
-                kwargs["archive_id"] = archive.id
-
-            defaults = {
-                "status": "pending",
-                "position": counter,
-            }
-            defaults.update(kwargs)
-
-            item = PrintQueueItem(**defaults)
-            db_session.add(item)
-            await db_session.commit()
-            await db_session.refresh(item)
-            return item
-
-        return _create_queue_item
+    printer_model = "P1S"
 
     @pytest.mark.asyncio
     @pytest.mark.integration
@@ -3451,59 +2971,10 @@ class TestAbortedStatusNormalisation:
         assert row["archive_thumbnail"] == "archives/test/live/thumbnail.png"
 
 
-class TestResumeQueueAfterFailure:
+class TestResumeQueueAfterFailure(_QueueFixtures):
     """Integration tests for POST /api/v1/queue/printer/{id}/resume (#1818)."""
 
-    @pytest.fixture
-    async def printer_factory(self, db_session):
-        _counter = [0]
-
-        async def _create_printer(**kwargs):
-            from backend.app.models.printer import Printer
-
-            _counter[0] += 1
-            counter = _counter[0]
-            defaults = {
-                "name": f"Resume Printer {counter}",
-                "ip_address": f"192.168.42.{100 + counter}",
-                "serial_number": f"RESUMESERIAL{counter:04d}",
-                "access_code": "12345678",
-                "model": "P1S",
-            }
-            defaults.update(kwargs)
-            printer = Printer(**defaults)
-            db_session.add(printer)
-            await db_session.commit()
-            await db_session.refresh(printer)
-            return printer
-
-        return _create_printer
-
-    @pytest.fixture
-    async def archive_factory(self, db_session):
-        _counter = [0]
-
-        async def _create_archive(**kwargs):
-            from backend.app.models.archive import PrintArchive
-
-            _counter[0] += 1
-            counter = _counter[0]
-            defaults = {
-                "filename": f"resume_print_{counter}.3mf",
-                "print_name": f"Resume Print {counter}",
-                "file_path": f"/tmp/resume_print_{counter}.3mf",  # nosec B108
-                "file_size": 1024,
-                "content_hash": f"resumehash{counter:08d}",
-                "status": "completed",
-            }
-            defaults.update(kwargs)
-            archive = PrintArchive(**defaults)
-            db_session.add(archive)
-            await db_session.commit()
-            await db_session.refresh(archive)
-            return archive
-
-        return _create_archive
+    printer_model = "P1S"
 
     async def _add_item(self, db_session, printer, archive_factory, **kwargs):
         from backend.app.models.print_queue import PrintQueueItem
@@ -3695,54 +3166,8 @@ class TestResumeQueueAfterFailure:
         assert second.json() == {"acknowledged": 0, "restored": 0}
 
 
-class TestReorderEndpoint:
+class TestReorderEndpoint(_QueueFixtures):
     """Tests for the /queue/reorder endpoint (#1625-followup duplicate-position validator)."""
-
-    @pytest.fixture
-    async def printer_factory(self, db_session):
-        async def _create(**kwargs):
-            from backend.app.models.printer import Printer
-
-            defaults = {
-                "name": "Reorder Test Printer",
-                "ip_address": "192.168.1.220",
-                "serial_number": "TESTREORDER001",
-                "access_code": "12345678",
-                "model": "X1C",
-            }
-            defaults.update(kwargs)
-            printer = Printer(**defaults)
-            db_session.add(printer)
-            await db_session.commit()
-            await db_session.refresh(printer)
-            return printer
-
-        return _create
-
-    @pytest.fixture
-    async def archive_factory(self, db_session):
-        _counter = [0]
-
-        async def _create(**kwargs):
-            from backend.app.models.archive import PrintArchive
-
-            _counter[0] += 1
-            defaults = {
-                "filename": f"reorder_{_counter[0]}.3mf",
-                "print_name": f"Reorder {_counter[0]}",
-                "file_path": f"/tmp/reorder_{_counter[0]}.3mf",  # nosec B108
-                "file_size": 1024,
-                "content_hash": f"reorderhash{_counter[0]:06d}",
-                "status": "completed",
-            }
-            defaults.update(kwargs)
-            archive = PrintArchive(**defaults)
-            db_session.add(archive)
-            await db_session.commit()
-            await db_session.refresh(archive)
-            return archive
-
-        return _create
 
     @pytest.mark.asyncio
     @pytest.mark.integration

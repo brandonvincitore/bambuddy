@@ -2361,6 +2361,72 @@ class TestArchiveDataIntegrity:
         assert result["is_favorite"] is True
 
 
+class TestArchiveFiles:
+    pytestmark = pytest.mark.integration
+
+    @pytest.mark.parametrize("path", ["", "archive", "missing.3mf"], ids=["fallback", "directory", "missing"])
+    async def test_non_file_paths_return_404(
+        self, async_client, archive_factory, printer_factory, tmp_path, monkeypatch, path
+    ):
+        # Failed downloads leave an empty path, which resolves to the data directory (#475).
+        monkeypatch.setattr(settings, "base_dir", tmp_path)
+        (tmp_path / "archive").mkdir()
+        printer = await printer_factory()
+        archive = await archive_factory(printer.id, file_path=path)
+
+        for endpoint in ("download", "plates"):
+            response = await async_client.get(f"/api/v1/archives/{archive.id}/{endpoint}")
+            assert response.status_code == 404
+            assert "file not found" in response.json()["detail"].lower()
+
+    async def test_model_settings_objects_are_resolved_per_plate(
+        self, async_client, archive_factory, printer_factory, tmp_path, monkeypatch
+    ):
+        import zipfile
+
+        monkeypatch.setattr(settings, "base_dir", tmp_path)
+        path = tmp_path / "parts.3mf"
+        with zipfile.ZipFile(path, "w") as zf:
+            for index in (3, 1, 2):
+                zf.writestr(f"Metadata/plate_{index}.gcode", "G28")
+            zf.writestr(
+                "Metadata/model_settings.config",
+                """
+                <config>
+                    <object id="1"><metadata key="name" value="Gear"/></object>
+                    <object id="2"/>
+                    <plate>
+                        <metadata key="plater_id" value="1"/>
+                        <model_instance><metadata key="object_id" value="1"/></model_instance>
+                        <model_instance><metadata key="object_id" value="1"/></model_instance>
+                        <model_instance><metadata key="object_id" value="2"/></model_instance>
+                    </plate>
+                    <plate>
+                        <metadata key="plater_id" value="2"/>
+                        <model_instance><metadata key="object_id" value="99"/></model_instance>
+                    </plate>
+                    <plate><metadata key="plater_id" value="3"/></plate>
+                </config>
+            """,
+            )
+        printer = await printer_factory()
+        archive = await archive_factory(printer.id, file_path=path.name, filename=path.name)
+        url = f"/api/v1/archives/{archive.id}"
+        download = await async_client.get(f"{url}/download")
+        assert download.status_code == 200
+        assert download.content == path.read_bytes()
+
+        response = await async_client.get(f"{url}/plates")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["is_multi_plate"] is True
+        assert [(p["index"], p["objects"], p["object_count"]) for p in data["plates"]] == [
+            (1, ["Gear", "Object 2"], 2),
+            (2, ["Object 99"], 1),
+            (3, [], 0),
+        ]
+
+
 class TestArchiveF3DEndpoints:
     """Tests for F3D (Fusion 360 design file) attachment endpoints."""
 

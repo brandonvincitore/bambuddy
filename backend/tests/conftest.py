@@ -774,18 +774,6 @@ def mock_homeassistant_service():
 
 
 @pytest.fixture
-def mock_mqtt_client():
-    """Mock the MQTT client for printer communication tests."""
-    with patch("backend.app.services.bambu_mqtt.BambuMQTTClient") as mock:
-        instance = MagicMock()
-        instance.state = MagicMock(connected=True, state="IDLE", progress=0, temperatures={"nozzle": 25, "bed": 25})
-        instance.connect = MagicMock()
-        instance.disconnect = MagicMock()
-        mock.return_value = instance
-        yield mock
-
-
-@pytest.fixture
 def mock_mqtt_smart_plug_service():
     """Mock the MQTT smart plug service for MQTT plug tests."""
     with patch("backend.app.api.routes.smart_plugs.mqtt_relay") as mock:
@@ -800,18 +788,6 @@ def mock_mqtt_smart_plug_service():
 
         mock.smart_plug_service = mock_service
         yield mock
-
-
-@pytest.fixture
-def mock_ftp_client():
-    """Mock the FTP client for file transfer tests."""
-    with (
-        patch("backend.app.services.bambu_ftp.download_file_async") as download_mock,
-        patch("backend.app.services.bambu_ftp.list_files_async") as list_mock,
-    ):
-        download_mock.return_value = True
-        list_mock.return_value = []
-        yield {"download": download_mock, "list": list_mock}
 
 
 @pytest.fixture
@@ -1112,56 +1088,6 @@ def archive_factory(db_session):
         return archive
 
     return _create_archive
-
-
-# ============================================================================
-# Sample Data Fixtures
-# ============================================================================
-
-
-@pytest.fixture
-def sample_mqtt_print_start():
-    """Sample MQTT message for print start."""
-    return {
-        "print": {
-            "command": "project_file",
-            "param": "/sdcard/test.gcode.3mf",
-            "subtask_name": "test_print",
-            "gcode_state": "RUNNING",
-            "mc_percent": 0,
-        }
-    }
-
-
-@pytest.fixture
-def sample_mqtt_print_complete():
-    """Sample MQTT message for print complete."""
-    return {
-        "print": {
-            "gcode_state": "FINISH",
-            "mc_percent": 100,
-            "subtask_name": "test_print",
-        }
-    }
-
-
-@pytest.fixture
-def sample_printer_status():
-    """Sample printer status data."""
-    return {
-        "connected": True,
-        "state": "IDLE",
-        "progress": 0,
-        "layer_num": 0,
-        "total_layers": 0,
-        "temperatures": {
-            "nozzle": 25.0,
-            "bed": 25.0,
-            "chamber": 25.0,
-        },
-        "remaining_time": 0,
-        "filename": None,
-    }
 
 
 # ============================================================================

@@ -125,29 +125,6 @@ class TestVirtualPrinterSettingsAPI:
 class TestPendingUploadsAPI:
     """Integration tests for /api/v1/pending-uploads/ endpoints."""
 
-    @pytest.fixture
-    def mock_pending_uploads(self, db_session):
-        """Create mock pending uploads in database."""
-
-        async def _create_pending(filename: str = "test.3mf"):
-            from datetime import datetime
-
-            from backend.app.models.pending_upload import PendingUpload
-
-            upload = PendingUpload(
-                filename=filename,
-                file_path=f"/tmp/{filename}",  # nosec B108 -- a stored path, never opened
-                file_size=1024,
-                source_ip="192.168.1.100",
-                status="pending",
-            )
-            db_session.add(upload)
-            await db_session.commit()
-            await db_session.refresh(upload)
-            return upload
-
-        return _create_pending
-
     # ========================================================================
     # List pending uploads
     # ========================================================================

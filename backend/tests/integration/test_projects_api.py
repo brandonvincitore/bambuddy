@@ -1,37 +1,31 @@
 """Integration tests for Projects API endpoints."""
 
+from itertools import count
+
 import pytest
 from httpx import AsyncClient
 
 
+@pytest.fixture
+def project_factory(db_session):
+    from backend.app.models.project import Project
+
+    numbers = count(1)
+
+    async def create_project(**kwargs):
+        kwargs.setdefault("name", f"Test Project {next(numbers)}")
+        kwargs.setdefault("color", "#FF0000")
+        project = Project(**kwargs)
+        db_session.add(project)
+        await db_session.commit()
+        await db_session.refresh(project)
+        return project
+
+    return create_project
+
+
 class TestProjectsAPI:
     """Integration tests for /api/v1/projects endpoints."""
-
-    @pytest.fixture
-    async def project_factory(self, db_session):
-        """Factory to create test projects."""
-        _counter = [0]
-
-        async def _create_project(**kwargs):
-            from backend.app.models.project import Project
-
-            _counter[0] += 1
-            counter = _counter[0]
-
-            defaults = {
-                "name": f"Test Project {counter}",
-                "description": "Test project description",
-                "color": "#FF0000",
-            }
-            defaults.update(kwargs)
-
-            project = Project(**defaults)
-            db_session.add(project)
-            await db_session.commit()
-            await db_session.refresh(project)
-            return project
-
-        return _create_project
 
     @pytest.mark.asyncio
     @pytest.mark.integration
@@ -115,21 +109,6 @@ class TestProjectsAPI:
 
 class TestProjectUrlAndCoverImage:
     """Tests for #1155 — url field + cover image upload/get/delete."""
-
-    @pytest.fixture
-    async def project_factory(self, db_session):
-        async def _create(**kwargs):
-            from backend.app.models.project import Project
-
-            defaults = {"name": "URL/Cover Project", "color": "#00ff00"}
-            defaults.update(kwargs)
-            project = Project(**defaults)
-            db_session.add(project)
-            await db_session.commit()
-            await db_session.refresh(project)
-            return project
-
-        return _create
 
     @pytest.mark.asyncio
     @pytest.mark.integration
@@ -266,28 +245,6 @@ class TestProjectUrlAndCoverImage:
 
 class TestProjectPartsTracking:
     """Tests for project parts tracking feature."""
-
-    @pytest.fixture
-    async def project_factory(self, db_session):
-        """Factory to create test projects."""
-
-        async def _create_project(**kwargs):
-            from backend.app.models.project import Project
-
-            defaults = {
-                "name": "Parts Test Project",
-                "description": "Test project",
-                "color": "#FF0000",
-            }
-            defaults.update(kwargs)
-
-            project = Project(**defaults)
-            db_session.add(project)
-            await db_session.commit()
-            await db_session.refresh(project)
-            return project
-
-        return _create_project
 
     @pytest.fixture
     async def archive_factory(self, db_session):
@@ -436,28 +393,6 @@ class TestProjectArchivedStatusNotCounted:
     """Tests for bug #630: archived files added to a project should not count as printed."""
 
     @pytest.fixture
-    async def project_factory(self, db_session):
-        """Factory to create test projects."""
-
-        async def _create_project(**kwargs):
-            from backend.app.models.project import Project
-
-            defaults = {
-                "name": "Archived Status Test",
-                "description": "Test project",
-                "color": "#FF0000",
-            }
-            defaults.update(kwargs)
-
-            project = Project(**defaults)
-            db_session.add(project)
-            await db_session.commit()
-            await db_session.refresh(project)
-            return project
-
-        return _create_project
-
-    @pytest.fixture
     async def archive_factory(self, db_session):
         """Factory to create a test archive plus a matching PrintLogEntry —
         see TestProjectPartsTracking.archive_factory for rationale (#1593)."""
@@ -573,21 +508,6 @@ class TestProjectStatsPerRun:
     stats counted ``print_archives`` (one row per file), so 3 reprints of
     one file showed as 1 job with plate-1-only filament/time/cost.
     """
-
-    @pytest.fixture
-    async def project_factory(self, db_session):
-        async def _create_project(**kwargs):
-            from backend.app.models.project import Project
-
-            defaults = {"name": "Per-Run Stats Project", "color": "#FF0000"}
-            defaults.update(kwargs)
-            project = Project(**defaults)
-            db_session.add(project)
-            await db_session.commit()
-            await db_session.refresh(project)
-            return project
-
-        return _create_project
 
     @pytest.fixture
     async def archive_with_runs(self, db_session):
@@ -757,28 +677,6 @@ class TestProjectStatsPerRun:
 class TestProjectArchivesAPI:
     """Tests for project-archive relationships."""
 
-    @pytest.fixture
-    async def project_factory(self, db_session):
-        """Factory to create test projects."""
-
-        async def _create_project(**kwargs):
-            from backend.app.models.project import Project
-
-            defaults = {
-                "name": "Archive Test Project",
-                "description": "Test project",
-                "color": "#0000FF",
-            }
-            defaults.update(kwargs)
-
-            project = Project(**defaults)
-            db_session.add(project)
-            await db_session.commit()
-            await db_session.refresh(project)
-            return project
-
-        return _create_project
-
     @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_project_with_archives(self, async_client: AsyncClient, project_factory, db_session):
@@ -860,32 +758,6 @@ class TestProjectArchivesAPI:
 
 class TestProjectExportImport:
     """Tests for project export/import functionality."""
-
-    @pytest.fixture
-    async def project_factory(self, db_session):
-        """Factory to create test projects."""
-        _counter = [0]
-
-        async def _create_project(**kwargs):
-            from backend.app.models.project import Project
-
-            _counter[0] += 1
-            counter = _counter[0]
-
-            defaults = {
-                "name": f"Export Test Project {counter}",
-                "description": "Test project for export",
-                "color": "#00FF00",
-            }
-            defaults.update(kwargs)
-
-            project = Project(**defaults)
-            db_session.add(project)
-            await db_session.commit()
-            await db_session.refresh(project)
-            return project
-
-        return _create_project
 
     @pytest.fixture
     async def bom_item_factory(self, db_session):
@@ -1311,21 +1183,6 @@ class TestProjectListEditableFields:
     is handed, so a field missing from the list payload shows up blank there and
     is saved back over the stored value."""
 
-    @pytest.fixture
-    async def project_factory(self, db_session):
-        async def _create(**kwargs):
-            from backend.app.models.project import Project
-
-            defaults = {"name": "Editable Fields Project", "color": "#123456"}
-            defaults.update(kwargs)
-            project = Project(**defaults)
-            db_session.add(project)
-            await db_session.commit()
-            await db_session.refresh(project)
-            return project
-
-        return _create
-
     @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_carries_the_fields_the_edit_dialog_renders(self, async_client: AsyncClient, project_factory):
@@ -1407,24 +1264,6 @@ class TestProjectFileProgress:
     target_sets field round-trip, and the add-to-queue project inheritance
     that feeds the attribution chain.
     """
-
-    @pytest.fixture
-    async def project_factory(self, db_session):
-        _counter = [0]
-
-        async def _create_project(**kwargs):
-            from backend.app.models.project import Project
-
-            _counter[0] += 1
-            defaults = {"name": f"Progress Project {_counter[0]}"}
-            defaults.update(kwargs)
-            project = Project(**defaults)
-            db_session.add(project)
-            await db_session.commit()
-            await db_session.refresh(project)
-            return project
-
-        return _create_project
 
     @pytest.fixture
     async def folder_factory(self, db_session):
@@ -1861,21 +1700,6 @@ class TestSoftDeletedArchivesLeaveTheProject:
     """
 
     @pytest.fixture
-    async def project_factory(self, db_session):
-        async def _create_project(**kwargs):
-            from backend.app.models.project import Project
-
-            defaults = {"name": "Deleted Archive Project", "color": "#FF0000"}
-            defaults.update(kwargs)
-            project = Project(**defaults)
-            db_session.add(project)
-            await db_session.commit()
-            await db_session.refresh(project)
-            return project
-
-        return _create_project
-
-    @pytest.fixture
     async def archive_factory(self, db_session):
         """Archive + matching PrintLogEntry, as production always writes both."""
 
@@ -2055,21 +1879,6 @@ class TestSubProjectRollup:
     the cycle guard that a roll-up needs to terminate, and what a delete does
     to the branch hanging off it.
     """
-
-    @pytest.fixture
-    async def project_factory(self, db_session):
-        async def _create_project(**kwargs):
-            from backend.app.models.project import Project
-
-            defaults = {"name": "Rollup Project", "color": "#FF0000"}
-            defaults.update(kwargs)
-            project = Project(**defaults)
-            db_session.add(project)
-            await db_session.commit()
-            await db_session.refresh(project)
-            return project
-
-        return _create_project
 
     @pytest.fixture
     async def run_factory(self, db_session):
