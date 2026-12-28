@@ -254,7 +254,6 @@ class TestCleanup:
         assert [e["notes"] for e in (await _log(async_client, printer_id))["items"]] == ["today", "recent"]
         assert not await _history_exists(db_session, old_history)
         assert await _history_exists(db_session, recent_history)
-        # Another printer's entries are not touched.
         assert (await _log(async_client, other_id))["total"] == 1
         assert await _history_exists(db_session, other_history)
 

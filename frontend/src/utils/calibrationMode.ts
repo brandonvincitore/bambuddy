@@ -1,6 +1,5 @@
 import type { CalibrationMode } from '../api/client';
 
-/** Display order for the off/auto/on segmented controls. */
 export const CALIBRATION_MODES: CalibrationMode[] = ['off', 'auto', 'on'];
 
 /**
@@ -15,5 +14,4 @@ export const CALIBRATION_MODE_ACTIVE: Record<CalibrationMode, string> = {
   on: 'bg-bambu-green text-white',
 };
 
-/** Inactive-button classes shared by every mode. */
 export const CALIBRATION_MODE_INACTIVE = 'bg-bambu-dark-tertiary text-bambu-gray hover:text-white';

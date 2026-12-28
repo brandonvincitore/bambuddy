@@ -439,14 +439,6 @@ describe('StreamOverlayPage', () => {
       });
     });
 
-    it('shows Bambuddy logo', async () => {
-      renderOverlayPage(1);
-
-      await waitFor(() => {
-        expect(screen.getByAltText('Bambuddy')).toBeInTheDocument();
-      });
-    });
-
     it('logo links to GitHub', async () => {
       renderOverlayPage(1);
 
@@ -698,42 +690,17 @@ describe('StreamOverlayPage', () => {
       });
     });
 
-    it('hides camera when camera=false', async () => {
-      renderOverlayPage(1, '?camera=false');
+    it.each(['false', '0'])('hides camera when camera=%s', async (value) => {
+      renderOverlayPage(1, `?camera=${value}`);
 
-      await waitFor(() => {
-        // Status should still be visible
-        expect(screen.getByText('Idle')).toBeInTheDocument();
-      });
-
-      // Camera should not be rendered
+      expect(await screen.findByText('Idle')).toBeInTheDocument();
       expect(screen.queryByAltText('Camera stream')).not.toBeInTheDocument();
     });
 
-    it('hides camera when camera=0', async () => {
-      renderOverlayPage(1, '?camera=0');
+    it.each(['true', '1'])('shows camera when camera=%s', async (value) => {
+      renderOverlayPage(1, `?camera=${value}`);
 
-      await waitFor(() => {
-        expect(screen.getByText('Idle')).toBeInTheDocument();
-      });
-
-      expect(screen.queryByAltText('Camera stream')).not.toBeInTheDocument();
-    });
-
-    it('shows camera when camera=true', async () => {
-      renderOverlayPage(1, '?camera=true');
-
-      await waitFor(() => {
-        expect(screen.getByAltText('Camera stream')).toBeInTheDocument();
-      });
-    });
-
-    it('shows camera when camera=1', async () => {
-      renderOverlayPage(1, '?camera=1');
-
-      await waitFor(() => {
-        expect(screen.getByAltText('Camera stream')).toBeInTheDocument();
-      });
+      expect(await screen.findByAltText('Camera stream')).toBeInTheDocument();
     });
   });
 

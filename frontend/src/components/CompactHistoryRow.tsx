@@ -71,7 +71,6 @@ export function CompactHistoryRow({
 
   return (
     <div className={`ws-q-history-card px-3 py-2 bg-bambu-dark-secondary rounded-lg border border-bambu-dark-tertiary border-l-[3px] ${config.border}`}>
-      {/* Top row — status / thumb / name / time / actions */}
       <div className="ws-q-history-head flex items-center gap-2 sm:gap-3">
         <StatusIcon className={`ws-q-history-icon w-4 h-4 shrink-0 ${config.color}`} />
 
@@ -143,9 +142,7 @@ export function CompactHistoryRow({
               <Weight className="w-3 h-3" />
             )}
             <span className="truncate">
-              {filamentMass ? `${filamentMass}g` : null}
-              {filamentMass && item.filament_type ? ` ${item.filament_type}` : null}
-              {!filamentMass && item.filament_type ? item.filament_type : null}
+              {[filamentMass ? `${filamentMass}g` : null, item.filament_type].filter(Boolean).join(' ')}
             </span>
           </span>
         )}
@@ -169,7 +166,6 @@ export function CompactHistoryRow({
       {/* Printed with a spool of another colour than the file asks for (#3279). */}
       <ColorSubstitutionNotes substitutions={item.color_substitutions} t={t} className="mt-1 ml-[3.25rem] text-xs" />
 
-      {/* Error message — only rendered on failed/skipped rows. */}
       {showErrorMessage && (
         <div className="mt-1 ml-[3.25rem] flex items-start gap-1 text-xs text-red-700 dark:text-red-400">
           <AlertCircle className="w-3 h-3 mt-0.5 shrink-0" />

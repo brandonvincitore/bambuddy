@@ -66,7 +66,6 @@ class TestBuiltInInventory:
         assert response.status_code == 200
         return printer, status, old, new
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_swap_mid_print_is_logged(self, async_client: AsyncClient, db_session: AsyncSession):
         printer, status, old, new = await self._assign(async_client, db_session, printing=True)
@@ -79,7 +78,6 @@ class TestBuiltInInventory:
         await db_session.refresh(row)
         assert row.spool_change_log == status.spool_change_log
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_print_no_log(self, async_client: AsyncClient, db_session: AsyncSession):
         _, status, _, _ = await self._assign(async_client, db_session, printing=False)
@@ -96,7 +94,6 @@ class TestSpoolman:
         db_session.add(Settings(key="spoolman_url", value="http://localhost:7912"))
         await db_session.commit()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_swap_mid_print_is_logged(self, async_client: AsyncClient, db_session: AsyncSession, settings):
         start = [spool_swaps.entry(spool_swaps.SPOOLMAN, 255, 0, 10, 0, start=True)]

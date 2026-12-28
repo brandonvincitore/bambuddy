@@ -49,7 +49,6 @@ beforeEach(() => {
   canControl = true;
   signedInUser = null;
   posted = [];
-  vi.spyOn(global, 'fetch');
   server.use(
     http.post('/api/v1/printers/:id/print/:action', ({ request, params }) => {
       posted.push(`${params.action} ${new URL(request.url).pathname}`);

@@ -39,7 +39,6 @@ def _edit_during_the_pass(ctx, scheduler, **values):
     return patch.object(scheduler, "_check_previous_success", AsyncMock(side_effect=edit))
 
 
-@pytest.mark.asyncio
 async def test_a_mapping_set_meanwhile_is_kept(one_printer):  # noqa: F811
     """The pass would clear the bogus all-unresolved mapping it loaded."""
     item_id = await _pinned_item(one_printer, ams_mapping="[-1]")
@@ -52,7 +51,6 @@ async def test_a_mapping_set_meanwhile_is_kept(one_printer):  # noqa: F811
         assert (await db.get(PrintQueueItem, item_id)).ams_mapping == "[2]"
 
 
-@pytest.mark.asyncio
 async def test_an_item_moved_meanwhile_is_not_sent_to_its_old_printer(one_printer):  # noqa: F811
     """Nor given a mapping worked out for its old printer: the pass would
     clear the bogus all-unresolved one it loaded."""
@@ -73,7 +71,6 @@ async def test_an_item_moved_meanwhile_is_not_sent_to_its_old_printer(one_printe
     assert (item.status, item.printer_id, item.ams_mapping) == ("pending", other_id, "[-1]")
 
 
-@pytest.mark.asyncio
 async def test_the_claim_requires_the_printer_the_item_was_selected_for(one_printer):  # noqa: F811
     """A move landing after the re-read: the dispatch's claim still refuses it."""
     from backend.app.services.print_scheduler import PrintScheduler
@@ -86,7 +83,6 @@ async def test_the_claim_requires_the_printer_the_item_was_selected_for(one_prin
         assert await scheduler._claim_for_dispatch(db, item_id, one_printer.printer_id)
 
 
-@pytest.mark.asyncio
 async def test_the_power_on_wait_holds_no_transaction(one_printer):  # noqa: F811
     """RC-C8: 30-180 s of waiting for a printer to boot with the pass's
     transaction open pins a connection (PostgreSQL) or a stale snapshot."""
@@ -124,7 +120,6 @@ async def test_the_power_on_wait_holds_no_transaction(one_printer):  # noqa: F81
     assert order[:2] == ["commit", "sleep"]
 
 
-@pytest.mark.asyncio
 async def test_an_item_cancelled_meanwhile_is_left_as_cancelled(one_printer):  # noqa: F811
     item_id = await _pinned_item(one_printer, ams_mapping="[-1]")
 
@@ -137,7 +132,6 @@ async def test_an_item_cancelled_meanwhile_is_left_as_cancelled(one_printer):  #
     assert (item.status, item.ams_mapping) == ("cancelled", "[-1]")
 
 
-@pytest.mark.asyncio
 async def test_another_plate_chosen_meanwhile_is_not_mapped_from_the_old_one(one_printer):  # noqa: F811
     """The new mapping belongs to the new plate; checked against the old
     plate's filaments it would be thrown away."""
@@ -153,7 +147,6 @@ async def test_another_plate_chosen_meanwhile_is_not_mapped_from_the_old_one(one
     assert (item.plate_id, item.ams_mapping) == (2, "[3]")
 
 
-@pytest.mark.asyncio
 async def test_a_model_job_pinned_meanwhile_is_not_sent_to_the_printer_it_was_offered(one_printer):  # noqa: F811
     item_id = await _pinned_item(one_printer)
     async with one_printer.session_maker() as db:
@@ -176,7 +169,6 @@ async def test_a_model_job_pinned_meanwhile_is_not_sent_to_the_printer_it_was_of
     assert (item.status, item.printer_id, item.target_model) == ("pending", other_id, None)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "edit",
     [

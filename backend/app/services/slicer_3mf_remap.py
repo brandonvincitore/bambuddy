@@ -30,6 +30,7 @@ import zipfile
 from dataclasses import dataclass
 from io import BytesIO
 
+from backend.app.services.slicer_3mf_mixed import _read_config
 from backend.app.services.slicer_3mf_pad import _UNREADABLE_ZIP, PROJECT_CONFIG_PATH
 
 # Restored from the source project at each slot's new position after a remap.
@@ -64,15 +65,6 @@ class FilamentRemap:
                 "gradientCurve": self.gradient_curve,
             }
         )
-
-
-def _read_config(model_bytes: bytes) -> dict | None:
-    try:
-        with zipfile.ZipFile(BytesIO(model_bytes)) as archive:
-            config = json.loads(archive.read(PROJECT_CONFIG_PATH))
-    except (KeyError, ValueError, *_UNREADABLE_ZIP):
-        return None
-    return config if isinstance(config, dict) else None
 
 
 def _per_slot(config: dict, key: str, count: int, fill: str = "") -> list[str]:

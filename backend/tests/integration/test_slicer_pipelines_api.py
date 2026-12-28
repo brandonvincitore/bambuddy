@@ -22,9 +22,6 @@ def _payload(**overrides) -> dict:
 
 
 class TestSlicerPipelinesAPI:
-    """CRUD + edge cases for /api/v1/slicer-pipelines."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_empty(self, async_client: AsyncClient):
         """Empty list response uses the canonical {pipelines: []} envelope."""
@@ -33,10 +30,8 @@ class TestSlicerPipelinesAPI:
         data = resp.json()
         assert data == {"pipelines": []}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_and_list(self, async_client: AsyncClient):
-        """A newly-created pipeline appears in the list with its full shape."""
         resp = await async_client.post("/api/v1/slicer-pipelines/", json=_payload())
         assert resp.status_code == 201, resp.text
         created = resp.json()
@@ -58,7 +53,6 @@ class TestSlicerPipelinesAPI:
         ids = [p["id"] for p in list_resp.json()["pipelines"]]
         assert created["id"] in ids
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_by_id(self, async_client: AsyncClient):
         """Round-trips the preset slots through JSON storage faithfully."""
@@ -72,13 +66,11 @@ class TestSlicerPipelinesAPI:
             _preset_ref("standard", "PLA Basic"),
         ]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_not_found(self, async_client: AsyncClient):
         resp = await async_client.get("/api/v1/slicer-pipelines/99999")
         assert resp.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_partial(self, async_client: AsyncClient):
         """PUT writes only fields that are present; others stay unchanged."""
@@ -91,14 +83,11 @@ class TestSlicerPipelinesAPI:
         updated = resp.json()
         assert updated["name"] == "Renamed"
         assert updated["bed_type"] == "Cool Plate"
-        # Untouched fields preserved
         assert updated["printer_preset"] == _preset_ref("local", "42")
         assert updated["filament_presets"] == created["filament_presets"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_filament_list_replaces_wholesale(self, async_client: AsyncClient):
-        """Setting filament_presets replaces the entire list."""
         created = (await async_client.post("/api/v1/slicer-pipelines/", json=_payload())).json()
         new_filaments = [_preset_ref("cloud", "PFUS1"), _preset_ref("cloud", "PFUS2"), _preset_ref("cloud", "PFUS3")]
         resp = await async_client.put(
@@ -108,7 +97,6 @@ class TestSlicerPipelinesAPI:
         assert resp.status_code == 200
         assert resp.json()["filament_presets"] == new_filaments
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_is_soft(self, async_client: AsyncClient):
         """DELETE hides from list + GET-by-id but doesn't drop the row (PR B+
@@ -116,20 +104,16 @@ class TestSlicerPipelinesAPI:
         created = (await async_client.post("/api/v1/slicer-pipelines/", json=_payload())).json()
         resp = await async_client.delete(f"/api/v1/slicer-pipelines/{created['id']}")
         assert resp.status_code == 204
-        # Hidden from list
         list_resp = await async_client.get("/api/v1/slicer-pipelines/")
         assert created["id"] not in [p["id"] for p in list_resp.json()["pipelines"]]
-        # Hidden from GET
         get_resp = await async_client.get(f"/api/v1/slicer-pipelines/{created['id']}")
         assert get_resp.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_not_found(self, async_client: AsyncClient):
         resp = await async_client.delete("/api/v1/slicer-pipelines/99999")
         assert resp.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_rejects_empty_filament_list(self, async_client: AsyncClient):
         """The schema requires at least one filament slot."""
@@ -137,7 +121,6 @@ class TestSlicerPipelinesAPI:
         resp = await async_client.post("/api/v1/slicer-pipelines/", json=payload)
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_rejects_invalid_preset_source(self, async_client: AsyncClient):
         """PresetRef.source is constrained to the four known tiers."""
@@ -146,14 +129,12 @@ class TestSlicerPipelinesAPI:
         resp = await async_client.post("/api/v1/slicer-pipelines/", json=payload)
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_orders_newest_first(self, async_client: AsyncClient):
         first = (await async_client.post("/api/v1/slicer-pipelines/", json=_payload(name="First"))).json()
         second = (await async_client.post("/api/v1/slicer-pipelines/", json=_payload(name="Second"))).json()
         third = (await async_client.post("/api/v1/slicer-pipelines/", json=_payload(name="Third"))).json()
         listing = (await async_client.get("/api/v1/slicer-pipelines/")).json()["pipelines"]
-        # Filter to the three we just made (DB may have other rows from other tests)
         ours = [p for p in listing if p["id"] in {first["id"], second["id"], third["id"]}]
         assert [p["name"] for p in ours] == ["Third", "Second", "First"]
 
@@ -161,7 +142,6 @@ class TestSlicerPipelinesAPI:
 class TestPipelineNozzleSides:
     """#3814: a pipeline keeps the nozzle side picked per filament."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_keeps_the_sides(self, async_client: AsyncClient):
         resp = await async_client.post("/api/v1/slicer-pipelines/", json=_payload(filament_map=[2, 0]))
@@ -170,7 +150,6 @@ class TestPipelineNozzleSides:
         got = await async_client.get(f"/api/v1/slicer-pipelines/{resp.json()['id']}")
         assert got.json()["filament_map"] == [2, 0]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_all_auto_or_none_is_stored_as_none(self, async_client: AsyncClient):
         for value in (None, [0, 0]):
@@ -178,7 +157,6 @@ class TestPipelineNozzleSides:
             assert resp.status_code == 201, resp.text
             assert resp.json()["filament_map"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_map_of_another_length_is_refused(self, async_client: AsyncClient):
         resp = await async_client.post("/api/v1/slicer-pipelines/", json=_payload(filament_map=[1]))
@@ -187,7 +165,6 @@ class TestPipelineNozzleSides:
         resp = await async_client.put(f"/api/v1/slicer-pipelines/{created['id']}", json={"filament_map": [1, 2, 1]})
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_sets_keeps_and_clears(self, async_client: AsyncClient):
         created = (await async_client.post("/api/v1/slicer-pipelines/", json=_payload())).json()
@@ -196,7 +173,6 @@ class TestPipelineNozzleSides:
         assert (await async_client.put(url, json={"name": "Renamed"})).json()["filament_map"] == [1, 2]
         assert (await async_client.put(url, json={"filament_map": None})).json()["filament_map"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_new_filament_list_it_no_longer_fits_clears_it(self, async_client: AsyncClient):
         created = (await async_client.post("/api/v1/slicer-pipelines/", json=_payload(filament_map=[1, 2]))).json()

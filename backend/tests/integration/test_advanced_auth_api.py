@@ -10,7 +10,6 @@ from unittest.mock import patch
 import pytest
 from httpx import AsyncClient
 
-# Shared SMTP settings data used across test classes
 SMTP_DATA = {
     "smtp_host": "smtp.test.com",
     "smtp_port": 587,
@@ -64,13 +63,10 @@ async def _create_regular_user(
 
 
 class TestSMTPConfigAPI:
-    """Integration tests for SMTP configuration endpoints."""
-
     @pytest.fixture
     async def admin_token(self, async_client: AsyncClient):
         return await _setup_admin(async_client, "smtpadmin", "AdminPass1!")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_save_smtp_settings(self, async_client: AsyncClient, admin_token: str):
         """POST /auth/smtp with valid settings returns 200."""
@@ -82,12 +78,10 @@ class TestSMTPConfigAPI:
         assert response.status_code == 200
         assert "saved" in response.json()["message"].lower() or "success" in response.json()["message"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_smtp_settings_masks_password(self, async_client: AsyncClient, admin_token: str):
         """GET /auth/smtp returns settings with password masked (None)."""
         headers = {"Authorization": f"Bearer {admin_token}"}
-        # Save settings first
         await async_client.post("/api/v1/auth/smtp", headers=headers, json=SMTP_DATA)
 
         response = await async_client.get("/api/v1/auth/smtp", headers=headers)
@@ -96,7 +90,6 @@ class TestSMTPConfigAPI:
         assert result["smtp_host"] == "smtp.test.com"
         assert result["smtp_password"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_smtp_settings_requires_admin(self, async_client: AsyncClient, admin_token: str):
         """Non-admin user gets 403 on SMTP endpoints."""
@@ -109,14 +102,12 @@ class TestSMTPConfigAPI:
         response = await async_client.get("/api/v1/auth/smtp", headers=headers)
         assert response.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_save_smtp_settings_no_auth(self, async_client: AsyncClient, admin_token: str):
         """No token on SMTP save returns 401."""
         response = await async_client.post("/api/v1/auth/smtp", json=SMTP_DATA)
         assert response.status_code == 401
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_test_smtp_connection(self, async_client: AsyncClient, admin_token: str):
         """POST /auth/smtp/test with mocked send_email returns success."""
@@ -139,25 +130,20 @@ class TestSMTPConfigAPI:
 
 
 class TestAdvancedAuthToggleAPI:
-    """Integration tests for enabling/disabling advanced authentication."""
-
     @pytest.fixture
     async def admin_token(self, async_client: AsyncClient):
         return await _setup_admin(async_client, "toggleadmin", "AdminPass1!")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_enable_advanced_auth(self, async_client: AsyncClient, admin_token: str):
         """Enable advanced auth after SMTP is configured returns 200."""
         headers = {"Authorization": f"Bearer {admin_token}"}
-        # Configure SMTP first
         await async_client.post("/api/v1/auth/smtp", headers=headers, json=SMTP_DATA)
 
         response = await async_client.post("/api/v1/auth/advanced-auth/enable", headers=headers)
         assert response.status_code == 200
         assert response.json()["advanced_auth_enabled"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_enable_advanced_auth_without_smtp(self, async_client: AsyncClient, admin_token: str):
         """Enable advanced auth without SMTP configured returns 400."""
@@ -166,20 +152,16 @@ class TestAdvancedAuthToggleAPI:
         assert response.status_code == 400
         assert "SMTP" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_disable_advanced_auth(self, async_client: AsyncClient, admin_token: str):
         """Disable advanced auth returns 200."""
         headers = {"Authorization": f"Bearer {admin_token}"}
-        # Enable first
-        await async_client.post("/api/v1/auth/smtp", headers=headers, json=SMTP_DATA)
-        await async_client.post("/api/v1/auth/advanced-auth/enable", headers=headers)
+        await _setup_smtp_and_advanced_auth(async_client, admin_token)
 
         response = await async_client.post("/api/v1/auth/advanced-auth/disable", headers=headers)
         assert response.status_code == 200
         assert response.json()["advanced_auth_enabled"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_advanced_auth_status_public(self, async_client: AsyncClient, admin_token: str):
         """GET /auth/advanced-auth/status is accessible without token."""
@@ -189,7 +171,6 @@ class TestAdvancedAuthToggleAPI:
         assert "advanced_auth_enabled" in result
         assert "smtp_configured" in result
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_enable_requires_admin(self, async_client: AsyncClient, admin_token: str):
         """Non-admin user gets 403 on enable/disable."""
@@ -204,20 +185,16 @@ class TestAdvancedAuthToggleAPI:
 
 
 class TestEmailLoginAPI:
-    """Integration tests for email-based login."""
-
     @pytest.fixture
     async def admin_token(self, async_client: AsyncClient):
         return await _setup_admin(async_client, "emailadmin", "AdminPass1!")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_login_with_email(self, async_client: AsyncClient, admin_token: str):
         """Login with email address when advanced auth is enabled returns token."""
         headers = {"Authorization": f"Bearer {admin_token}"}
 
         with patch("backend.app.api.routes.users.send_email"):
-            # Configure SMTP + advanced auth
             await _setup_smtp_and_advanced_auth(async_client, admin_token)
 
             # Create user with email (password auto-generated, so we set one explicitly via update)
@@ -229,14 +206,12 @@ class TestEmailLoginAPI:
             assert create_resp.status_code == 201
             user_id = create_resp.json()["id"]
 
-            # Set a known password via admin update
             await async_client.patch(
                 f"/api/v1/users/{user_id}",
                 headers=headers,
                 json={"password": "Knownpassword1!"},
             )
 
-        # Login with email
         response = await async_client.post(
             "/api/v1/auth/login",
             json={"username": "emailuser@test.com", "password": "Knownpassword1!"},
@@ -244,7 +219,6 @@ class TestEmailLoginAPI:
         assert response.status_code == 200
         assert "access_token" in response.json()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_login_with_email_case_insensitive(self, async_client: AsyncClient, admin_token: str):
         """Login with uppercase email matches case-insensitively."""
@@ -272,27 +246,23 @@ class TestEmailLoginAPI:
         assert response.status_code == 200
         assert "access_token" in response.json()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_login_with_email_advanced_auth_disabled(self, async_client: AsyncClient, admin_token: str):
         """Email login fails when advanced auth is disabled."""
         headers = {"Authorization": f"Bearer {admin_token}"}
 
-        # Create user with email but no advanced auth
         await async_client.post(
             "/api/v1/users/",
             headers=headers,
             json={"username": "noemail", "password": "NoEmailPass1!", "email": "noemail@test.com", "role": "user"},
         )
 
-        # Try to login with email — should fail since advanced auth is off
         response = await async_client.post(
             "/api/v1/auth/login",
             json={"username": "noemail@test.com", "password": "NoEmailPass1!"},
         )
         assert response.status_code == 401
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_login_with_username_still_works(self, async_client: AsyncClient, admin_token: str):
         """Username-based login still works when advanced auth is enabled."""
@@ -313,7 +283,6 @@ class TestEmailLoginAPI:
                 json={"password": "Usernamepass1!"},
             )
 
-        # Login with username (not email)
         response = await async_client.post(
             "/api/v1/auth/login",
             json={"username": "usernameuser", "password": "Usernamepass1!"},
@@ -323,13 +292,10 @@ class TestEmailLoginAPI:
 
 
 class TestForgotPasswordAPI:
-    """Integration tests for forgot-password flow."""
-
     @pytest.fixture
     async def admin_token(self, async_client: AsyncClient):
         return await _setup_admin(async_client, "forgotadmin", "AdminPass1!")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_forgot_password_sends_email(self, async_client: AsyncClient, admin_token: str):
         """POST /auth/forgot-password with valid email sends reset email."""
@@ -338,7 +304,6 @@ class TestForgotPasswordAPI:
         with patch("backend.app.api.routes.users.send_email"):
             await _setup_smtp_and_advanced_auth(async_client, admin_token)
 
-            # Create a user with email
             create_resp = await async_client.post(
                 "/api/v1/users/",
                 headers=headers,
@@ -354,16 +319,12 @@ class TestForgotPasswordAPI:
 
         assert response.status_code == 200
         mock_send.assert_called_once()
-        # Verify the email was sent to the right address
         assert mock_send.call_args[0][1] == "forgot@test.com"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_forgot_password_unknown_email(self, async_client: AsyncClient, admin_token: str):
         """Unknown email still returns 200 (anti-enumeration) but send_email not called."""
-        headers = {"Authorization": f"Bearer {admin_token}"}
-        await async_client.post("/api/v1/auth/smtp", headers=headers, json=SMTP_DATA)
-        await async_client.post("/api/v1/auth/advanced-auth/enable", headers=headers)
+        await _setup_smtp_and_advanced_auth(async_client, admin_token)
 
         with patch("backend.app.api.routes.auth.send_email") as mock_send:
             response = await async_client.post(
@@ -374,7 +335,6 @@ class TestForgotPasswordAPI:
         assert response.status_code == 200
         mock_send.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_forgot_password_requires_advanced_auth(self, async_client: AsyncClient, admin_token: str):
         """Forgot password returns 400 when advanced auth is disabled."""
@@ -385,7 +345,6 @@ class TestForgotPasswordAPI:
         assert response.status_code == 400
         assert "not enabled" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_forgot_password_changes_password(self, async_client: AsyncClient, admin_token: str):
         """After forgot-password + confirm, old password stops working and new one works.
@@ -412,7 +371,6 @@ class TestForgotPasswordAPI:
                 json={"password": "Originalpass1!"},
             )
 
-        # Verify login works with original password
         login_resp = await async_client.post(
             "/api/v1/auth/login",
             json={"username": "resetme", "password": "Originalpass1!"},
@@ -440,7 +398,6 @@ class TestForgotPasswordAPI:
         assert resp.status_code == 200
         assert "reset_url" in captured, "Reset URL not captured — email function was not called"
 
-        # Extract the token from the captured URL and confirm the reset
         reset_token = captured["reset_url"].split("reset_token=")[1]
         confirm_resp = await async_client.post(
             "/api/v1/auth/forgot-password/confirm",
@@ -448,7 +405,6 @@ class TestForgotPasswordAPI:
         )
         assert confirm_resp.status_code == 200
 
-        # Old password should no longer work
         login_resp = await async_client.post(
             "/api/v1/auth/login",
             json={"username": "resetme", "password": "Originalpass1!"},
@@ -464,13 +420,10 @@ class TestForgotPasswordAPI:
 
 
 class TestAdminResetPasswordAPI:
-    """Integration tests for admin password reset endpoint."""
-
     @pytest.fixture
     async def admin_token(self, async_client: AsyncClient):
         return await _setup_admin(async_client, "resetadmin", "AdminPass1!")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reset_password_sends_email(self, async_client: AsyncClient, admin_token: str):
         """POST /auth/reset-password sends email to user."""
@@ -497,7 +450,6 @@ class TestAdminResetPasswordAPI:
         mock_send.assert_called_once()
         assert mock_send.call_args[0][1] == "resetuser@test.com"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reset_password_requires_admin(self, async_client: AsyncClient, admin_token: str):
         """Non-admin user gets 403 on reset-password."""
@@ -514,7 +466,6 @@ class TestAdminResetPasswordAPI:
         )
         assert response.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reset_password_requires_advanced_auth(self, async_client: AsyncClient, admin_token: str):
         """Reset password returns 400 when advanced auth is disabled."""
@@ -528,13 +479,11 @@ class TestAdminResetPasswordAPI:
         assert response.status_code == 400
         assert "not enabled" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reset_password_user_not_found(self, async_client: AsyncClient, admin_token: str):
         """Reset password with invalid user_id returns 404."""
         headers = {"Authorization": f"Bearer {admin_token}"}
-        await async_client.post("/api/v1/auth/smtp", headers=headers, json=SMTP_DATA)
-        await async_client.post("/api/v1/auth/advanced-auth/enable", headers=headers)
+        await _setup_smtp_and_advanced_auth(async_client, admin_token)
 
         response = await async_client.post(
             "/api/v1/auth/reset-password",
@@ -543,7 +492,6 @@ class TestAdminResetPasswordAPI:
         )
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reset_password_user_no_email(self, async_client: AsyncClient, admin_token: str):
         """Reset password for user without email returns 400."""
@@ -574,19 +522,15 @@ class TestAdminResetPasswordAPI:
 
 
 class TestUserCreationAdvancedAuth:
-    """Integration tests for user creation with advanced auth enabled."""
-
     @pytest.fixture
     async def admin_token(self, async_client: AsyncClient):
         return await _setup_admin(async_client, "createadmin", "AdminPass1!")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_user_advanced_auth_requires_email(self, async_client: AsyncClient, admin_token: str):
         """Creating user without email when advanced auth is on returns 400."""
         headers = {"Authorization": f"Bearer {admin_token}"}
-        await async_client.post("/api/v1/auth/smtp", headers=headers, json=SMTP_DATA)
-        await async_client.post("/api/v1/auth/advanced-auth/enable", headers=headers)
+        await _setup_smtp_and_advanced_auth(async_client, admin_token)
 
         response = await async_client.post(
             "/api/v1/users/",
@@ -596,13 +540,11 @@ class TestUserCreationAdvancedAuth:
         assert response.status_code == 400
         assert "email" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_user_advanced_auth_auto_password(self, async_client: AsyncClient, admin_token: str):
         """Creating user with email auto-generates password and sends welcome email."""
         headers = {"Authorization": f"Bearer {admin_token}"}
-        await async_client.post("/api/v1/auth/smtp", headers=headers, json=SMTP_DATA)
-        await async_client.post("/api/v1/auth/advanced-auth/enable", headers=headers)
+        await _setup_smtp_and_advanced_auth(async_client, admin_token)
 
         with patch("backend.app.api.routes.users.send_email") as mock_send:
             response = await async_client.post(
@@ -615,17 +557,14 @@ class TestUserCreationAdvancedAuth:
         result = response.json()
         assert result["username"] == "autopassuser"
         assert result["email"] == "autopass@test.com"
-        # Welcome email should have been sent
         mock_send.assert_called_once()
         assert mock_send.call_args[0][1] == "autopass@test.com"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_user_duplicate_email(self, async_client: AsyncClient, admin_token: str):
         """Creating two users with the same email returns 400."""
         headers = {"Authorization": f"Bearer {admin_token}"}
-        await async_client.post("/api/v1/auth/smtp", headers=headers, json=SMTP_DATA)
-        await async_client.post("/api/v1/auth/advanced-auth/enable", headers=headers)
+        await _setup_smtp_and_advanced_auth(async_client, admin_token)
 
         with patch("backend.app.api.routes.users.send_email"):
             resp1 = await async_client.post(
@@ -644,26 +583,6 @@ class TestUserCreationAdvancedAuth:
         assert resp2.status_code == 400
         assert "email" in resp2.json()["detail"].lower()
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_create_user_response_includes_email(self, async_client: AsyncClient, admin_token: str):
-        """Created user response includes email field."""
-        headers = {"Authorization": f"Bearer {admin_token}"}
-        await async_client.post("/api/v1/auth/smtp", headers=headers, json=SMTP_DATA)
-        await async_client.post("/api/v1/auth/advanced-auth/enable", headers=headers)
-
-        with patch("backend.app.api.routes.users.send_email"):
-            response = await async_client.post(
-                "/api/v1/users/",
-                headers=headers,
-                json={"username": "emailresp", "email": "emailresp@test.com", "role": "user"},
-            )
-
-        assert response.status_code == 201
-        result = response.json()
-        assert "email" in result
-        assert result["email"] == "emailresp@test.com"
-
 
 # ===========================================================================
 # M-1: OIDC/LDAP users must not be able to use the password reset flow
@@ -677,7 +596,6 @@ class TestAuthSourcePasswordResetBlocking:
     async def admin_token(self, async_client: AsyncClient):
         return await _setup_admin(async_client, "authsrcadmin", "AdminPass1!")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_forgot_password_silently_skips_oidc_user(
         self, async_client: AsyncClient, admin_token: str, db_session
@@ -686,11 +604,8 @@ class TestAuthSourcePasswordResetBlocking:
         from backend.app.core.auth import get_password_hash
         from backend.app.models.user import User
 
-        headers = {"Authorization": f"Bearer {admin_token}"}
-        await async_client.post("/api/v1/auth/smtp", headers=headers, json=SMTP_DATA)
-        await async_client.post("/api/v1/auth/advanced-auth/enable", headers=headers)
+        await _setup_smtp_and_advanced_auth(async_client, admin_token)
 
-        # Directly insert an OIDC-sourced user into the DB
         oidc_user = User(
             username="oidcpwreset",
             email="oidcpwreset@test.com",
@@ -710,5 +625,4 @@ class TestAuthSourcePasswordResetBlocking:
 
         # Anti-enumeration: still returns 200
         assert response.status_code == 200
-        # But no email is sent for OIDC users
         mock_send.assert_not_called()

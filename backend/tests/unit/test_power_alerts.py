@@ -42,7 +42,6 @@ def sent():
 
 
 class TestCrossings:
-    @pytest.mark.asyncio
     async def test_alerts_once_when_power_rises_above_the_high_value(self, db_session, sent):
         plug = await _plug(db_session)
         monitor = PowerAlertMonitor()
@@ -57,7 +56,6 @@ class TestCrossings:
         assert "250.0W" in kwargs["error_detail"] and "200.0W" in kwargs["error_detail"]
         assert plug.power_alert_last_triggered is not None
 
-    @pytest.mark.asyncio
     async def test_alerts_again_after_the_power_was_back_in_range(self, db_session, sent):
         plug = await _plug(db_session)
         monitor = PowerAlertMonitor()
@@ -69,7 +67,6 @@ class TestCrossings:
 
         assert sent.await_count == 2
 
-    @pytest.mark.asyncio
     async def test_alerts_when_power_falls_below_the_low_value(self, db_session, sent):
         plug = await _plug(db_session, power_alert_high=None, power_alert_low=20.0)
         monitor = PowerAlertMonitor()
@@ -80,7 +77,6 @@ class TestCrossings:
         sent.assert_awaited_once()
         assert sent.await_args.kwargs["error_type"] == "Power Low"
 
-    @pytest.mark.asyncio
     async def test_a_switched_off_plug_raises_no_low_alert(self, db_session, sent):
         plug = await _plug(db_session, power_alert_high=None, power_alert_low=20.0)
         monitor = PowerAlertMonitor()
@@ -90,7 +86,6 @@ class TestCrossings:
 
         sent.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_crossing_inside_the_cooldown_is_sent_once_it_ends(self, db_session, sent):
         plug = await _plug(db_session, power_alert_last_triggered=utcnow_naive())
         monitor = PowerAlertMonitor()
@@ -102,7 +97,6 @@ class TestCrossings:
         await monitor.evaluate(plug, "ON", 250.0, db_session)
         sent.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_disabled_alerts_send_nothing(self, db_session, sent):
         plug = await _plug(db_session, power_alert_enabled=False)
 
@@ -110,7 +104,6 @@ class TestCrossings:
 
         sent.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_the_linked_printer_is_passed_for_the_provider_filter(self, db_session, sent, printer_factory):
         printer = await printer_factory()
         plug = await _plug(db_session, printer_id=printer.id)
@@ -121,7 +114,6 @@ class TestCrossings:
 
 
 class TestBackgroundPass:
-    @pytest.mark.asyncio
     async def test_reads_only_plugs_with_alerts_on_and_survives_an_unreachable_one(self, db_session, sent):
         down = await _plug(db_session, name="Down")
         up = await _plug(db_session, name="Up", ip_address="192.168.1.51")
@@ -147,7 +139,6 @@ class TestBackgroundPass:
 
 
 class TestStatusRouteNoLongerChecks:
-    @pytest.mark.asyncio
     async def test_status_answers_with_a_plug_above_its_threshold(self, async_client, db_session, sent):
         plug = await _plug(db_session)
         with (
@@ -170,7 +161,6 @@ class TestStatusRouteNoLongerChecks:
 class TestReadPlug:
     """State and power for every plug type; an unreachable plug reads as nothing."""
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("plug_type", ["tasmota", "rest", "homeassistant"])
     async def test_polled_plugs(self, db_session, plug_type):
         from backend.app.services import plug_energy
@@ -200,7 +190,6 @@ class TestReadPlug:
         ):
             assert await plug_energy.read_plug(plug, db_session) == (None, None)
 
-    @pytest.mark.asyncio
     async def test_mqtt_plug_answers_from_its_last_message(self, db_session):
         from types import SimpleNamespace
 
@@ -223,13 +212,11 @@ class TestReviewRound1:
     whether it is on raises no low alert, and an unreachable plug is not polled
     every minute."""
 
-    @pytest.mark.asyncio
     async def test_a_failed_write_does_not_lose_the_alert(self, db_session, sent):
         from sqlalchemy.exc import OperationalError
 
         plug = await _plug(db_session)
         monitor = PowerAlertMonitor()
-        real_commit = db_session.commit
         failing = AsyncMock(side_effect=OperationalError("UPDATE", {}, Exception("database is locked")))
 
         with (
@@ -239,13 +226,11 @@ class TestReviewRound1:
             await check_all_plugs(db_session, monitor)
         sent.assert_not_awaited()
 
-        db_session.commit = real_commit
         with patch("backend.app.services.power_alerts.read_plug", AsyncMock(return_value=("ON", 250.0))):
             await check_all_plugs(db_session, monitor)
         sent.assert_awaited_once()
         assert sent.await_args.kwargs["printer_name"] == plug.name
 
-    @pytest.mark.asyncio
     async def test_a_failed_send_is_retried_after_the_cooldown(self, db_session, sent):
         plug = await _plug(db_session)
         plug_id = plug.id
@@ -261,7 +246,6 @@ class TestReviewRound1:
 
         assert sent.await_count == 2
 
-    @pytest.mark.asyncio
     async def test_one_plugs_db_error_does_not_stop_the_others(self, test_engine, db_session, sent):
         """A real failed UPDATE leaves the session needing a rollback, as
         "database is locked" does on SQLite."""
@@ -287,7 +271,6 @@ class TestReviewRound1:
         assert failed["done"]
         assert [c.kwargs["printer_name"] for c in sent.await_args_list] == ["Second"]
 
-    @pytest.mark.asyncio
     async def test_switching_alerts_off_and_on_forgets_the_old_crossing(self, db_session, sent):
         plug = await _plug(db_session, power_alert_high=None, power_alert_low=10.0)
         plug_id = plug.id
@@ -309,7 +292,6 @@ class TestReviewRound1:
 
         assert sent.await_count == 2
 
-    @pytest.mark.asyncio
     async def test_unknown_switch_state_raises_no_low_alert_but_still_high(self, db_session, sent):
         plug = await _plug(db_session, power_alert_high=200.0, power_alert_low=10.0)
         monitor = PowerAlertMonitor()
@@ -321,7 +303,6 @@ class TestReviewRound1:
         sent.assert_awaited_once()
         assert sent.await_args.kwargs["error_type"] == "Power High"
 
-    @pytest.mark.asyncio
     async def test_an_unreachable_plug_is_polled_again_only_after_a_pause(self, db_session, sent):
         await _plug(db_session)
         monitor = PowerAlertMonitor()
@@ -353,7 +334,6 @@ class TestReviewRound2:
 
         assert service.is_reachable(7) is True
 
-    @pytest.mark.asyncio
     async def test_an_mqtt_plug_without_data_is_not_paused(self, db_session, sent):
         """MQTT is read from memory, so there is no network call to spare; a plug
         that hasn't published yet must be checked again on the next pass."""

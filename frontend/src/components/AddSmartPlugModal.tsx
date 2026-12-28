@@ -1,9 +1,9 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, type RefObject } from 'react';
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query';
 import { X, Save, Loader2, Wifi, WifiOff, CheckCircle, Bell, Clock, LayoutGrid, Search, Plug, Power, Home, Radio, Eye, Globe } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api/client';
-import type { SmartPlug, SmartPlugCreate, SmartPlugUpdate, DiscoveredTasmotaDevice } from '../api/client';
+import type { SmartPlug, SmartPlugCreate, SmartPlugUpdate, DiscoveredTasmotaDevice, HASensorEntity } from '../api/client';
 import { Button } from './Button';
 import { SECRET_PLACEHOLDER, selectPlaceholderOnFocus } from '../utils/secrets';
 
@@ -12,28 +12,144 @@ interface AddSmartPlugModalProps {
   onClose: () => void;
 }
 
+const POWER_SENSOR_UNITS = ['W', 'kW', 'mW'];
+const ENERGY_SENSOR_UNITS = ['kWh', 'Wh', 'MWh'];
+
+interface SensorDropdownProps {
+  sensors: HASensorEntity[];
+  units: readonly string[];
+  label: string;
+  placeholder: string;
+  entityId: string;
+  onSelect: (entityId: string) => void;
+  search: string;
+  onSearchChange: (search: string) => void;
+  isOpen: boolean;
+  onOpenChange: (isOpen: boolean) => void;
+  dropdownRef: RefObject<HTMLDivElement | null>;
+}
+
+function SensorDropdown({
+  sensors, units, label, placeholder, entityId, onSelect, search, onSearchChange,
+  isOpen, onOpenChange, dropdownRef,
+}: SensorDropdownProps) {
+  const { t } = useTranslation();
+  const query = search.toLowerCase();
+  const filteredSensors = sensors.filter((sensor) =>
+    sensor.unit_of_measurement !== null && units.includes(sensor.unit_of_measurement) &&
+    (!query || sensor.entity_id.toLowerCase().includes(query) || sensor.friendly_name.toLowerCase().includes(query))
+  );
+  const selectedSensor = sensors.find((sensor) => sensor.entity_id === entityId);
+  const selectedLabel = selectedSensor
+    ? `${selectedSensor.friendly_name} (${selectedSensor.state} ${selectedSensor.unit_of_measurement})`
+    : '';
+
+  const selectSensor = (id: string) => {
+    onSelect(id);
+    onOpenChange(false);
+    onSearchChange('');
+  };
+
+  return (
+    <div ref={dropdownRef} className="relative">
+      <label className="block text-sm text-bambu-gray mb-1">{label}</label>
+      <div className="relative">
+        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray pointer-events-none" />
+        <input
+          type="text"
+          value={isOpen ? search : selectedLabel}
+          onChange={(e) => {
+            onSearchChange(e.target.value);
+            if (!isOpen) onOpenChange(true);
+          }}
+          onFocus={() => {
+            onOpenChange(true);
+            onSearchChange('');
+          }}
+          placeholder={placeholder}
+          className="w-full pl-9 pr-8 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:border-bambu-green focus:outline-none"
+        />
+        {entityId && !isOpen && (
+          <button
+            type="button"
+            onClick={() => {
+              onSelect('');
+              onSearchChange('');
+            }}
+            className="absolute right-2 top-1/2 -translate-y-1/2 p-1 hover:bg-bambu-dark-tertiary rounded"
+          >
+            <X className="w-4 h-4 text-bambu-gray hover:text-white" />
+          </button>
+        )}
+      </div>
+      {isOpen && (
+        <div className="absolute z-50 w-full mt-1 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg shadow-lg max-h-48 overflow-y-auto">
+          <button
+            type="button"
+            onClick={() => selectSensor('')}
+            className="w-full px-3 py-2 text-left text-sm text-bambu-gray hover:bg-bambu-dark-tertiary"
+          >
+            {t('smartPlugs.none')}
+          </button>
+          {filteredSensors.map((sensor) => (
+            <button
+              key={sensor.entity_id}
+              type="button"
+              onClick={() => selectSensor(sensor.entity_id)}
+              className={`w-full px-3 py-2 text-left text-sm hover:bg-bambu-dark-tertiary ${
+                sensor.entity_id === entityId ? 'bg-bambu-green/20 text-bambu-green' : 'text-white'
+              }`}
+            >
+              <div className="font-medium">{sensor.friendly_name}</div>
+              <div className="text-xs text-bambu-gray">{sensor.entity_id} • {sensor.state} {sensor.unit_of_measurement}</div>
+            </button>
+          ))}
+          {filteredSensors.length === 0 && (
+            <div className="px-3 py-2 text-sm text-bambu-gray">{t('smartPlugs.noMatchingSensors')}</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface SmartPlugToggleProps {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  className?: string;
+}
+
+function SmartPlugToggle({ checked, onChange, className = '' }: SmartPlugToggleProps) {
+  return (
+    <label className={`relative inline-flex items-center cursor-pointer ${className}`}>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="sr-only peer"
+      />
+      <div className="w-11 h-6 bg-bambu-dark-tertiary peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-bambu-green" />
+    </label>
+  );
+}
+
 export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const isEditing = !!plug;
 
-  // Plug type selection
   const [plugType, setPlugType] = useState<'tasmota' | 'homeassistant' | 'mqtt' | 'rest'>(plug?.plug_type || 'tasmota');
 
   const [name, setName] = useState(plug?.name || '');
-  // Tasmota fields
   const [ipAddress, setIpAddress] = useState(plug?.ip_address || '');
   const [username, setUsername] = useState(plug?.username || '');
   const [password, setPassword] = useState(plug?.password || '');
-  // Home Assistant fields
   const [haEntityId, setHaEntityId] = useState(plug?.ha_entity_id || '');
-  // MQTT fields - Power
   const [mqttPowerTopic, setMqttPowerTopic] = useState(plug?.mqtt_power_topic || plug?.mqtt_topic || '');
   const [mqttPowerPath, setMqttPowerPath] = useState(plug?.mqtt_power_path || '');
   const [mqttPowerMultiplier, setMqttPowerMultiplier] = useState<string>(
     (plug?.mqtt_power_multiplier ?? plug?.mqtt_multiplier ?? 1).toString()
   );
-  // MQTT fields - Energy
   const [mqttEnergyTopic, setMqttEnergyTopic] = useState(plug?.mqtt_energy_topic || '');
   const [mqttEnergyPath, setMqttEnergyPath] = useState(plug?.mqtt_energy_path || '');
   const [mqttEnergyMultiplier, setMqttEnergyMultiplier] = useState<string>(
@@ -43,11 +159,9 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
   const [mqttEnergyTotalMultiplier, setMqttEnergyTotalMultiplier] = useState<string>(
     (plug?.mqtt_energy_total_multiplier ?? 1).toString()
   );
-  // MQTT fields - State
   const [mqttStateTopic, setMqttStateTopic] = useState(plug?.mqtt_state_topic || '');
   const [mqttStatePath, setMqttStatePath] = useState(plug?.mqtt_state_path || '');
   const [mqttStateOnValue, setMqttStateOnValue] = useState(plug?.mqtt_state_on_value || '');
-  // REST fields
   const [restOnUrl, setRestOnUrl] = useState(plug?.rest_on_url || '');
   const [restOnBody, setRestOnBody] = useState(plug?.rest_on_body || '');
   const [restOffUrl, setRestOffUrl] = useState(plug?.rest_off_url || '');
@@ -78,7 +192,6 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
   const [haPowerEntity, setHaPowerEntity] = useState(plug?.ha_power_entity || '');
   const [haEnergyTodayEntity, setHaEnergyTodayEntity] = useState(plug?.ha_energy_today_entity || '');
   const [haEnergyTotalEntity, setHaEnergyTotalEntity] = useState(plug?.ha_energy_total_entity || '');
-  // HA entity search
   const [haEntitySearch, setHaEntitySearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [isEntityDropdownOpen, setIsEntityDropdownOpen] = useState(false);
@@ -104,39 +217,32 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
   const [testResult, setTestResult] = useState<{ success: boolean; state?: string | null; device_name?: string | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Power alert settings
   const [powerAlertEnabled, setPowerAlertEnabled] = useState(plug?.power_alert_enabled || false);
   const [powerAlertHigh, setPowerAlertHigh] = useState<string>(plug?.power_alert_high?.toString() || '');
   const [powerAlertLow, setPowerAlertLow] = useState<string>(plug?.power_alert_low?.toString() || '');
 
-  // Schedule settings
   const [scheduleEnabled, setScheduleEnabled] = useState(plug?.schedule_enabled || false);
   const [scheduleOnTime, setScheduleOnTime] = useState<string>(plug?.schedule_on_time || '');
   const [scheduleOffTime, setScheduleOffTime] = useState<string>(plug?.schedule_off_time || '');
 
-  // Visibility options
   const [showInSwitchbar, setShowInSwitchbar] = useState(plug?.show_in_switchbar || false);
   const [showOnPrinterCard, setShowOnPrinterCard] = useState(plug?.show_on_printer_card ?? true);
 
-  // Discovery state
   const [isScanning, setIsScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState({ scanned: 0, total: 0 });
   const [discoveredDevices, setDiscoveredDevices] = useState<DiscoveredTasmotaDevice[]>([]);
   const scanPollRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Fetch printers for linking
   const { data: printers } = useQuery({
     queryKey: ['printers'],
     queryFn: api.getPrinters,
   });
 
-  // Fetch existing plugs to check for conflicts
   const { data: existingPlugs } = useQuery({
     queryKey: ['smart-plugs'],
     queryFn: api.getSmartPlugs,
   });
 
-  // Fetch settings to check if HA is configured
   const { data: settings } = useQuery({
     queryKey: ['settings'],
     queryFn: api.getSettings,
@@ -182,7 +288,6 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
     staleTime: 0,
   });
 
-  // Fetch Home Assistant sensor entities for energy monitoring
   const { data: haSensorEntities } = useQuery({
     queryKey: ['ha-sensor-entities'],
     queryFn: api.getHASensorEntities,
@@ -205,7 +310,6 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
     };
   }, [onClose]);
 
-  // Start scanning for Tasmota devices (auto-detects network)
   const startScan = async () => {
     setIsScanning(true);
     setDiscoveredDevices([]);
@@ -246,7 +350,6 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
     }
   };
 
-  // Stop scanning
   const stopScan = async () => {
     try {
       await api.stopTasmotaScan();
@@ -260,14 +363,12 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
     }
   };
 
-  // Select a discovered device
   const selectDevice = (device: DiscoveredTasmotaDevice) => {
     setIpAddress(device.ip_address);
     setName(device.name);
     setTestResult(null);
   };
 
-  // Test connection mutation
   const testMutation = useMutation({
     mutationFn: () => api.testSmartPlugConnection(ipAddress, username || null, password || null, plug?.id),
     onSuccess: (result) => {
@@ -284,32 +385,26 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
     },
   });
 
-  // Create mutation
+  const saveCallbacks = {
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['smart-plugs'] });
+      // Also invalidate printer card HA entity queries
+      queryClient.invalidateQueries({ queryKey: ['scriptPlugsByPrinter'] });
+      onClose();
+    },
+    onError: (err: Error) => {
+      setError(err.message);
+    },
+  };
+
   const createMutation = useMutation({
     mutationFn: (data: SmartPlugCreate) => api.createSmartPlug(data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['smart-plugs'] });
-      // Also invalidate printer card HA entity queries
-      queryClient.invalidateQueries({ queryKey: ['scriptPlugsByPrinter'] });
-      onClose();
-    },
-    onError: (err: Error) => {
-      setError(err.message);
-    },
+    ...saveCallbacks,
   });
 
-  // Update mutation
   const updateMutation = useMutation({
     mutationFn: (data: SmartPlugUpdate) => api.updateSmartPlug(plug!.id, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['smart-plugs'] });
-      // Also invalidate printer card HA entity queries
-      queryClient.invalidateQueries({ queryKey: ['scriptPlugsByPrinter'] });
-      onClose();
-    },
-    onError: (err: Error) => {
-      setError(err.message);
-    },
+    ...saveCallbacks,
   });
 
   // For Tasmota plugs, only one per printer (physical device)
@@ -439,7 +534,6 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
         className="bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary w-full max-w-md max-h-[90vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-bambu-dark-tertiary flex-shrink-0">
           <h2 className="text-lg font-semibold text-white">
             {isEditing ? t('smartPlugs.editTitle') : t('smartPlugs.addTitle')}
@@ -452,7 +546,6 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
           </button>
         </div>
 
-        {/* Form */}
         <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
           {error && (
             <div className="p-3 bg-red-100 dark:bg-red-500/20 border border-red-400 dark:border-red-500/50 rounded-lg text-sm text-red-700 dark:text-red-400">
@@ -533,7 +626,6 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
           {/* Discovery Section - only show when not editing and Tasmota is selected */}
           {!isEditing && plugType === 'tasmota' && (
             <div className="space-y-3">
-              {/* Scan button - auto-detects network */}
               {isScanning ? (
                 <Button type="button" variant="secondary" onClick={stopScan} className="w-full">
                   <X className="w-4 h-4" />
@@ -546,7 +638,6 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
                 </Button>
               )}
 
-              {/* Progress bar */}
               {isScanning && scanProgress.total > 0 && (
                 <div className="space-y-1">
                   <div className="flex justify-between text-xs text-bambu-gray">
@@ -562,7 +653,6 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
                 </div>
               )}
 
-              {/* Discovered devices */}
               {discoveredDevices.length > 0 && (
                 <div className="space-y-2">
                   <p className="text-xs text-bambu-gray">{t('smartPlugs.foundDevices', { count: discoveredDevices.length })}</p>
@@ -749,257 +839,45 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
                         </p>
                       </div>
 
-                      {/* Power Sensor (W) */}
-                      {(() => {
-                        const powerSensors = haSensorEntities.filter(s =>
-                          s.unit_of_measurement === 'W' || s.unit_of_measurement === 'kW' || s.unit_of_measurement === 'mW'
-                        );
-                        const filteredPowerSensors = powerSensorSearch
-                          ? powerSensors.filter(s =>
-                              s.entity_id.toLowerCase().includes(powerSensorSearch.toLowerCase()) ||
-                              s.friendly_name.toLowerCase().includes(powerSensorSearch.toLowerCase())
-                            )
-                          : powerSensors;
-                        const selectedPowerSensor = haSensorEntities.find(s => s.entity_id === haPowerEntity);
-
-                        return (
-                          <div ref={powerDropdownRef} className="relative">
-                            <label className="block text-sm text-bambu-gray mb-1">{t('smartPlugs.powerSensorW')}</label>
-                            <div className="relative">
-                              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray pointer-events-none" />
-                              <input
-                                type="text"
-                                value={isPowerDropdownOpen ? powerSensorSearch : (selectedPowerSensor ? `${selectedPowerSensor.friendly_name} (${selectedPowerSensor.state} ${selectedPowerSensor.unit_of_measurement})` : '')}
-                                onChange={(e) => {
-                                  setPowerSensorSearch(e.target.value);
-                                  if (!isPowerDropdownOpen) setIsPowerDropdownOpen(true);
-                                }}
-                                onFocus={() => {
-                                  setIsPowerDropdownOpen(true);
-                                  setPowerSensorSearch('');
-                                }}
-                                placeholder={t('smartPlugs.addSmartPlug.placeholders.searchPowerSensors')}
-                                className="w-full pl-9 pr-8 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:border-bambu-green focus:outline-none"
-                              />
-                              {haPowerEntity && !isPowerDropdownOpen && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setHaPowerEntity('');
-                                    setPowerSensorSearch('');
-                                  }}
-                                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 hover:bg-bambu-dark-tertiary rounded"
-                                >
-                                  <X className="w-4 h-4 text-bambu-gray hover:text-white" />
-                                </button>
-                              )}
-                            </div>
-                            {isPowerDropdownOpen && (
-                              <div className="absolute z-50 w-full mt-1 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg shadow-lg max-h-48 overflow-y-auto">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setHaPowerEntity('');
-                                    setIsPowerDropdownOpen(false);
-                                    setPowerSensorSearch('');
-                                  }}
-                                  className="w-full px-3 py-2 text-left text-sm text-bambu-gray hover:bg-bambu-dark-tertiary"
-                                >
-                                  {t('smartPlugs.none')}
-                                </button>
-                                {filteredPowerSensors.map((sensor) => (
-                                  <button
-                                    key={sensor.entity_id}
-                                    type="button"
-                                    onClick={() => {
-                                      setHaPowerEntity(sensor.entity_id);
-                                      setIsPowerDropdownOpen(false);
-                                      setPowerSensorSearch('');
-                                    }}
-                                    className={`w-full px-3 py-2 text-left text-sm hover:bg-bambu-dark-tertiary ${
-                                      sensor.entity_id === haPowerEntity ? 'bg-bambu-green/20 text-bambu-green' : 'text-white'
-                                    }`}
-                                  >
-                                    <div className="font-medium">{sensor.friendly_name}</div>
-                                    <div className="text-xs text-bambu-gray">{sensor.entity_id} • {sensor.state} {sensor.unit_of_measurement}</div>
-                                  </button>
-                                ))}
-                                {filteredPowerSensors.length === 0 && (
-                                  <div className="px-3 py-2 text-sm text-bambu-gray">{t('smartPlugs.noMatchingSensors')}</div>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
-
-                      {/* Energy Today (kWh) */}
-                      {(() => {
-                        const energySensors = haSensorEntities.filter(s =>
-                          s.unit_of_measurement === 'kWh' || s.unit_of_measurement === 'Wh' || s.unit_of_measurement === 'MWh'
-                        );
-                        const filteredEnergySensors = energyTodaySearch
-                          ? energySensors.filter(s =>
-                              s.entity_id.toLowerCase().includes(energyTodaySearch.toLowerCase()) ||
-                              s.friendly_name.toLowerCase().includes(energyTodaySearch.toLowerCase())
-                            )
-                          : energySensors;
-                        const selectedSensor = haSensorEntities.find(s => s.entity_id === haEnergyTodayEntity);
-
-                        return (
-                          <div ref={energyTodayDropdownRef} className="relative">
-                            <label className="block text-sm text-bambu-gray mb-1">{t('smartPlugs.energyTodayKwh')}</label>
-                            <div className="relative">
-                              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray pointer-events-none" />
-                              <input
-                                type="text"
-                                value={isEnergyTodayDropdownOpen ? energyTodaySearch : (selectedSensor ? `${selectedSensor.friendly_name} (${selectedSensor.state} ${selectedSensor.unit_of_measurement})` : '')}
-                                onChange={(e) => {
-                                  setEnergyTodaySearch(e.target.value);
-                                  if (!isEnergyTodayDropdownOpen) setIsEnergyTodayDropdownOpen(true);
-                                }}
-                                onFocus={() => {
-                                  setIsEnergyTodayDropdownOpen(true);
-                                  setEnergyTodaySearch('');
-                                }}
-                                placeholder={t('smartPlugs.addSmartPlug.placeholders.searchEnergySensors')}
-                                className="w-full pl-9 pr-8 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:border-bambu-green focus:outline-none"
-                              />
-                              {haEnergyTodayEntity && !isEnergyTodayDropdownOpen && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setHaEnergyTodayEntity('');
-                                    setEnergyTodaySearch('');
-                                  }}
-                                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 hover:bg-bambu-dark-tertiary rounded"
-                                >
-                                  <X className="w-4 h-4 text-bambu-gray hover:text-white" />
-                                </button>
-                              )}
-                            </div>
-                            {isEnergyTodayDropdownOpen && (
-                              <div className="absolute z-50 w-full mt-1 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg shadow-lg max-h-48 overflow-y-auto">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setHaEnergyTodayEntity('');
-                                    setIsEnergyTodayDropdownOpen(false);
-                                    setEnergyTodaySearch('');
-                                  }}
-                                  className="w-full px-3 py-2 text-left text-sm text-bambu-gray hover:bg-bambu-dark-tertiary"
-                                >
-                                  {t('smartPlugs.none')}
-                                </button>
-                                {filteredEnergySensors.map((sensor) => (
-                                  <button
-                                    key={sensor.entity_id}
-                                    type="button"
-                                    onClick={() => {
-                                      setHaEnergyTodayEntity(sensor.entity_id);
-                                      setIsEnergyTodayDropdownOpen(false);
-                                      setEnergyTodaySearch('');
-                                    }}
-                                    className={`w-full px-3 py-2 text-left text-sm hover:bg-bambu-dark-tertiary ${
-                                      sensor.entity_id === haEnergyTodayEntity ? 'bg-bambu-green/20 text-bambu-green' : 'text-white'
-                                    }`}
-                                  >
-                                    <div className="font-medium">{sensor.friendly_name}</div>
-                                    <div className="text-xs text-bambu-gray">{sensor.entity_id} • {sensor.state} {sensor.unit_of_measurement}</div>
-                                  </button>
-                                ))}
-                                {filteredEnergySensors.length === 0 && (
-                                  <div className="px-3 py-2 text-sm text-bambu-gray">{t('smartPlugs.noMatchingSensors')}</div>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
-
-                      {/* Total Energy (kWh) */}
-                      {(() => {
-                        const energySensors = haSensorEntities.filter(s =>
-                          s.unit_of_measurement === 'kWh' || s.unit_of_measurement === 'Wh' || s.unit_of_measurement === 'MWh'
-                        );
-                        const filteredEnergySensors = energyTotalSearch
-                          ? energySensors.filter(s =>
-                              s.entity_id.toLowerCase().includes(energyTotalSearch.toLowerCase()) ||
-                              s.friendly_name.toLowerCase().includes(energyTotalSearch.toLowerCase())
-                            )
-                          : energySensors;
-                        const selectedSensor = haSensorEntities.find(s => s.entity_id === haEnergyTotalEntity);
-
-                        return (
-                          <div ref={energyTotalDropdownRef} className="relative">
-                            <label className="block text-sm text-bambu-gray mb-1">{t('smartPlugs.totalEnergyKwh')}</label>
-                            <div className="relative">
-                              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray pointer-events-none" />
-                              <input
-                                type="text"
-                                value={isEnergyTotalDropdownOpen ? energyTotalSearch : (selectedSensor ? `${selectedSensor.friendly_name} (${selectedSensor.state} ${selectedSensor.unit_of_measurement})` : '')}
-                                onChange={(e) => {
-                                  setEnergyTotalSearch(e.target.value);
-                                  if (!isEnergyTotalDropdownOpen) setIsEnergyTotalDropdownOpen(true);
-                                }}
-                                onFocus={() => {
-                                  setIsEnergyTotalDropdownOpen(true);
-                                  setEnergyTotalSearch('');
-                                }}
-                                placeholder={t('smartPlugs.addSmartPlug.placeholders.searchEnergySensors')}
-                                className="w-full pl-9 pr-8 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:border-bambu-green focus:outline-none"
-                              />
-                              {haEnergyTotalEntity && !isEnergyTotalDropdownOpen && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setHaEnergyTotalEntity('');
-                                    setEnergyTotalSearch('');
-                                  }}
-                                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 hover:bg-bambu-dark-tertiary rounded"
-                                >
-                                  <X className="w-4 h-4 text-bambu-gray hover:text-white" />
-                                </button>
-                              )}
-                            </div>
-                            {isEnergyTotalDropdownOpen && (
-                              <div className="absolute z-50 w-full mt-1 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg shadow-lg max-h-48 overflow-y-auto">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setHaEnergyTotalEntity('');
-                                    setIsEnergyTotalDropdownOpen(false);
-                                    setEnergyTotalSearch('');
-                                  }}
-                                  className="w-full px-3 py-2 text-left text-sm text-bambu-gray hover:bg-bambu-dark-tertiary"
-                                >
-                                  {t('smartPlugs.none')}
-                                </button>
-                                {filteredEnergySensors.map((sensor) => (
-                                  <button
-                                    key={sensor.entity_id}
-                                    type="button"
-                                    onClick={() => {
-                                      setHaEnergyTotalEntity(sensor.entity_id);
-                                      setIsEnergyTotalDropdownOpen(false);
-                                      setEnergyTotalSearch('');
-                                    }}
-                                    className={`w-full px-3 py-2 text-left text-sm hover:bg-bambu-dark-tertiary ${
-                                      sensor.entity_id === haEnergyTotalEntity ? 'bg-bambu-green/20 text-bambu-green' : 'text-white'
-                                    }`}
-                                  >
-                                    <div className="font-medium">{sensor.friendly_name}</div>
-                                    <div className="text-xs text-bambu-gray">{sensor.entity_id} • {sensor.state} {sensor.unit_of_measurement}</div>
-                                  </button>
-                                ))}
-                                {filteredEnergySensors.length === 0 && (
-                                  <div className="px-3 py-2 text-sm text-bambu-gray">{t('smartPlugs.noMatchingSensors')}</div>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
+                      <SensorDropdown
+                        sensors={haSensorEntities}
+                        units={POWER_SENSOR_UNITS}
+                        label={t('smartPlugs.powerSensorW')}
+                        placeholder={t('smartPlugs.addSmartPlug.placeholders.searchPowerSensors')}
+                        entityId={haPowerEntity}
+                        onSelect={setHaPowerEntity}
+                        search={powerSensorSearch}
+                        onSearchChange={setPowerSensorSearch}
+                        isOpen={isPowerDropdownOpen}
+                        onOpenChange={setIsPowerDropdownOpen}
+                        dropdownRef={powerDropdownRef}
+                      />
+                      <SensorDropdown
+                        sensors={haSensorEntities}
+                        units={ENERGY_SENSOR_UNITS}
+                        label={t('smartPlugs.energyTodayKwh')}
+                        placeholder={t('smartPlugs.addSmartPlug.placeholders.searchEnergySensors')}
+                        entityId={haEnergyTodayEntity}
+                        onSelect={setHaEnergyTodayEntity}
+                        search={energyTodaySearch}
+                        onSearchChange={setEnergyTodaySearch}
+                        isOpen={isEnergyTodayDropdownOpen}
+                        onOpenChange={setIsEnergyTodayDropdownOpen}
+                        dropdownRef={energyTodayDropdownRef}
+                      />
+                      <SensorDropdown
+                        sensors={haSensorEntities}
+                        units={ENERGY_SENSOR_UNITS}
+                        label={t('smartPlugs.totalEnergyKwh')}
+                        placeholder={t('smartPlugs.addSmartPlug.placeholders.searchEnergySensors')}
+                        entityId={haEnergyTotalEntity}
+                        onSelect={setHaEnergyTotalEntity}
+                        search={energyTotalSearch}
+                        onSearchChange={setEnergyTotalSearch}
+                        isOpen={isEnergyTotalDropdownOpen}
+                        onOpenChange={setIsEnergyTotalDropdownOpen}
+                        dropdownRef={energyTotalDropdownRef}
+                      />
                     </div>
                   )}
                 </>
@@ -1029,7 +907,6 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
                     </p>
                   </div>
 
-                  {/* Power Section */}
                   <div className="space-y-3 p-3 bg-bambu-dark rounded-lg border border-bambu-dark-tertiary">
                     <p className="text-white font-medium text-sm">{t('smartPlugs.powerMonitoring')}</p>
                     <div>
@@ -1069,7 +946,6 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
                     </p>
                   </div>
 
-                  {/* Energy Section */}
                   <div className="space-y-3 p-3 bg-bambu-dark rounded-lg border border-bambu-dark-tertiary">
                     <p className="text-white font-medium text-sm">{t('smartPlugs.energyMonitoring')} <span className="text-bambu-gray font-normal">({t('smartPlugs.optional')})</span></p>
                     <div>
@@ -1402,7 +1278,6 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
                 </p>
               </div>
 
-              {/* Test Connection */}
               {(restOnUrl.trim() || restOffUrl.trim()) && (
                 <div className="flex gap-2">
                   <Button
@@ -1497,7 +1372,6 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
             </div>
           )}
 
-          {/* Name */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">{t('smartPlugs.nameLabel')}</label>
             <input
@@ -1574,36 +1448,19 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
                     <p className="text-sm text-white">{t('smartPlugs.controlsPrinterPower')}</p>
                     <p className="text-xs text-bambu-gray">{t('smartPlugs.controlsPrinterPowerDescription')}</p>
                   </div>
-                  <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                    <input
-                      type="checkbox"
-                      checked={controlsPrinterPower}
-                      onChange={(e) => setControlsPrinterPower(e.target.checked)}
-                      className="sr-only peer"
-                    />
-                    <div className="w-11 h-6 bg-bambu-dark-tertiary peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-bambu-green"></div>
-                  </label>
+                  <SmartPlugToggle checked={controlsPrinterPower} onChange={setControlsPrinterPower} className="shrink-0" />
                 </div>
               )}
             </div>
           )}
 
-          {/* Power Alerts */}
           <div className="border-t border-bambu-dark-tertiary pt-4">
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
                 <Bell className="w-4 h-4 text-bambu-green" />
                 <span className="text-white font-medium">{t('smartPlugs.powerAlerts')}</span>
               </div>
-              <label className="relative inline-flex items-center cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={powerAlertEnabled}
-                  onChange={(e) => setPowerAlertEnabled(e.target.checked)}
-                  className="sr-only peer"
-                />
-                <div className="w-11 h-6 bg-bambu-dark-tertiary peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-bambu-green"></div>
-              </label>
+              <SmartPlugToggle checked={powerAlertEnabled} onChange={setPowerAlertEnabled} />
             </div>
             {powerAlertEnabled && (
               <div className="space-y-3">
@@ -1648,15 +1505,7 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
                   <Clock className="w-4 h-4 text-bambu-green" />
                   <span className="text-white font-medium">{t('smartPlugs.dailySchedule')}</span>
                 </div>
-                <label className="relative inline-flex items-center cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={scheduleEnabled}
-                    onChange={(e) => setScheduleEnabled(e.target.checked)}
-                    className="sr-only peer"
-                  />
-                  <div className="w-11 h-6 bg-bambu-dark-tertiary peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-bambu-green"></div>
-                </label>
+                <SmartPlugToggle checked={scheduleEnabled} onChange={setScheduleEnabled} />
               </div>
               {scheduleEnabled && (
                 <div className="space-y-3">
@@ -1698,15 +1547,7 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
                   <p className="text-xs text-bambu-gray">{t('smartPlugs.quickAccessSidebar')}</p>
                 </div>
               </div>
-              <label className="relative inline-flex items-center cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={showInSwitchbar}
-                  onChange={(e) => setShowInSwitchbar(e.target.checked)}
-                  className="sr-only peer"
-                />
-                <div className="w-11 h-6 bg-bambu-dark-tertiary peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-bambu-green"></div>
-              </label>
+              <SmartPlugToggle checked={showInSwitchbar} onChange={setShowInSwitchbar} />
             </div>
           </div>
 
@@ -1721,20 +1562,11 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
                     <p className="text-xs text-bambu-gray">{t('smartPlugs.displayOnPrinterCard')}</p>
                   </div>
                 </div>
-                <label className="relative inline-flex items-center cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={showOnPrinterCard}
-                    onChange={(e) => setShowOnPrinterCard(e.target.checked)}
-                    className="sr-only peer"
-                  />
-                  <div className="w-11 h-6 bg-bambu-dark-tertiary peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-bambu-green"></div>
-                </label>
+                <SmartPlugToggle checked={showOnPrinterCard} onChange={setShowOnPrinterCard} />
               </div>
             </div>
           )}
 
-          {/* Actions */}
           <div className="flex gap-3 pt-2">
             <Button
               type="button"

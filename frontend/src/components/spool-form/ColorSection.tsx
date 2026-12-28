@@ -71,11 +71,6 @@ export function ColorSection({
     return currentRgba === presetRgba;
   };
 
-  // Visual style for a swatch button — delegates to the shared helper so the
-  // `Clear` preset (alpha=00) renders as a checkerboard everywhere the same
-  // way instead of vanishing under a transparent backgroundColor (#1545).
-  const swatchStyle = (hex: string) => getSwatchStyle(hex);
-
   const selectColor = (
     hex: string,
     name: string,
@@ -224,7 +219,6 @@ export function ColorSection({
         data-testid="color-preview-banner"
       />
 
-      {/* Recently Used Colors */}
       {recentColors.length > 0 && (
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-1.5 text-xs text-bambu-gray shrink-0">
@@ -243,7 +237,7 @@ export function ColorSection({
                     : 'border-bambu-dark-tertiary'
                 }`}
                 aria-pressed={personal ? isSelected(color.hex) : undefined}
-                style={swatchStyle(color.hex)}
+                style={getSwatchStyle(color.hex)}
                 title={color.name}
               />
             ))}
@@ -251,7 +245,6 @@ export function ColorSection({
         </div>
       )}
 
-      {/* Color Search */}
       <div className="relative">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray/50 pointer-events-none" />
         <input
@@ -264,7 +257,6 @@ export function ColorSection({
         />
       </div>
 
-      {/* Color Swatches */}
       {showCatalogSection ? (
         /* Catalog colors matching selected brand/material */
         <div className="space-y-1.5">
@@ -327,7 +319,7 @@ export function ColorSection({
                     : 'border-bambu-dark-tertiary'
                 }`}
                 aria-pressed={personal ? isSelected(color.hex) : undefined}
-                style={swatchStyle(color.hex)}
+                style={getSwatchStyle(color.hex)}
                 title={
                   color.manufacturer && color.material
                     ? `${color.name} (${color.manufacturer} — ${color.material})`
@@ -396,7 +388,7 @@ export function ColorSection({
                     : 'border-bambu-dark-tertiary'
                 }`}
                 aria-pressed={personal ? isSelected(color.hex) : undefined}
-                style={swatchStyle(color.hex)}
+                style={getSwatchStyle(color.hex)}
                 title={color.name}
               >
                 <span className="absolute -bottom-7 left-1/2 -translate-x-1/2 px-2 py-0.5 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-20 shadow-lg text-white">
@@ -411,7 +403,6 @@ export function ColorSection({
         </div>
       )}
 
-      {/* Manual Color Input */}
       <div className="ws-spool-editor-rgb grid grid-cols-2 gap-3">
         <div>
           <label htmlFor={personal ? 'spool-color-name' : undefined} className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.colorName')}</label>

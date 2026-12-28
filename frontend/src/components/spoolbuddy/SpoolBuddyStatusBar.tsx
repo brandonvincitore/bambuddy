@@ -33,7 +33,6 @@ export function SpoolBuddyStatusBar({ alert }: SpoolBuddyStatusBarProps) {
       {/* Status LED */}
       <div className={`w-3.5 h-3.5 rounded-full ${statusColor}`} />
 
-      {/* Status message */}
       <div className="flex-1 text-sm text-white/50 truncate">
         {alert ? (
           <span>{alert.message}</span>

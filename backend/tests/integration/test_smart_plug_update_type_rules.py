@@ -19,7 +19,6 @@ async def _plug(async_client: AsyncClient, **fields) -> dict:
     return response.json()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(
     ("created", "change", "message"),
@@ -65,7 +64,6 @@ async def test_an_update_that_drops_a_required_field_is_refused(
     assert listed.status_code == 200, listed.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_update_that_keeps_the_type_complete_is_applied(async_client: AsyncClient):
     plug = await _plug(async_client, ip_address="192.168.1.100")
@@ -80,7 +78,6 @@ async def test_an_update_that_keeps_the_type_complete_is_applied(async_client: A
     assert response.json()["ha_entity_id"] == "switch.printer"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_unrelated_update_still_works(async_client: AsyncClient):
     plug = await _plug(async_client, ip_address="192.168.1.100")
@@ -91,7 +88,6 @@ async def test_an_unrelated_update_still_works(async_client: AsyncClient):
     assert response.json()["name"] == "Renamed"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(
     ("created", "change"),
@@ -114,7 +110,6 @@ async def test_an_update_with_a_value_create_would_refuse_is_refused(async_clien
     assert (await async_client.get("/api/v1/smart-plugs/")).status_code == 200
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_plug_stored_invalid_earlier_can_be_repaired(async_client: AsyncClient, db_session):
     from backend.app.models.smart_plug import SmartPlug
@@ -129,7 +124,6 @@ async def test_a_plug_stored_invalid_earlier_can_be_repaired(async_client: Async
     assert response.json()["ip_address"] == "192.168.1.5"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_refused_update_does_not_echo_the_stored_plug(async_client: AsyncClient):
     """The error names the field, nothing else: the stored plug carries its
@@ -144,7 +138,6 @@ async def test_a_refused_update_does_not_echo_the_stored_plug(async_client: Asyn
         assert set().union(*(error.keys() for error in response.json()["detail"])) <= {"type", "loc", "msg"}
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_switching_to_tasmota_keeps_one_tasmota_plug_per_printer(async_client: AsyncClient, printer_factory):
     """Create allows one Tasmota plug per printer; an edit that only changes
@@ -161,7 +154,6 @@ async def test_switching_to_tasmota_keeps_one_tasmota_plug_per_printer(async_cli
     assert "already has a Tasmota plug" in response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_printer_already_holding_two_tasmota_plugs_is_answered_not_crashed(
     async_client: AsyncClient, db_session, printer_factory
@@ -181,7 +173,6 @@ async def test_a_printer_already_holding_two_tasmota_plugs_is_answered_not_crash
     assert created.status_code == 400, created.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_plugs_on_an_already_doubled_printer_can_still_be_toggled(
     async_client: AsyncClient, db_session, printer_factory

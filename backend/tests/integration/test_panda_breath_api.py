@@ -13,11 +13,9 @@ from backend.app.services.panda_breath import panda_breath_service
 @pytest.fixture
 def bound(printer_factory):
     """A printer with a Panda Breath bound to it, on a connected broker."""
-    created = []
 
     async def _make(**kwargs):
         printer = await printer_factory(name="P", **kwargs)
-        created.append(printer)
         with patch("backend.app.services.printer_manager.printer_manager") as pm:
             pm.printer_id_for_serial.return_value = None
             panda_breath_service.apply_message(
@@ -38,7 +36,6 @@ def bound(printer_factory):
 
 
 class TestPandaBreathCommand:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         ("body", "key", "value"),
@@ -60,7 +57,6 @@ class TestPandaBreathCommand:
             "panda_breath/AABBCC/command", json.dumps({key: value}), qos=1, retain=False
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("body", [{}, {"work_on": True, "mode": "auto mode"}])
     async def test_exactly_one_change(self, async_client: AsyncClient, bound, body):
@@ -70,7 +66,6 @@ class TestPandaBreathCommand:
         assert response.status_code == 400
         client.publish.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("body", [{"mode": "turbo"}, {"target_temp": 61}, {"target_temp": -1}])
     async def test_values_the_firmware_does_not_take_are_refused(self, async_client: AsyncClient, bound, body):
@@ -80,7 +75,6 @@ class TestPandaBreathCommand:
         assert response.status_code == 422
         client.publish.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_printer_without_a_device(self, async_client: AsyncClient, bound, printer_factory):
         make, client = bound
@@ -90,13 +84,11 @@ class TestPandaBreathCommand:
         assert response.status_code == 404
         client.publish.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unknown_printer(self, async_client: AsyncClient, bound):
         response = await async_client.post("/api/v1/printers/99999/panda-breath", json={"work_on": False})
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_broker_down(self, async_client: AsyncClient, bound):
         make, client = bound
@@ -108,7 +100,6 @@ class TestPandaBreathCommand:
 
 
 class TestPandaBreathInStatus:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_of_a_disconnected_printer_carries_it(self, async_client: AsyncClient, bound):
         """The heater runs with the printer off, so the offline card still gets it,
@@ -123,7 +114,6 @@ class TestPandaBreathInStatus:
         assert body["panda_breath"]["device_id"] == "AABBCC"
         assert body["panda_breath"]["chamber_temp"] == 40.0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_settings_status_names_the_printer(self, async_client: AsyncClient, bound):
         make, _ = bound
@@ -133,7 +123,6 @@ class TestPandaBreathInStatus:
         [row] = response.json()["devices"]
         assert (row["device_id"], row["printer_id"], row["printer_name"]) == ("AABBCC", printer.id, "P")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_settings_status_hides_printers_out_of_scope(self, async_client: AsyncClient, bound):
         from backend.app.core.auth import get_printer_scope_if_auth_enabled
@@ -154,7 +143,6 @@ class TestPandaBreathInStatus:
 
 
 class TestPandaBreathSetting:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_saving_the_switch_reconfigures_the_service(self, async_client: AsyncClient):
         with patch("backend.app.services.panda_breath.panda_breath_service.configure") as configure:

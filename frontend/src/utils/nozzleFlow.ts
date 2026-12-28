@@ -31,14 +31,12 @@
 export type NozzleFlow = 'HH' | 'HS' | 'HU' | 'HT' | 'HB';
 
 /**
- * The second letter of a nozzle type and the flow it means, as Bambu Studio
+ * Additional flow codes after the HH and HS prefix check, as Bambu Studio
  * reads it (`_str2_nozzle_flow_type`). Studio also folds A and X into Standard
  * and E into High Flow; they stay unknown here, which matches any profile, as
  * on the backend (`slot_nozzle.py`).
  */
 const FLOW_BY_LETTER: Record<string, NozzleFlow> = {
-  S: 'HS',
-  H: 'HH',
   U: 'HU',
   T: 'HT',
   B: 'HB',

@@ -22,7 +22,6 @@ async def _user(db, name: str, user_id: int | None = None) -> int:
     user = User(id=user_id, username=name, password_hash="x", role="user")
     db.add(user)
     await db.commit()
-    await db.refresh(user)
     return user.id
 
 
@@ -59,7 +58,6 @@ async def _inherited(db, user_id: int) -> dict[str, list]:
 NOTHING = {"wallet": [], "transactions": [], "memberships": [], "private cost centres": [], "folders": []}
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_user_with_the_deleted_users_id_inherits_nothing(async_client: AsyncClient, db_session):
     alice = await _user(db_session, "alice")
@@ -82,7 +80,6 @@ async def test_a_user_with_the_deleted_users_id_inherits_nothing(async_client: A
     assert folder.created_by_id is None and not folder.shared
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_startup_repair_clears_what_an_earlier_delete_left(db_session):
     """Installs that already deleted a user before this fix are repaired at start."""
@@ -97,7 +94,6 @@ async def test_the_startup_repair_clears_what_an_earlier_delete_left(db_session)
     assert await _inherited(db_session, alice) == NOTHING
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_ledger_keeps_a_deleted_users_transactions(async_client: AsyncClient, db_session):
     """Their charges to a shared cost centre stay spent, and the ledger stays whole."""
@@ -124,15 +120,14 @@ async def test_the_ledger_keeps_a_deleted_users_transactions(async_client: Async
 
     rows = (
         await db_session.execute(
-            select(WalletTransaction.user_id, WalletTransaction.cost_center_id, WalletTransaction.balance_after)
-            .order_by(WalletTransaction.id)
-            .execution_options(populate_existing=True)
+            select(
+                WalletTransaction.user_id, WalletTransaction.cost_center_id, WalletTransaction.balance_after
+            ).order_by(WalletTransaction.id)
         )
     ).all()
     assert [tuple(row) for row in rows] == [(None, None, 42.0), (None, lab.id, -30.0)]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_startup_repair_keeps_the_transactions_of_an_earlier_delete(db_session):
     alice = await _user(db_session, "alice")
@@ -148,7 +143,6 @@ async def test_the_startup_repair_keeps_the_transactions_of_an_earlier_delete(db
     assert [tuple(row) for row in amounts] == [(-5.0, None)]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_next_user_with_the_id_is_not_asked_for_an_email_code(async_client: AsyncClient, db_session):
     """Email 2FA is a settings key named after the user id, which no foreign key covers."""
@@ -167,7 +161,6 @@ async def test_the_next_user_with_the_id_is_not_asked_for_an_email_code(async_cl
 
 
 @pytest.mark.sqlite_only  # the startup repair of SQLite leftovers
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_startup_repair_drops_email_2fa_of_users_already_deleted(db_session):
     from backend.app.api.routes.mfa import _get_email_2fa_enabled, _set_email_2fa_enabled

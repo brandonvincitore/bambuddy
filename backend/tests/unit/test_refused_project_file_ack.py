@@ -10,6 +10,8 @@ up.
 
 import logging
 
+import pytest
+
 from backend.app.services.bambu_mqtt import BambuMQTTClient
 
 
@@ -43,10 +45,13 @@ def test_a_refusal_is_logged_and_changes_no_job(caplog):
     assert any("refused" in r.getMessage() and "FAIL" in r.getMessage() for r in caplog.records)
 
 
-def test_an_accepted_start_still_names_its_job():
+@pytest.mark.parametrize("result", ["SUCCESS", "success"])
+def test_an_accepted_start_still_names_its_job(result):
     client = _client()
 
-    client._process_message(_ack("SUCCESS"))
+    client._process_message(_ack(result))
+
+    assert client.last_start_refusal is None
 
     assert (client.state.subtask_id, client.state.subtask_name) == ("200", "refused")
 
@@ -63,12 +68,3 @@ def test_a_refusal_is_remembered_until_the_next_start_is_sent():
     client.start_print("next.3mf")
 
     assert client.last_start_refusal is None
-
-
-def test_success_in_lower_case_is_not_a_refusal():
-    client = _client()
-
-    client._process_message(_ack("success"))
-
-    assert client.last_start_refusal is None
-    assert client.state.subtask_id == "200"

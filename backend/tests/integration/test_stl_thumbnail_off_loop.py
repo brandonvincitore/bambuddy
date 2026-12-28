@@ -46,7 +46,6 @@ def render_threads(monkeypatch):
     return seen
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_upload_renders_off_the_loop(async_client: AsyncClient, render_threads):
     loop_thread = threading.get_ident()
@@ -58,7 +57,6 @@ async def test_an_upload_renders_off_the_loop(async_client: AsyncClient, render_
     assert render_threads and loop_thread not in render_threads
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_zip_of_stls_renders_off_the_loop(async_client: AsyncClient, render_threads):
     loop_thread = threading.get_ident()
@@ -75,7 +73,6 @@ async def test_a_zip_of_stls_renders_off_the_loop(async_client: AsyncClient, ren
     assert len(render_threads) == 2 and loop_thread not in render_threads
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_batch_renders_off_the_loop(async_client: AsyncClient, render_threads):
     upload = await async_client.post(
@@ -92,7 +89,6 @@ async def test_a_batch_renders_off_the_loop(async_client: AsyncClient, render_th
     assert render_threads and loop_thread not in render_threads
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_external_folder_backfill_renders_off_the_loop(
     async_client: AsyncClient, db_session, render_threads, monkeypatch

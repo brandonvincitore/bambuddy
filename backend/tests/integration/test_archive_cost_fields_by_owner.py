@@ -26,7 +26,6 @@ async def _owner_and_archive(async_client, archive_factory, printer_factory, *, 
     return admin, jwt, archive.id
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_owner_cannot_set_the_cost(async_client: AsyncClient, archive_factory, printer_factory):
     _, jwt, archive_id = await _owner_and_archive(async_client, archive_factory, printer_factory, grams=100.0, cost=2.5)
@@ -38,7 +37,6 @@ async def test_owner_cannot_set_the_cost(async_client: AsyncClient, archive_fact
     assert after.json()["cost"] == 2.5
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_owner_cannot_change_an_existing_weight(async_client: AsyncClient, archive_factory, printer_factory):
     _, jwt, archive_id = await _owner_and_archive(async_client, archive_factory, printer_factory, grams=100.0, cost=2.5)
@@ -52,7 +50,6 @@ async def test_owner_cannot_change_an_existing_weight(async_client: AsyncClient,
     assert (after.json()["filament_used_grams"], after.json()["cost"]) == (100.0, 2.5)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_owner_fills_a_missing_weight(async_client: AsyncClient, archive_factory, printer_factory):
     _, jwt, archive_id = await _owner_and_archive(
@@ -67,7 +64,6 @@ async def test_owner_fills_a_missing_weight(async_client: AsyncClient, archive_f
     assert (response.json()["filament_used_grams"], response.json()["cost"]) == (120, 3.0)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_filling_the_weight_keeps_an_existing_cost(async_client: AsyncClient, archive_factory, printer_factory):
     _, jwt, archive_id = await _owner_and_archive(
@@ -82,7 +78,6 @@ async def test_filling_the_weight_keeps_an_existing_cost(async_client: AsyncClie
     assert response.json()["cost"] == 7.0
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_owner_still_edits_everything_else(async_client: AsyncClient, archive_factory, printer_factory):
     _, jwt, archive_id = await _owner_and_archive(async_client, archive_factory, printer_factory, grams=100.0, cost=2.5)
@@ -97,7 +92,6 @@ async def test_owner_still_edits_everything_else(async_client: AsyncClient, arch
     assert response.json()["notes"] == "fine"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_editing_every_archive_sets_both(async_client: AsyncClient, archive_factory, printer_factory):
     admin, _, archive_id = await _owner_and_archive(
@@ -113,7 +107,6 @@ async def test_editing_every_archive_sets_both(async_client: AsyncClient, archiv
     assert (cost.status_code, cost.json()["cost"]) == (200, 9.99)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_owner_cannot_fill_the_weight_of_an_archive_with_its_3mf(
     async_client: AsyncClient, archive_factory, printer_factory
@@ -128,7 +121,6 @@ async def test_owner_cannot_fill_the_weight_of_an_archive_with_its_3mf(
     assert response.status_code == 403
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("body", [{"filament_used_grams": None}, {"cost": None}])
 async def test_owner_cannot_clear_either_figure(async_client: AsyncClient, archive_factory, printer_factory, body):

@@ -31,7 +31,6 @@ function fnv1a32_update(hash: number, value: Uint8Array): number {
 }
 
 export interface Mulberry32Sequence {
-    next(): number;
     intBetween(from: number, to: number): number;
     floatBetween(from: number, to: number): number;
 }
@@ -64,12 +63,7 @@ export function random_mulberry32(seed: number): Mulberry32Sequence {
     };
 
     return {
-        next: () => {
-            return nextUint32() / 0xFFFFFFFF;
-        },
-        floatBetween: (from: number, to: number): number => {
-            return nextNormalized(from, to);
-        },
+        floatBetween: nextNormalized,
         intBetween: (from: number, to: number): number => {
             if (!Number.isInteger(from) || !Number.isInteger(to)) {
                 throw new RangeError('from and to must be integers');

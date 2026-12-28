@@ -186,20 +186,6 @@ describe('direct label printing in the labels dialog (#3612)', () => {
     );
   });
 
-  it('downloads a roll as a PDF with the roll in the request', async () => {
-    vi.mocked(api.printSpoolLabels).mockResolvedValue(new Blob(['x'], { type: 'application/pdf' }));
-    vi.spyOn(window, 'open').mockImplementation(() => ({}) as Window);
-    openModal();
-    await screen.findByTestId('label-direct-print-button');
-    pickTemplate('roll');
-    fireEvent.click(screen.getByTestId('label-print-button'));
-    await waitFor(() =>
-      expect(api.printSpoolLabels).toHaveBeenCalledWith(
-        expect.objectContaining({ template: 'roll', roll: { tape: '50', length_mm: 40 }, format: 'pdf' }),
-      ),
-    );
-  });
-
   it('shows the preview as monochrome and locks the option while the roll goes to the printer', async () => {
     vi.mocked(api.printSpoolLabels).mockResolvedValue(new Blob(['x'], { type: 'application/pdf' }));
     vi.spyOn(window, 'open').mockImplementation(() => ({}) as Window);
@@ -220,7 +206,12 @@ describe('direct label printing in the labels dialog (#3612)', () => {
     // The PDF download keeps the user's own choice.
     fireEvent.click(screen.getByTestId('label-print-button'));
     await waitFor(() =>
-      expect(api.printSpoolLabels).toHaveBeenCalledWith(expect.objectContaining({ template: 'roll', monochrome: false })),
+      expect(api.printSpoolLabels).toHaveBeenCalledWith(expect.objectContaining({
+        template: 'roll',
+        roll: { tape: '50', length_mm: 40 },
+        format: 'pdf',
+        monochrome: false,
+      })),
     );
     // Another tape does not go to the printer: the option is free again.
     fireEvent.change(screen.getByTestId('label-roll-tape'), { target: { value: '62' } });
@@ -228,47 +219,30 @@ describe('direct label printing in the labels dialog (#3612)', () => {
     expect(screen.getByTestId('label-monochrome')).not.toBeChecked();
   });
 
-  it('sends no starting_position in a direct print body', async () => {
-    acceptJob(1);
-    openModal();
-    await screen.findByTestId('label-direct-print-button');
-    pickTemplate('roll');
-    fireEvent.click(screen.getByTestId('label-direct-print-button'));
-    await waitFor(() => expect(api.printLabelsToPrinter).toHaveBeenCalled());
-    expect(vi.mocked(api.printLabelsToPrinter).mock.calls[0][1]).not.toHaveProperty('starting_position');
-  });
-
-  it('disables Print with a hint for more than 100 labels', async () => {
-    const many = Array.from({ length: 101 }, (_, i) => ({ id: i + 1, material: 'PLA', brand: 'X', color_name: 'Red', rgba: 'FF0000FF' }));
+  async function openRollForSpools(count: number) {
+    const spools = Array.from({ length: count }, (_, i) => ({ id: i + 1, material: 'PLA', brand: 'X', color_name: 'Red', rgba: 'FF0000FF' }));
     render(
       <LabelTemplatePickerModal
         isOpen
         onClose={vi.fn()}
-        availableSpools={many as never}
-        initialSelectedIds={many.map((m) => m.id)}
+        availableSpools={spools as never}
+        initialSelectedIds={spools.map((spool) => spool.id)}
         spoolmanMode={false}
       />,
     );
     await screen.findByTestId('label-direct-print-button');
     pickTemplate('roll');
+  }
+
+  it('disables Print with a hint for more than 100 labels', async () => {
+    await openRollForSpools(101);
     fireEvent.change(screen.getByTestId('label-roll-length'), { target: { value: '20' } });
     expect(screen.getByTestId('label-direct-print-button')).toBeDisabled();
     expect(screen.getByTestId('label-direct-hint')).toHaveTextContent('At most 100 labels');
   });
 
   it('disables Print with a hint when the tape would exceed 4000 mm', async () => {
-    const some = Array.from({ length: 21 }, (_, i) => ({ id: i + 1, material: 'PLA', brand: 'X', color_name: 'Red', rgba: 'FF0000FF' }));
-    render(
-      <LabelTemplatePickerModal
-        isOpen
-        onClose={vi.fn()}
-        availableSpools={some as never}
-        initialSelectedIds={some.map((m) => m.id)}
-        spoolmanMode={false}
-      />,
-    );
-    await screen.findByTestId('label-direct-print-button');
-    pickTemplate('roll');
+    await openRollForSpools(21);
     fireEvent.change(screen.getByTestId('label-roll-length'), { target: { value: '200' } });
     expect(screen.getByTestId('label-direct-print-button')).toBeDisabled();
     expect(screen.getByTestId('label-direct-hint')).toHaveTextContent('4200 mm');
@@ -286,6 +260,7 @@ describe('direct label printing in the labels dialog (#3612)', () => {
     pickTemplate('roll');
     fireEvent.click(screen.getByTestId('label-direct-print-button'));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(vi.mocked(api.printLabelsToPrinter).mock.calls[0][1]).not.toHaveProperty('starting_position');
     await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Printing 1 label…', 'info'));
     await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Printed 1 label', 'success'));
   });
@@ -299,15 +274,6 @@ describe('direct label printing in the labels dialog (#3612)', () => {
     await waitFor(() =>
       expect(mockShowToast).toHaveBeenCalledWith(expect.stringContaining('timed out on the way to Bambuddy'), 'error'),
     );
-  });
-
-  it('uses the singular toast text for one label', async () => {
-    acceptJob(1);
-    openModal();
-    await screen.findByTestId('label-direct-print-button');
-    pickTemplate('roll');
-    fireEvent.click(screen.getByTestId('label-direct-print-button'));
-    await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Printed 1 label', 'success'));
   });
 
   it('uses the plural toast text for several labels', async () => {
@@ -365,6 +331,15 @@ describe('direct label printing for a user without settings:read (#3612)', () =>
 });
 
 // Project labels (#3655) print on the label printer like spool labels.
+// The settings are in once the query has answered and React has rendered.
+async function settingsLoaded() {
+  await screen.findByTestId('label-print-button');
+  await waitFor(() => expect(api.getUiSettings).toHaveBeenCalled());
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
 describe('direct printing of a project label (#3612)', () => {
   const PROJECT = { id: 7, name: 'Bag', color: null };
   const openProject = (onClose = vi.fn()) => {
@@ -518,11 +493,7 @@ describe('direct printing of a project label (#3612)', () => {
   it('has no Print button without projects:update, also with inventory:update', async () => {
     signIn('stock', ['projects:read', 'inventory:read', 'inventory:update']);
     openProject();
-    await screen.findByTestId('label-print-button');
-    await waitFor(() => expect(api.getUiSettings).toHaveBeenCalled());
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    await settingsLoaded();
     expect(screen.queryByTestId('label-direct-print-button')).not.toBeInTheDocument();
     expect(screen.queryByTestId('label-direct-hint')).not.toBeInTheDocument();
     // Nothing goes to the printer, so the monochrome option is not locked on.
@@ -548,15 +519,6 @@ describe('direct printing of a project label (#3612)', () => {
 
 describe('direct label printing needs inventory:update (#3612)', () => {
   afterEach(() => setAuthToken(null));
-
-  // The settings are in once the query has answered and React has rendered.
-  async function settingsLoaded() {
-    await screen.findByTestId('label-print-button');
-    await waitFor(() => expect(api.getUiSettings).toHaveBeenCalled());
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-  }
 
   it('has no Print button with inventory:read only, and the download stays', async () => {
     signIn('viewer', ['inventory:read']);

@@ -79,7 +79,6 @@ def _utc_iso(value: datetime | None) -> str:
 class ExportService:
     """Service for exporting archive data to CSV/Excel formats."""
 
-    # Default fields to export
     DEFAULT_FIELDS = [
         "id",
         "run_id",
@@ -111,7 +110,6 @@ class ExportService:
         "created_at",
     ]
 
-    # Field labels for headers
     FIELD_LABELS = {
         "id": "ID",
         "run_id": "Print ID",
@@ -261,10 +259,8 @@ class ExportService:
                 # Printed only on printers outside the caller's scope: the file.
                 rows.append(self._archive_to_row(archive, export_fields, hide_prints=True))
 
-        # Generate headers
         headers = [self.FIELD_LABELS.get(f, f) for f in export_fields]
 
-        # Generate file
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
         if format == "xlsx":
@@ -301,7 +297,6 @@ class ExportService:
         """
         from backend.app.services.failure_analysis import FailureAnalysisService
 
-        # Get failure analysis data (includes stats)
         analysis_service = FailureAnalysisService(self.db)
         analysis = await analysis_service.analyze_failures(
             days=days,
@@ -311,7 +306,6 @@ class ExportService:
             printer_scope=printer_scope,
         )
 
-        # Build stats rows
         rows = [
             ["Metric", "Value"],
             ["Period (days)", analysis["period_days"]],
@@ -437,16 +431,14 @@ class ExportService:
 
     def _generate_csv(self, headers: list[str], rows: list[list]) -> bytes:
         """Generate CSV file content."""
-        output = io.StringIO()
-        writer = csv.writer(output)
-        writer.writerow(headers)
-        writer.writerows([[_spreadsheet_text(value) for value in row] for row in rows])
-        return output.getvalue().encode("utf-8")
+        return self._generate_csv_simple(rows, headers=headers)
 
-    def _generate_csv_simple(self, rows: list[list]) -> bytes:
-        """Generate CSV file content from simple rows (no separate headers)."""
+    def _generate_csv_simple(self, rows: list[list], *, headers: list[str] | None = None) -> bytes:
+        """Generate CSV with sanitized values and optional fixed headers."""
         output = io.StringIO()
         writer = csv.writer(output)
+        if headers is not None:
+            writer.writerow(headers)
         writer.writerows([[_spreadsheet_text(value) for value in row] for row in rows])
         return output.getvalue().encode("utf-8")
 
@@ -463,24 +455,20 @@ class ExportService:
         ws = wb.active
         ws.title = "Archives"
 
-        # Header style
         header_font = Font(bold=True, color="FFFFFF")
         header_fill = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
         header_alignment = Alignment(horizontal="center")
 
-        # Write headers
         for col, header in enumerate(headers, 1):
             cell = ws.cell(row=1, column=col, value=header)
             cell.font = header_font
             cell.fill = header_fill
             cell.alignment = header_alignment
 
-        # Write data
         for row_idx, row in enumerate(rows, 2):
             for col_idx, value in enumerate(row, 1):
                 _xlsx_cell(ws, row_idx, col_idx, value)
 
-        # Auto-adjust column widths
         for col_idx, _field in enumerate(fields, 1):
             column_letter = get_column_letter(col_idx)
             max_length = len(headers[col_idx - 1])
@@ -490,7 +478,6 @@ class ExportService:
                     max_length = max(max_length, len(str(cell_value)))
             ws.column_dimensions[column_letter].width = min(max_length + 2, 50)
 
-        # Freeze header row
         ws.freeze_panes = "A2"
 
         output = io.BytesIO()

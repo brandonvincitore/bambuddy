@@ -25,7 +25,6 @@ regexes = [
     '''https?://admin:admin@''',
     '''https?://test:test@''',
     '''https?://example:example@''',
-    '''https?://foo:bar@''',
     '''https?://[^:]+:password@''',
     '''https?://[^:]+:secret@''',
     # JS template literal  http://${user}:${password}@

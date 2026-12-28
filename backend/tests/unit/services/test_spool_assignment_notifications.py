@@ -4,8 +4,6 @@ import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-import pytest
-
 from backend.app.services.spool_assignment_notifications import notify_missing_spool_assignments_on_print_start
 
 
@@ -47,7 +45,6 @@ class _FakeSession:
         return _FakeAssignmentsResult(self._legacy)
 
 
-@pytest.mark.asyncio
 async def test_missing_assignment_broadcasts_websocket_event_and_push_notification():
     """When a mapped tray is unassigned, service emits websocket and notification events."""
     logger = logging.getLogger(__name__)
@@ -59,21 +56,8 @@ async def test_missing_assignment_broadcasts_websocket_event_and_push_notificati
     # Assignment exists for A1 (global tray 0), but print uses A2 (global tray 1).
     assignments = [SimpleNamespace(ams_id=0, tray_id=0)]
 
-    with (
-        patch(
-            "backend.app.services.spool_assignment_notifications.async_session",
-            return_value=_FakeSession("Printer A", assignments),
-        ),
-        patch("backend.app.services.spool_assignment_notifications.printer_manager.get_status", return_value=None),
-        patch(
-            "backend.app.services.spool_assignment_notifications.ws_manager.send_missing_spool_assignment",
-            new_callable=AsyncMock,
-        ) as mock_ws,
-        patch(
-            "backend.app.services.spool_assignment_notifications.notification_service.on_print_missing_spool_assignment",
-            new_callable=AsyncMock,
-        ) as mock_notify,
-    ):
+    p_mode, p_session, p_status, p_ws, p_notify = _patches(_FakeSession("Printer A", assignments), spoolman_mode=False)
+    with p_mode, p_session, p_status, p_ws as mock_ws, p_notify as mock_notify:
         await notify_missing_spool_assignments_on_print_start(1, data, logger)
 
     mock_ws.assert_awaited_once()
@@ -118,7 +102,6 @@ def _patches(session, spoolman_mode: bool = False):
     )
 
 
-@pytest.mark.asyncio
 async def test_spoolman_only_assignment_suppresses_notification():
     """#1473 — trays bound only via spoolman_slot_assignments must NOT be
     flagged missing (the legacy spool_assignment table is empty in Spoolman
@@ -140,7 +123,6 @@ async def test_spoolman_only_assignment_suppresses_notification():
     mock_notify.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_spoolman_partial_coverage_flags_only_uncovered_tray():
     """A Spoolman assignment for A1 only, with a print using A1 + A2, flags
     A2 alone."""
@@ -161,7 +143,6 @@ async def test_spoolman_partial_coverage_flags_only_uncovered_tray():
     mock_notify.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_a_row_in_the_inactive_modes_table_does_not_vouch_for_a_tray():
     """A1 bound in the legacy table, A2 bound in spoolman_slot_assignments.
 
@@ -190,7 +171,6 @@ async def test_a_row_in_the_inactive_modes_table_does_not_vouch_for_a_tray():
     mock_notify.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_built_in_mode_reads_the_built_in_table():
     """The mirror image: in built-in mode a Spoolman row is the leftover."""
     logger = logging.getLogger(__name__)

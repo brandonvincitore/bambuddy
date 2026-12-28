@@ -63,7 +63,6 @@ export function VirtualPrinterAddDialog({ onClose }: VirtualPrinterAddDialogProp
         <CardContent className="p-6 space-y-4">
           <h3 className="text-lg font-semibold text-white">{t('virtualPrinter.addDialog.title')}</h3>
 
-          {/* Name */}
           <div>
             <label className="text-sm text-white font-medium block mb-1">{t('virtualPrinter.addDialog.name')}</label>
             <input
@@ -76,7 +75,6 @@ export function VirtualPrinterAddDialog({ onClose }: VirtualPrinterAddDialogProp
             />
           </div>
 
-          {/* Mode */}
           <div>
             <label className="text-sm text-white font-medium block mb-1">{t('virtualPrinter.mode.title')}</label>
             <div className="grid grid-cols-2 gap-2">
@@ -104,7 +102,6 @@ export function VirtualPrinterAddDialog({ onClose }: VirtualPrinterAddDialogProp
             </div>
           </div>
 
-          {/* Target Printer - only for proxy mode */}
           {mode === 'proxy' && (
             <div>
               <label className="text-sm text-white font-medium block mb-1">{t('virtualPrinter.targetPrinter.title')}</label>
@@ -131,7 +128,6 @@ export function VirtualPrinterAddDialog({ onClose }: VirtualPrinterAddDialogProp
             {t('virtualPrinter.addDialog.hint')}
           </p>
 
-          {/* Actions */}
           <div className="flex gap-3 pt-2">
             <Button variant="secondary" onClick={onClose} className="flex-1" disabled={createMutation.isPending}>
               {t('common.cancel')}

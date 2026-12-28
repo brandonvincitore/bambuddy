@@ -65,22 +65,62 @@ function Wrapper({ children }: { children: ReactNode }) {
 function TrackTrigger({ id, name }: { id: number; name: string }) {
   const { trackJob } = useSliceJobTracker();
   return (
-    <button onClick={() => trackJob(id, 'libraryFile', name)}>
+    <button onClick={() => trackJob(id, name)}>
       track-{id}
     </button>
   );
 }
 
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.clearAllMocks();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+async function advanceTwoPolls() {
+  await act(async () => {
+    vi.advanceTimersByTime(1500);
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  await act(async () => {
+    vi.advanceTimersByTime(1500);
+  });
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+async function renderPolledProgress() {
+  await act(async () => {
+    vi.advanceTimersByTime(1500);
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  act(() => {
+    vi.advanceTimersByTime(1000);
+  });
+}
+
+async function advancePollSteps(steps: number) {
+  for (let i = 0; i < steps; i += 1) {
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }
+}
+
 describe('SliceJobTrackerProvider — persistent progress toast', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.clearAllMocks();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
   it('renders a persistent toast immediately when a job is tracked', () => {
     // Job stays running indefinitely — completion path is its own test.
     mockApi.getSliceJob.mockResolvedValue({
@@ -203,19 +243,7 @@ describe('SliceJobTrackerProvider — persistent progress toast', () => {
 
     // Drive both polls (each 1.5s). After the second, completeJob should
     // dismiss the persistent toast and show the transient success toast.
-    await act(async () => {
-      vi.advanceTimersByTime(1500);
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    await act(async () => {
-      vi.advanceTimersByTime(1500);
-    });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await advanceTwoPolls();
 
     // The progress toast text "Slicing Done.stl —" / "Queued: Done.stl"
     // should be gone; the success toast "Sliced Done.stl" should be up.
@@ -264,19 +292,7 @@ describe('SliceJobTrackerProvider — persistent progress toast', () => {
       screen.getByText('track-4').click();
     });
 
-    await act(async () => {
-      vi.advanceTimersByTime(1500);
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    await act(async () => {
-      vi.advanceTimersByTime(1500);
-    });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await advanceTwoPolls();
 
     expect(screen.queryByText(/Slicing Broken\.stl —/)).toBeNull();
     // The failure detail must surface in the toast — generic "failed"
@@ -291,31 +307,7 @@ describe('SliceJobTrackerProvider — persistent progress toast', () => {
   // {elapsed}" so the user sees concrete progress instead of a wall of
   // elapsed time.
   it('weaves stage + percent into the toast when the sidecar reports progress', async () => {
-    let pollCount = 0;
     mockApi.getSliceJob.mockImplementation(async () => {
-      pollCount += 1;
-      // First poll: running with a useful progress frame.
-      if (pollCount === 1) {
-        return {
-          job_id: 7,
-          status: 'running',
-          kind: 'library_file',
-          source_id: 200,
-          source_name: 'Helmet.3mf',
-          created_at: new Date().toISOString(),
-          started_at: new Date().toISOString(),
-          completed_at: null,
-          progress: {
-            stage: 'Generating G-code',
-            total_percent: 75,
-            plate_percent: 80,
-            plate_index: 1,
-            plate_count: 1,
-            updated_at: Date.now(),
-          },
-        };
-      }
-      // Subsequent polls keep the same frame so the test loop stays stable.
       return {
         job_id: 7,
         status: 'running',
@@ -348,20 +340,13 @@ describe('SliceJobTrackerProvider — persistent progress toast', () => {
 
     // Drive the 1.5s poll so the progress frame lands in the ref, then
     // tick the 1s renderer so the toast picks it up.
-    await act(async () => {
-      vi.advanceTimersByTime(1500);
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    act(() => {
-      vi.advanceTimersByTime(1000);
-    });
+    await renderPolledProgress();
 
     // Toast contains the stage + percent + filename.
     const text = screen.getByText(/Generating G-code/);
     expect(text.textContent).toMatch(/Helmet\.3mf/);
     expect(text.textContent).toMatch(/75%/);
+    expect(text.textContent).not.toMatch(/Plate \d+ of \d+/);
   });
 
   it('shows "Plate X of Y" prefix when the snapshot carries multi-plate loop fields (#1493)', async () => {
@@ -399,68 +384,13 @@ describe('SliceJobTrackerProvider — persistent progress toast', () => {
       screen.getByText('track-9').click();
     });
 
-    await act(async () => {
-      vi.advanceTimersByTime(1500);
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    act(() => {
-      vi.advanceTimersByTime(1000);
-    });
+    await renderPolledProgress();
 
     // The augmented toast carries the "Plate 2 of 5" prefix.
     const text = screen.getByText(/Plate 2 of 5/);
     expect(text.textContent).toMatch(/Mewtwo\.3mf/);
     expect(text.textContent).toMatch(/Generating G-code/);
     expect(text.textContent).toMatch(/47%/);
-  });
-
-  it('does NOT add the "Plate X of Y" prefix when the loop fields are absent', async () => {
-    // Sanity: a normal single-plate slice (no slice-all loop) still
-    // renders the existing progress message, no "Plate" prefix.
-    mockApi.getSliceJob.mockResolvedValue({
-      job_id: 10,
-      status: 'running',
-      kind: 'library_file',
-      source_id: 301,
-      source_name: 'Single.3mf',
-      created_at: new Date().toISOString(),
-      started_at: new Date().toISOString(),
-      completed_at: null,
-      progress: {
-        stage: 'Generating G-code',
-        total_percent: 50,
-        plate_percent: 50,
-        plate_index: 1,
-        plate_count: 1,
-        updated_at: Date.now(),
-      },
-    });
-
-    render(
-      <Wrapper>
-        <TrackTrigger id={10} name="Single.3mf" />
-      </Wrapper>,
-    );
-
-    act(() => {
-      screen.getByText('track-10').click();
-    });
-
-    await act(async () => {
-      vi.advanceTimersByTime(1500);
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    act(() => {
-      vi.advanceTimersByTime(1000);
-    });
-
-    expect(screen.queryByText(/Plate \d+ of \d+/)).toBeNull();
-    const text = screen.getByText(/Generating G-code/);
-    expect(text.textContent).toMatch(/Single\.3mf/);
   });
 
   it('falls back to elapsed-time message when progress is null', async () => {
@@ -488,15 +418,7 @@ describe('SliceJobTrackerProvider — persistent progress toast', () => {
       screen.getByText('track-8').click();
     });
 
-    await act(async () => {
-      vi.advanceTimersByTime(1500);
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    act(() => {
-      vi.advanceTimersByTime(1000);
-    });
+    await renderPolledProgress();
 
     // The "Slicing X — Ns" / "Queued: X — Ns" fallback must still render
     // — the absence of progress mustn't blank the toast.
@@ -507,15 +429,6 @@ describe('SliceJobTrackerProvider — persistent progress toast', () => {
 });
 
 describe('SliceJobTrackerProvider — one completion per job', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.clearAllMocks();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
   /** A QueryClient whose invalidateQueries is counted. completeJob calls it
    * twice (library-files + archives), so the counter divided by two is the
    * number of times the terminal state was handled — a direct count that
@@ -580,15 +493,7 @@ describe('SliceJobTrackerProvider — one completion per job', () => {
 
     // Well past the stall, so every tick that could have piled up has had
     // its chance to resolve.
-    for (let i = 0; i < 200; i += 1) {
-      await act(async () => {
-        vi.advanceTimersByTime(200);
-      });
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-    }
+    await advancePollSteps(200);
 
     expect(counter.n / 2).toBe(1);
     // The in-flight guard also has to stop the pile-up itself, not just its
@@ -636,15 +541,7 @@ describe('SliceJobTrackerProvider — one completion per job', () => {
       screen.getByText('track-41').click();
     });
 
-    for (let i = 0; i < 100; i += 1) {
-      await act(async () => {
-        vi.advanceTimersByTime(200);
-      });
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-    }
+    await advancePollSteps(100);
 
     // Exactly two completions: one per job, neither repeated.
     expect(counter.n / 2).toBe(2);
@@ -693,14 +590,8 @@ describe('SliceJobTrackerProvider — one completion per job', () => {
 
 describe('SliceJobTrackerProvider — "Add to queue" on the finished toast (#3880)', () => {
   beforeEach(() => {
-    vi.useFakeTimers();
-    vi.clearAllMocks();
     mockCanQueue = true;
     mockCanReprint = true;
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
   });
 
   const completedWith = (result: Record<string, unknown> | undefined, kind: 'library_file' | 'archive' = 'library_file') => ({

@@ -61,6 +61,16 @@ def _fake_service(**stubs):
     return svc
 
 
+def _resolve_service():
+    return _fake_service(
+        resolve=ProviderResolvedModel(
+            ref=ProviderResourceRef(source_type="makerworld", external_id="1400373"),
+            design={"id": 1400373},
+            instances=[],
+        )
+    )
+
+
 def _import_service():
     return _fake_service(
         get_download=ProviderDownloadInfo(
@@ -73,14 +83,12 @@ def _import_service():
 
 
 class TestAnonymousIsRefusedFirst:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_anonymous_import_is_401(self, async_client: AsyncClient):
         await _setup_auth_with_admin(async_client)
         resp = await async_client.post("/api/v1/makerworld/import", json={"model_id": 1400373})
         assert resp.status_code == 401, resp.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_anonymous_resolve_is_401(self, async_client: AsyncClient):
         await _setup_auth_with_admin(async_client)
@@ -90,7 +98,6 @@ class TestAnonymousIsRefusedFirst:
         )
         assert resp.status_code == 401, resp.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_anonymous_with_a_malformed_body_is_still_401_not_422(self, async_client: AsyncClient):
         """The permission moved into the handler, but authentication stayed a
@@ -102,7 +109,6 @@ class TestAnonymousIsRefusedFirst:
 
 
 class TestPermissionStillBites:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_view_only_user_cannot_import(self, async_client: AsyncClient):
         admin = await _setup_auth_with_admin(async_client)
@@ -120,7 +126,6 @@ class TestPermissionStillBites:
         assert resp.status_code == 403, resp.text
         assert "makerworld:import" in resp.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_user_without_view_cannot_resolve(self, async_client: AsyncClient):
         admin = await _setup_auth_with_admin(async_client)
@@ -134,7 +139,6 @@ class TestPermissionStillBites:
         assert resp.status_code == 403, resp.text
         assert "makerworld:view" in resp.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_user_holding_the_permission_gets_through(self, async_client: AsyncClient):
         admin = await _setup_auth_with_admin(async_client)
@@ -157,19 +161,12 @@ class TestPermissionStillBites:
         assert resp.status_code == 200, resp.text
         assert resp.json()["was_existing"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_resolve_passes_for_a_viewer(self, async_client: AsyncClient):
         admin = await _setup_auth_with_admin(async_client)
         jwt = await _make_user(async_client, admin, username="mwviewer2", permissions=["makerworld:view"])
 
-        svc = _fake_service(
-            resolve=ProviderResolvedModel(
-                ref=ProviderResourceRef(source_type="makerworld", external_id="1400373"),
-                design={"id": 1400373},
-                instances=[],
-            )
-        )
+        svc = _resolve_service()
         with patch("backend.app.api.routes.makerworld._build_service", AsyncMock(return_value=svc)):
             resp = await async_client.post(
                 "/api/v1/makerworld/resolve",
@@ -184,7 +181,6 @@ class TestAnotherUsersImport:
     """A user who sees only their own files neither sees a colleague's import
     nor gets it back for their own: they import a copy of their own."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_is_not_theirs(self, async_client: AsyncClient):
         admin = await _setup_auth_with_admin(async_client)
@@ -192,21 +188,14 @@ class TestAnotherUsersImport:
         first = {"Authorization": f"Bearer {await _make_user(async_client, admin, username='mwa', permissions=perms)}"}
         second = {"Authorization": f"Bearer {await _make_user(async_client, admin, username='mwb', permissions=perms)}"}
 
-        def resolver():
-            return _fake_service(
-                resolve=ProviderResolvedModel(
-                    ref=ProviderResourceRef(source_type="makerworld", external_id="1400373"),
-                    design={"id": 1400373},
-                    instances=[],
-                )
-            )
-
         body = {"model_id": 1400373, "profile_id": 298919107}
         with patch(
             "backend.app.api.routes.makerworld._build_service", AsyncMock(side_effect=lambda *a: _import_service())
         ):
             theirs = (await async_client.post("/api/v1/makerworld/import", json=body, headers=first)).json()
-        with patch("backend.app.api.routes.makerworld._build_service", AsyncMock(side_effect=lambda *a: resolver())):
+        with patch(
+            "backend.app.api.routes.makerworld._build_service", AsyncMock(side_effect=lambda *a: _resolve_service())
+        ):
             seen = await async_client.post(
                 "/api/v1/makerworld/resolve", json={"url": "https://makerworld.com/en/models/1400373"}, headers=second
             )

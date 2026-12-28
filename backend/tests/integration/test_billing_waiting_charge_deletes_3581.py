@@ -130,9 +130,9 @@ async def test_deleting_its_user_with_their_items(async_client: AsyncClient, db_
     await _charged_and_no_longer_waiting(db_session, waiting["run"], waiting["archive"])
 
 
-async def test_merging_its_archive_into_another(async_client: AsyncClient, db_session, shop, tmp_path, monkeypatch):  # noqa: F811
-    """The run moves to the archive that stays: charged first, for the one
-    it was printed from."""
+async def _pending_merge_run(
+    db_session, shop, tmp_path, monkeypatch, *, wear_cost: float | None = None
+) -> tuple[int, int]:
     from backend.app.core.config import settings as app_settings
 
     monkeypatch.setattr(app_settings, "base_dir", tmp_path)
@@ -156,12 +156,21 @@ async def test_merging_its_archive_into_another(async_client: AsyncClient, db_se
     run = PrintLogEntry(archive_id=again.id, status="completed", billing_run_id="run-2")
     db_session.add(run)
     await db_session.flush()
-    defer_print_charge(run, again.id, {"run_entry_id": run.id, "run_status": "completed", "wear_cost": 0.25})
+    charge: dict[str, int | str | float] = {"run_entry_id": run.id, "run_status": "completed"}
+    if wear_cost is not None:
+        charge["wear_cost"] = wear_cost
+    defer_print_charge(run, again.id, charge)
     for folder in ("first", "again"):
         (tmp_path / "archive" / "1" / folder).mkdir(parents=True)
         (tmp_path / "archive" / "1" / folder / "benchy.3mf").write_bytes(b"3mf")
     await db_session.commit()
-    again_id, run_id = again.id, run.id
+    return again.id, run.id
+
+
+async def test_merging_its_archive_into_another(async_client: AsyncClient, db_session, shop, tmp_path, monkeypatch):  # noqa: F811
+    """The run moves to the archive that stays: charged first, for the one
+    it was printed from."""
+    again_id, run_id = await _pending_merge_run(db_session, shop, tmp_path, monkeypatch, wear_cost=0.25)
 
     response = await async_client.post("/api/v1/archives/merge", json={"survivor_ids": [shop["archive"]]})
 
@@ -184,36 +193,9 @@ async def test_a_merge_whose_charge_fails_half_way_still_merges(
     """The charge fails after writing to its run and is taken back, which
     leaves the merge's copy of the run to be read again: the merge read it
     before, and went on with a run it could no longer read (a 500)."""
-    from backend.app.core.config import settings as app_settings
     from backend.app.services import finance_billing
 
-    monkeypatch.setattr(app_settings, "base_dir", tmp_path)
-    monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
-    first = await db_session.get(PrintArchive, shop["archive"])
-    again = PrintArchive(
-        filename=first.filename,
-        file_path="archive/1/again/benchy.3mf",
-        file_size=1,
-        print_name="Benchy",
-        status="completed",
-        cost=7.0,
-        created_by_id=shop["user"],
-        cost_center_id=first.cost_center_id,
-        content_hash="b" * 64,
-    )
-    first.file_path = "archive/1/first/benchy.3mf"
-    first.content_hash = "b" * 64
-    db_session.add(again)
-    await db_session.flush()
-    run = PrintLogEntry(archive_id=again.id, status="completed", billing_run_id="run-2")
-    db_session.add(run)
-    await db_session.flush()
-    defer_print_charge(run, again.id, {"run_entry_id": run.id, "run_status": "completed"})
-    for folder in ("first", "again"):
-        (tmp_path / "archive" / "1" / folder).mkdir(parents=True)
-        (tmp_path / "archive" / "1" / folder / "benchy.3mf").write_bytes(b"3mf")
-    await db_session.commit()
-    again_id, run_id = again.id, run.id
+    again_id, run_id = await _pending_merge_run(db_session, shop, tmp_path, monkeypatch)
 
     async def fails_half_way(db, archive_id, **charge):
         (await db.get(PrintLogEntry, charge["run_entry_id"])).billing_run_id = "half-written"

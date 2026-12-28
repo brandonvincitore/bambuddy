@@ -4,6 +4,7 @@ Tests 3MF-primary tracking (Path 1) and AMS remain% delta fallback
 (Path 2) for spools not covered by 3MF data.
 """
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -33,6 +34,38 @@ async def _charge_in_memory(_db, spool, grams):
 def _charge_spools_in_memory():
     with patch("backend.app.services.usage_tracker._charge_spool", _charge_in_memory):
         yield
+
+
+@pytest.fixture
+def _mock_get_setting():
+    with patch("backend.app.api.routes.settings.get_setting", new_callable=AsyncMock, return_value=None):
+        yield
+
+
+@contextmanager
+def _mock_3mf_usage(filament_usage):
+    with (
+        patch("backend.app.core.config.settings") as settings,
+        patch("backend.app.utils.threemf_tools.extract_filament_usage_from_3mf", return_value=filament_usage),
+    ):
+        mock_path = MagicMock()
+        mock_path.exists.return_value = True
+        settings.base_dir.__truediv__.return_value = mock_path
+        yield
+
+
+def _3mf_db(archive, *rows, prior_runs=None):
+    archive.plate_id = None
+    queue_result = MagicMock()
+    queue_result.scalars.return_value.first.return_value = None
+    results = [
+        MagicMock(scalar_one_or_none=MagicMock(return_value=archive)),
+        queue_result,
+        *(MagicMock(scalar_one_or_none=MagicMock(return_value=row)) for row in rows),
+    ]
+    if prior_runs is not None:
+        results.append(MagicMock(scalar=MagicMock(return_value=prior_runs)))
+    return AsyncMock(execute=AsyncMock(side_effect=results))
 
 
 def _make_spool(*, id=1, label_weight=1000, weight_used=0, tag_uid=None, tray_uuid=None, rgba=None):
@@ -81,13 +114,6 @@ def _make_printer_manager(state=None):
 class TestOnPrintStart:
     """Tests for on_print_start — capturing AMS remain%."""
 
-    @pytest.fixture(autouse=True)
-    def _clear_sessions(self):
-        _active_sessions.clear()
-        yield
-        _active_sessions.clear()
-
-    @pytest.mark.asyncio
     async def test_creates_session_with_valid_remain(self):
         """Session created with remain% data for trays reporting 0-100."""
         ams_data = [{"id": 0, "tray": [{"id": 0, "remain": 80}]}]
@@ -100,7 +126,6 @@ class TestOnPrintStart:
         assert session.print_name == "test_print"
         assert session.tray_remain_start == {(0, 0): 80}
 
-    @pytest.mark.asyncio
     async def test_creates_session_even_without_valid_remain(self):
         """Session still created when remain=-1 (for 3MF fallback path)."""
         ams_data = [{"id": 0, "tray": [{"id": 0, "remain": -1}]}]
@@ -112,7 +137,6 @@ class TestOnPrintStart:
         session = _active_sessions[1]
         assert session.tray_remain_start == {}  # Empty, no valid remain
 
-    @pytest.mark.asyncio
     async def test_skips_without_ams_data(self):
         """No session created when no AMS data available."""
         state = MagicMock()
@@ -124,25 +148,8 @@ class TestOnPrintStart:
         assert 1 not in _active_sessions
 
 
+@pytest.mark.usefixtures("_mock_get_setting")
 class TestOnPrintCompleteAMSDelta:
-    """Tests for Path 1: AMS remain% delta tracking."""
-
-    @pytest.fixture(autouse=True)
-    def _clear_sessions(self):
-        _active_sessions.clear()
-        yield
-        _active_sessions.clear()
-
-    @pytest.fixture(autouse=True)
-    def _mock_get_setting(self):
-        with patch(
-            "backend.app.api.routes.settings.get_setting",
-            new_callable=AsyncMock,
-            return_value=None,
-        ):
-            yield
-
-    @pytest.mark.asyncio
     async def test_computes_delta_and_updates_spool(self):
         """Spool weight_used updated by remain% delta * label_weight."""
         # Set up session with start remain = 80%
@@ -181,7 +188,6 @@ class TestOnPrintCompleteAMSDelta:
         assert spool.weight_used == 150.0
         db.commit.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_skips_negative_delta(self):
         """No tracking when remain increased (spool refilled)."""
         _active_sessions[1] = PrintSession(
@@ -201,7 +207,6 @@ class TestOnPrintCompleteAMSDelta:
         assert results == []
         db.commit.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_an_unloaded_tray_at_start_does_not_exclude_every_slot(self):
         """tray_now reads 255 at rest -- its initial value, and what an
         unparseable reading falls back to. Mapped as a tray id that is (255, 1),
@@ -233,7 +238,6 @@ class TestOnPrintCompleteAMSDelta:
         assert len(results) == 1
         assert results[0]["weight_used"] == 100.0
 
-    @pytest.mark.asyncio
     async def test_a_delta_that_charges_nothing_says_so(self, caplog):
         """Charging nothing has to be distinguishable from having nothing to
         charge (#1820). A fresh spool reads 100% for its first tens of grams
@@ -258,7 +262,6 @@ class TestOnPrintCompleteAMSDelta:
         assert "did not fall" in caplog.text
         assert "100% -> 100%" in caplog.text
 
-    @pytest.mark.asyncio
     async def test_no_session_falls_through_to_3mf(self):
         """When no session exists, AMS delta path skipped (3MF may still run)."""
         pm = _make_printer_manager()
@@ -268,7 +271,6 @@ class TestOnPrintCompleteAMSDelta:
 
         assert results == []
 
-    @pytest.mark.asyncio
     async def test_skips_fallback_for_trays_outside_print_mapping(self):
         """#1269: swapping a spool in an UNUSED slot mid-print must NOT charge the old spool.
 
@@ -328,9 +330,6 @@ class TestOnPrintCompleteAMSDelta:
 
 
 class TestTrackFrom3MF:
-    """Tests for Path 2: 3MF per-filament fallback tracking."""
-
-    @pytest.mark.asyncio
     async def test_updates_non_bl_spool_from_3mf(self):
         """Non-BL spool gets weight_used from 3MF used_g for completed print."""
         spool = _make_spool(id=5, label_weight=1000, weight_used=100)
@@ -338,28 +337,12 @@ class TestTrackFrom3MF:
         archive = MagicMock()
         archive.file_path = "archives/test.3mf"
 
-        db = AsyncMock()
-        # archive, queue_item(None), assignment, spool
-        db.execute = AsyncMock(
-            side_effect=[
-                MagicMock(scalar_one_or_none=MagicMock(return_value=archive)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=assignment)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=spool)),
-            ]
-        )
+        db = _3mf_db(archive, assignment, spool)
 
         pm = _make_printer_manager(_make_printer_state([], tray_now=0))
         filament_usage = [{"slot_id": 1, "used_g": 25.5, "type": "PLA", "color": "#FF0000"}]
 
-        with (
-            patch("backend.app.core.config.settings") as mock_settings,
-            patch("backend.app.utils.threemf_tools.extract_filament_usage_from_3mf", return_value=filament_usage),
-        ):
-            mock_path = MagicMock()
-            mock_path.exists.return_value = True
-            mock_settings.base_dir.__truediv__ = MagicMock(return_value=mock_path)
-
+        with _mock_3mf_usage(filament_usage):
             results = await _track_from_3mf(
                 printer_id=1,
                 archive_id=10,
@@ -376,7 +359,6 @@ class TestTrackFrom3MF:
         # weight_used = old (100) + 3MF (25.5)
         assert spool.weight_used == 125.5
 
-    @pytest.mark.asyncio
     async def test_scales_by_progress_for_failed_print(self):
         """Failed print scales 3MF estimate by progress percentage."""
         spool = _make_spool(id=1, label_weight=1000, weight_used=0)
@@ -384,29 +366,13 @@ class TestTrackFrom3MF:
         archive = MagicMock()
         archive.file_path = "archives/test.3mf"
 
-        db = AsyncMock()
-        # archive, queue_item(None), assignment, spool
-        db.execute = AsyncMock(
-            side_effect=[
-                MagicMock(scalar_one_or_none=MagicMock(return_value=archive)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=assignment)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=spool)),
-            ]
-        )
+        db = _3mf_db(archive, assignment, spool)
 
         # Print failed at 50% progress → 50g consumed from 100g estimate
         pm = _make_printer_manager(_make_printer_state([], progress=50, tray_now=0))
         filament_usage = [{"slot_id": 1, "used_g": 100.0, "type": "PLA", "color": ""}]
 
-        with (
-            patch("backend.app.core.config.settings") as mock_settings,
-            patch("backend.app.utils.threemf_tools.extract_filament_usage_from_3mf", return_value=filament_usage),
-        ):
-            mock_path = MagicMock()
-            mock_path.exists.return_value = True
-            mock_settings.base_dir.__truediv__ = MagicMock(return_value=mock_path)
-
+        with _mock_3mf_usage(filament_usage):
             results = await _track_from_3mf(
                 printer_id=1,
                 archive_id=10,
@@ -421,7 +387,6 @@ class TestTrackFrom3MF:
         assert results[0]["weight_used"] == 50.0
         assert spool.weight_used == 50.0
 
-    @pytest.mark.asyncio
     async def test_tracks_bl_spools_via_3mf(self):
         """BL spools (with tag_uid) ARE now tracked via 3MF (unified tracking)."""
         spool = _make_spool(tag_uid="ABCD1234", tray_uuid="A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4")
@@ -429,28 +394,12 @@ class TestTrackFrom3MF:
         archive = MagicMock()
         archive.file_path = "archives/test.3mf"
 
-        db = AsyncMock()
-        # archive, queue_item(None), assignment, spool
-        db.execute = AsyncMock(
-            side_effect=[
-                MagicMock(scalar_one_or_none=MagicMock(return_value=archive)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=assignment)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=spool)),
-            ]
-        )
+        db = _3mf_db(archive, assignment, spool)
 
         pm = _make_printer_manager(_make_printer_state([], tray_now=0))
         filament_usage = [{"slot_id": 1, "used_g": 50.0, "type": "PLA", "color": ""}]
 
-        with (
-            patch("backend.app.core.config.settings") as mock_settings,
-            patch("backend.app.utils.threemf_tools.extract_filament_usage_from_3mf", return_value=filament_usage),
-        ):
-            mock_path = MagicMock()
-            mock_path.exists.return_value = True
-            mock_settings.base_dir.__truediv__ = MagicMock(return_value=mock_path)
-
+        with _mock_3mf_usage(filament_usage):
             results = await _track_from_3mf(
                 printer_id=1,
                 archive_id=10,
@@ -465,32 +414,17 @@ class TestTrackFrom3MF:
         assert results[0]["spool_id"] == 1
         assert results[0]["weight_used"] == 50.0
 
-    @pytest.mark.asyncio
     async def test_skips_already_handled_trays(self):
         """Trays handled by AMS remain% delta are not double-tracked via 3MF."""
         archive = MagicMock()
         archive.file_path = "archives/test.3mf"
 
-        db = AsyncMock()
-        # archive, queue_item(None)
-        db.execute = AsyncMock(
-            side_effect=[
-                MagicMock(scalar_one_or_none=MagicMock(return_value=archive)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
-            ]
-        )
+        db = _3mf_db(archive)
 
         pm = _make_printer_manager(_make_printer_state([], tray_now=0))
         filament_usage = [{"slot_id": 1, "used_g": 50.0, "type": "PLA", "color": ""}]
 
-        with (
-            patch("backend.app.core.config.settings") as mock_settings,
-            patch("backend.app.utils.threemf_tools.extract_filament_usage_from_3mf", return_value=filament_usage),
-        ):
-            mock_path = MagicMock()
-            mock_path.exists.return_value = True
-            mock_settings.base_dir.__truediv__ = MagicMock(return_value=mock_path)
-
+        with _mock_3mf_usage(filament_usage):
             results = await _track_from_3mf(
                 printer_id=1,
                 archive_id=10,
@@ -503,7 +437,6 @@ class TestTrackFrom3MF:
 
         assert results == []
 
-    @pytest.mark.asyncio
     async def test_slot_to_tray_mapping(self):
         """3MF slot_id maps correctly to (ams_id, tray_id) via tray_now."""
         # tray_now=4 → ams_id=1, tray_id=0 (single filament uses tray_now)
@@ -512,28 +445,12 @@ class TestTrackFrom3MF:
         archive = MagicMock()
         archive.file_path = "archives/test.3mf"
 
-        db = AsyncMock()
-        # archive, queue_item(None), assignment, spool
-        db.execute = AsyncMock(
-            side_effect=[
-                MagicMock(scalar_one_or_none=MagicMock(return_value=archive)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=assignment)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=spool)),
-            ]
-        )
+        db = _3mf_db(archive, assignment, spool)
 
         pm = _make_printer_manager(_make_printer_state([], tray_now=4))
-        filament_usage = [{"slot_id": 5, "used_g": 30.0, "type": "PETG", "color": ""}]
+        filament_usage = [{"slot_id": 1, "used_g": 30.0, "type": "PETG", "color": ""}]
 
-        with (
-            patch("backend.app.core.config.settings") as mock_settings,
-            patch("backend.app.utils.threemf_tools.extract_filament_usage_from_3mf", return_value=filament_usage),
-        ):
-            mock_path = MagicMock()
-            mock_path.exists.return_value = True
-            mock_settings.base_dir.__truediv__ = MagicMock(return_value=mock_path)
-
+        with _mock_3mf_usage(filament_usage):
             results = await _track_from_3mf(
                 printer_id=1,
                 archive_id=10,
@@ -549,6 +466,7 @@ class TestTrackFrom3MF:
         assert results[0]["tray_id"] == 0
 
 
+@pytest.mark.usefixtures("_mock_get_setting")
 class TestSpoolAssignmentSnapshot:
     """Tests for spool assignment snapshotting at print start (#459).
 
@@ -556,22 +474,6 @@ class TestSpoolAssignmentSnapshot:
     The snapshot captured at print start ensures usage is still attributed correctly.
     """
 
-    @pytest.fixture(autouse=True)
-    def _clear_sessions(self):
-        _active_sessions.clear()
-        yield
-        _active_sessions.clear()
-
-    @pytest.fixture(autouse=True)
-    def _mock_get_setting(self):
-        with patch(
-            "backend.app.api.routes.settings.get_setting",
-            new_callable=AsyncMock,
-            return_value=None,
-        ):
-            yield
-
-    @pytest.mark.asyncio
     async def test_on_print_start_snapshots_assignments_with_db(self):
         """on_print_start captures spool assignments when db is provided."""
         ams_data = [{"id": 0, "tray": [{"id": 0, "remain": 80}, {"id": 1, "remain": 60}]}]
@@ -592,7 +494,6 @@ class TestSpoolAssignmentSnapshot:
         session = _active_sessions[1]
         assert session.spool_assignments == {(0, 0): 10, (0, 1): 20}
 
-    @pytest.mark.asyncio
     async def test_on_print_start_empty_snapshot_without_db(self):
         """on_print_start creates empty snapshot when no db provided."""
         ams_data = [{"id": 0, "tray": [{"id": 0, "remain": 80}]}]
@@ -603,34 +504,18 @@ class TestSpoolAssignmentSnapshot:
         session = _active_sessions[1]
         assert session.spool_assignments == {}
 
-    @pytest.mark.asyncio
     async def test_3mf_uses_snapshot_instead_of_live_query(self):
         """_track_from_3mf uses snapshot spool_id without querying SpoolAssignment."""
         spool = _make_spool(id=42, label_weight=1000)
         archive = MagicMock()
         archive.file_path = "archives/test.3mf"
 
-        # db: archive, queue_item(None), spool — NO assignment query needed
-        db = AsyncMock()
-        db.execute = AsyncMock(
-            side_effect=[
-                MagicMock(scalar_one_or_none=MagicMock(return_value=archive)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=spool)),
-            ]
-        )
+        db = _3mf_db(archive, spool)
 
         pm = _make_printer_manager(_make_printer_state([], tray_now=0))
         filament_usage = [{"slot_id": 1, "used_g": 15.0, "type": "PLA", "color": "#FF0000"}]
 
-        with (
-            patch("backend.app.core.config.settings") as mock_settings,
-            patch("backend.app.utils.threemf_tools.extract_filament_usage_from_3mf", return_value=filament_usage),
-        ):
-            mock_path = MagicMock()
-            mock_path.exists.return_value = True
-            mock_settings.base_dir.__truediv__ = MagicMock(return_value=mock_path)
-
+        with _mock_3mf_usage(filament_usage):
             results = await _track_from_3mf(
                 printer_id=1,
                 archive_id=10,
@@ -646,7 +531,6 @@ class TestSpoolAssignmentSnapshot:
         assert results[0]["spool_id"] == 42
         assert results[0]["weight_used"] == 15.0
 
-    @pytest.mark.asyncio
     async def test_3mf_falls_back_to_live_query_without_snapshot(self):
         """_track_from_3mf queries SpoolAssignment when no snapshot exists."""
         spool = _make_spool(id=5, label_weight=1000)
@@ -654,28 +538,12 @@ class TestSpoolAssignmentSnapshot:
         archive = MagicMock()
         archive.file_path = "archives/test.3mf"
 
-        # db: archive, queue_item(None), assignment, spool
-        db = AsyncMock()
-        db.execute = AsyncMock(
-            side_effect=[
-                MagicMock(scalar_one_or_none=MagicMock(return_value=archive)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=assignment)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=spool)),
-            ]
-        )
+        db = _3mf_db(archive, assignment, spool)
 
         pm = _make_printer_manager(_make_printer_state([], tray_now=0))
         filament_usage = [{"slot_id": 1, "used_g": 10.0, "type": "PLA", "color": "#FF0000"}]
 
-        with (
-            patch("backend.app.core.config.settings") as mock_settings,
-            patch("backend.app.utils.threemf_tools.extract_filament_usage_from_3mf", return_value=filament_usage),
-        ):
-            mock_path = MagicMock()
-            mock_path.exists.return_value = True
-            mock_settings.base_dir.__truediv__ = MagicMock(return_value=mock_path)
-
+        with _mock_3mf_usage(filament_usage):
             results = await _track_from_3mf(
                 printer_id=1,
                 archive_id=10,
@@ -690,7 +558,6 @@ class TestSpoolAssignmentSnapshot:
         assert len(results) == 1
         assert results[0]["spool_id"] == 5
 
-    @pytest.mark.asyncio
     async def test_ams_delta_uses_snapshot_over_live_query(self):
         """AMS remain% fallback uses snapshot spool_id instead of live query."""
         spool = _make_spool(id=77, label_weight=1000)
@@ -731,7 +598,6 @@ class TestSpoolAssignmentSnapshot:
         assert results[0]["spool_id"] == 77
         assert results[0]["weight_used"] == 100.0
 
-    @pytest.mark.asyncio
     async def test_ams_delta_falls_back_to_live_query_without_snapshot(self):
         """AMS remain% fallback queries SpoolAssignment when snapshot is empty."""
         spool = _make_spool(id=33, label_weight=1000)
@@ -771,7 +637,6 @@ class TestSpoolAssignmentSnapshot:
         assert len(results) == 1
         assert results[0]["spool_id"] == 33
 
-    @pytest.mark.asyncio
     async def test_snapshot_survives_mid_print_unlink(self):
         """Core bug scenario: snapshot provides spool_id after mid-print unlink.
 
@@ -804,32 +669,11 @@ class TestSpoolAssignmentSnapshot:
 
         filament_usage = [{"slot_id": 1, "used_g": 14.2, "type": "PLA", "color": "#FF0000"}]
 
-        # db: archive, queue_item(None), live assignment(None), spool,
-        # then cost aggregation queries
-        # NOTE: No assignment in db — it was deleted by on_ams_change mid-print!
-        db = AsyncMock()
-        db.execute = AsyncMock(
-            side_effect=[
-                MagicMock(scalar_one_or_none=MagicMock(return_value=archive)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=spool)),
-                # Cost-update block re-selects the archive to mutate cost.
-                MagicMock(scalar_one_or_none=MagicMock(return_value=archive)),
-                # Priced at the default rate, so it asks whether this is the
-                # archive's first run before storing the cost.
-                MagicMock(scalar=MagicMock(return_value=0)),
-            ]
-        )
+        # The assignment was deleted mid-print. The first-run count allows
+        # the cost calculation to write the archive cost.
+        db = _3mf_db(archive, None, spool, archive, prior_runs=0)
 
-        with (
-            patch("backend.app.core.config.settings") as mock_settings,
-            patch("backend.app.utils.threemf_tools.extract_filament_usage_from_3mf", return_value=filament_usage),
-        ):
-            mock_path = MagicMock()
-            mock_path.exists.return_value = True
-            mock_settings.base_dir.__truediv__ = MagicMock(return_value=mock_path)
-
+        with _mock_3mf_usage(filament_usage):
             results = await on_print_complete(
                 printer_id=1,
                 data={"status": "completed"},
@@ -946,7 +790,6 @@ class TestArchiveFilamentColorRewrite:
     """`_track_from_3mf` overwrites the archive's filament_color with the
     matched inventory spool colour at print completion (#1494)."""
 
-    @pytest.mark.asyncio
     async def test_archive_color_adopts_spool_color(self):
         """A print from a #000000 inventory spool whose 3MF says #161616 ends
         up with the archive showing the spool's #000000."""
@@ -956,27 +799,12 @@ class TestArchiveFilamentColorRewrite:
         archive.file_path = "archives/test.3mf"
         archive.filament_color = "#161616"  # what archive.py set from the 3MF
 
-        db = AsyncMock()
-        db.execute = AsyncMock(
-            side_effect=[
-                MagicMock(scalar_one_or_none=MagicMock(return_value=archive)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=assignment)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=spool)),
-            ]
-        )
+        db = _3mf_db(archive, assignment, spool)
 
         pm = _make_printer_manager(_make_printer_state([], tray_now=0))
         filament_usage = [{"slot_id": 1, "used_g": 25.5, "type": "PETG", "color": "#161616"}]
 
-        with (
-            patch("backend.app.core.config.settings") as mock_settings,
-            patch("backend.app.utils.threemf_tools.extract_filament_usage_from_3mf", return_value=filament_usage),
-        ):
-            mock_path = MagicMock()
-            mock_path.exists.return_value = True
-            mock_settings.base_dir.__truediv__ = MagicMock(return_value=mock_path)
-
+        with _mock_3mf_usage(filament_usage):
             results = await _track_from_3mf(
                 printer_id=1,
                 archive_id=10,
@@ -994,7 +822,6 @@ class TestArchiveFilamentColorRewrite:
         # inventory spool's #000000.
         assert archive.filament_color == "#000000"
 
-    @pytest.mark.asyncio
     async def test_archive_color_untouched_when_spool_has_no_color(self):
         """A spool with no rgba leaves the 3MF colour in place."""
         spool = _make_spool(id=5, label_weight=1000, weight_used=100, rgba=None)
@@ -1003,28 +830,13 @@ class TestArchiveFilamentColorRewrite:
         archive.file_path = "archives/test.3mf"
         archive.filament_color = "#161616"
 
-        db = AsyncMock()
-        db.execute = AsyncMock(
-            side_effect=[
-                MagicMock(scalar_one_or_none=MagicMock(return_value=archive)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=assignment)),
-                MagicMock(scalar_one_or_none=MagicMock(return_value=spool)),
-            ]
-        )
+        db = _3mf_db(archive, assignment, spool)
 
         pm = _make_printer_manager(_make_printer_state([], tray_now=0))
         filament_usage = [{"slot_id": 1, "used_g": 25.5, "type": "PETG", "color": "#161616"}]
 
-        with (
-            patch("backend.app.core.config.settings") as mock_settings,
-            patch("backend.app.utils.threemf_tools.extract_filament_usage_from_3mf", return_value=filament_usage),
-        ):
-            mock_path = MagicMock()
-            mock_path.exists.return_value = True
-            mock_settings.base_dir.__truediv__ = MagicMock(return_value=mock_path)
-
-            await _track_from_3mf(
+        with _mock_3mf_usage(filament_usage):
+            results = await _track_from_3mf(
                 printer_id=1,
                 archive_id=10,
                 status="completed",
@@ -1034,4 +846,5 @@ class TestArchiveFilamentColorRewrite:
                 db=db,
             )
 
+        assert [(row["spool_id"], row["weight_used"]) for row in results] == [(5, 25.5)]
         assert archive.filament_color == "#161616"

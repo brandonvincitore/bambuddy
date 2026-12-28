@@ -10,8 +10,8 @@
  * mismatch warning and gave the user nothing to reconcile it with.
  */
 
-import { describe, it, expect, afterEach, vi } from 'vitest';
-import { screen, waitFor, cleanup } from '@testing-library/react';
+import { describe, it, expect } from 'vitest';
+import { screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { render } from '../utils';
 import { server } from '../mocks/server';
@@ -59,13 +59,8 @@ function renderMapping() {
   );
 }
 
-afterEach(() => {
-  cleanup();
-  vi.clearAllMocks();
-});
-
 describe('FilamentMapping — explaining a colour mismatch', () => {
-  it('names both colours by hex when they share a name', async () => {
+  it('flags the mismatch and names both colours by hex when they share a name', async () => {
     server.use(
       http.get('/api/v1/printers/:id/spool-assignments', () => HttpResponse.json([])),
       http.get('/api/v1/printers/:id/status', () => HttpResponse.json(statusWithTray(BAMBU_BLUE))),
@@ -78,6 +73,7 @@ describe('FilamentMapping — explaining a colour mismatch', () => {
     // sides are now qualified, in one string, so the difference is readable
     // without the user having to compare two swatches by eye.
     const warning = await screen.findByTitle(/different color/i);
+    expect(screen.getByText(/Color mismatch/)).toBeInTheDocument();
     const title = warning.getAttribute('title') ?? '';
     expect(title).toMatch(/Blue \(#0028FF\)/);
     expect(title).toMatch(/Blue \(#0A2989\)/);
@@ -85,21 +81,6 @@ describe('FilamentMapping — explaining a colour mismatch', () => {
     // The required-filament swatch carries the same qualified label, so the
     // two tooltips in the row cannot disagree about what was asked for.
     expect(screen.getByTitle(/^Required:/).getAttribute('title')).toMatch(/Blue \(#0028FF\)/);
-  });
-
-  it('still flags the mismatch in the panel header', async () => {
-    server.use(
-      http.get('/api/v1/printers/:id/spool-assignments', () => HttpResponse.json([])),
-      http.get('/api/v1/printers/:id/status', () => HttpResponse.json(statusWithTray(BAMBU_BLUE))),
-    );
-
-    renderMapping();
-
-    // The warning itself is correct and stays -- this issue was about being
-    // able to see why, not about silencing it.
-    await waitFor(() => {
-      expect(screen.getByText(/Color mismatch/)).toBeInTheDocument();
-    });
   });
 
   it('reports a ready mapping when the slot really does hold that colour', async () => {

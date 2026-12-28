@@ -39,29 +39,22 @@ def _restore_config_module():
 
 
 @pytest.mark.unit
-def test_unknown_mfa_env_var_logs_info(monkeypatch, caplog):
-    """A typo'd MFA_* env var must be logged at INFO so operators see it."""
-    monkeypatch.setenv("MFA_ENCYPTION_KEY", "typo-value")  # missing R
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("MFA_ENCYPTION_KEY", "typo-value"),  # missing R
+        ("BAMBUDDY_NEW_FEATURE", "v1"),
+    ],
+)
+def test_unknown_env_var_logs_info(monkeypatch, caplog, key, value):
+    monkeypatch.setenv(key, value)
 
     import backend.app.core.config as cfg_mod
 
     with caplog.at_level(logging.INFO):
         importlib.reload(cfg_mod)
 
-    assert any("MFA_ENCYPTION_KEY" in rec.message for rec in caplog.records)
-
-
-@pytest.mark.unit
-def test_unknown_bambuddy_env_var_logs_info(monkeypatch, caplog):
-    """An unrecognised BAMBUDDY_* env var must also be logged."""
-    monkeypatch.setenv("BAMBUDDY_NEW_FEATURE", "v1")
-
-    import backend.app.core.config as cfg_mod
-
-    with caplog.at_level(logging.INFO):
-        importlib.reload(cfg_mod)
-
-    assert any("BAMBUDDY_NEW_FEATURE" in rec.message for rec in caplog.records)
+    assert any(key in rec.message for rec in caplog.records)
 
 
 @pytest.mark.unit

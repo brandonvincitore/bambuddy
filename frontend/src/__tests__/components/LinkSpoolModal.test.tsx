@@ -1,19 +1,8 @@
-/**
- * Tests for the LinkSpoolModal component.
- *
- * Tests the inventory link-to-spool modal including:
- * - Rendering modal with tag/tray info
- * - Displaying untagged spools
- * - Linking a spool via click
- * - Search filtering
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor, fireEvent } from '@testing-library/react';
 import { render } from '../utils';
 import { LinkSpoolModal } from '../../components/LinkSpoolModal';
 
-// Mock the API client
 vi.mock('../../api/client', () => ({
   api: {
     getUnlinkedSpools: vi.fn(),
@@ -23,7 +12,6 @@ vi.mock('../../api/client', () => ({
   },
 }));
 
-// Mock the toast context
 const mockShowToast = vi.fn();
 vi.mock('../../contexts/ToastContext', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../contexts/ToastContext')>();
@@ -33,7 +21,6 @@ vi.mock('../../contexts/ToastContext', async (importOriginal) => {
   };
 });
 
-// Import mocked module
 import { api } from '../../api/client';
 
 describe('LinkSpoolModal', () => {
@@ -123,7 +110,6 @@ describe('LinkSpoolModal', () => {
       render(<LinkSpoolModal {...defaultProps} />);
 
       await waitFor(() => {
-        // Should show spools from getUnlinkedSpools
         expect(screen.getByText(/Generic PLA Red/)).toBeInTheDocument();
         expect(screen.getByText(/Bambu PETG Blue/)).toBeInTheDocument();
       });
@@ -139,11 +125,8 @@ describe('LinkSpoolModal', () => {
     it('uses trayUuid when linking if present (Bambu spool path)', async () => {
       render(<LinkSpoolModal {...defaultProps} />);
 
-      await waitFor(() => {
-        expect(screen.getByText(/Generic PLA Red/)).toBeInTheDocument();
-      });
-
-      fireEvent.click(screen.getByText(/Generic PLA Red/).closest('button')!);
+      const spool = await screen.findByRole('button', { name: /Generic PLA Red/ });
+      fireEvent.click(spool);
 
       await waitFor(() => {
         expect(api.linkSpool).toHaveBeenCalledWith(1, {
@@ -158,11 +141,8 @@ describe('LinkSpoolModal', () => {
     it('falls back to tagUid when trayUuid is missing (generic spool path)', async () => {
       render(<LinkSpoolModal {...defaultProps} trayUuid="" />);
 
-      await waitFor(() => {
-        expect(screen.getByText(/Generic PLA Red/)).toBeInTheDocument();
-      });
-
-      fireEvent.click(screen.getByText(/Generic PLA Red/).closest('button')!);
+      const spool = await screen.findByRole('button', { name: /Generic PLA Red/ });
+      fireEvent.click(spool);
 
       await waitFor(() => {
         expect(api.linkSpool).toHaveBeenCalledWith(1, {
@@ -177,11 +157,8 @@ describe('LinkSpoolModal', () => {
     it('shows success toast and calls onClose', async () => {
       render(<LinkSpoolModal {...defaultProps} />);
 
-      await waitFor(() => {
-        expect(screen.getByText(/Generic PLA Red/)).toBeInTheDocument();
-      });
-
-      fireEvent.click(screen.getByText(/Generic PLA Red/).closest('button')!);
+      const spool = await screen.findByRole('button', { name: /Generic PLA Red/ });
+      fireEvent.click(spool);
 
       await waitFor(() => {
         expect(mockShowToast).toHaveBeenCalled();
@@ -194,11 +171,8 @@ describe('LinkSpoolModal', () => {
 
       render(<LinkSpoolModal {...defaultProps} />);
 
-      await waitFor(() => {
-        expect(screen.getByText(/Generic PLA Red/)).toBeInTheDocument();
-      });
-
-      fireEvent.click(screen.getByText(/Generic PLA Red/).closest('button')!);
+      const spool = await screen.findByRole('button', { name: /Generic PLA Red/ });
+      fireEvent.click(spool);
 
       await waitFor(() => {
         expect(mockShowToast).toHaveBeenCalledWith(
@@ -218,10 +192,9 @@ describe('LinkSpoolModal', () => {
       });
 
       const backdrop = document.querySelector('.bg-black\\/60');
-      if (backdrop) {
-        fireEvent.click(backdrop);
-        expect(defaultProps.onClose).toHaveBeenCalled();
-      }
+      expect(backdrop, 'Link spool modal backdrop').toBeTruthy();
+      fireEvent.click(backdrop!);
+      expect(defaultProps.onClose).toHaveBeenCalledTimes(1);
     });
 
     it('calls onClose when X button is clicked', async () => {
@@ -233,10 +206,9 @@ describe('LinkSpoolModal', () => {
 
       const closeButtons = screen.getAllByRole('button');
       const xButton = closeButtons.find(btn => btn.querySelector('svg.lucide-x'));
-      if (xButton) {
-        fireEvent.click(xButton);
-        expect(defaultProps.onClose).toHaveBeenCalled();
-      }
+      expect(xButton, 'Link spool modal close button').toBeTruthy();
+      fireEvent.click(xButton!);
+      expect(defaultProps.onClose).toHaveBeenCalledTimes(1);
     });
   });
 });

@@ -14,9 +14,9 @@ from __future__ import annotations
 
 import json
 import logging
-import zipfile
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -25,29 +25,21 @@ from backend.app.models.print_queue import PrintQueueItem
 from backend.app.models.settings import Settings
 from backend.app.models.spool import Spool
 from backend.app.models.spool_assignment import SpoolAssignment
+from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
+from backend.app.services import filament_deficit
 from backend.app.services.filament_deficit import (
     FilamentDeficit,
+    build_slot_materials,
     compute_deficit_for_queue_item,
 )
-
-
-def _write_3mf(file_path: Path, filaments: list[dict]) -> None:
-    """Minimal 3MF that ``extract_filament_requirements`` can parse (flat shape)."""
-    body = "".join(
-        f'<filament id="{f["id"]}" type="{f["type"]}" color="{f["color"]}" '
-        f'used_g="{f["used_g"]}" tray_info_idx="{f.get("tray_info_idx", "")}"/>'
-        for f in filaments
-    )
-    config = f'<?xml version="1.0" encoding="utf-8"?><config>{body}</config>'
-    with zipfile.ZipFile(file_path, "w") as zf:
-        zf.writestr("Metadata/slice_info.config", config)
+from backend.tests._fixtures.filament_3mf import write_filament_3mf
 
 
 async def _setup_archive_3mf(db_session, tmp_path: Path, filaments: list[dict]) -> PrintArchive:
     """Create a 3MF on disk and a PrintArchive row pointing at it."""
     file_name = "model.3mf"
     file_path = tmp_path / file_name
-    _write_3mf(file_path, filaments)
+    write_filament_3mf(file_path, flat_filaments=filaments)
     archive = PrintArchive(
         filename=file_name,
         print_name="Test",
@@ -76,7 +68,7 @@ async def _setup_library_3mf(db_session, base_dir: Path, filaments: list[dict], 
     rel_path = Path("archive/library/files/deficit_probe.gcode.3mf")
     abs_path = base_dir / rel_path
     abs_path.parent.mkdir(parents=True, exist_ok=True)
-    _write_3mf(abs_path, filaments)
+    write_filament_3mf(abs_path, flat_filaments=filaments)
 
     lib_file = LibraryFile(
         filename="deficit_probe.gcode.3mf",
@@ -147,16 +139,15 @@ async def _queue_item(
     return item
 
 
+async def _setup_single_pla_archive(db_session, tmp_path, *, color, grams):
+    return await _setup_archive_3mf(db_session, tmp_path, [{"id": "1", "type": "PLA", "color": color, "used_g": grams}])
+
+
 class TestFilamentDeficit:
-    @pytest.mark.asyncio
     async def test_returns_deficit_when_spool_too_light(self, db_session, printer_factory, tmp_path):
         """Spool with 30g remaining for a 100g print → one deficit row."""
         printer = await printer_factory()
-        archive = await _setup_archive_3mf(
-            db_session,
-            tmp_path,
-            [{"id": "1", "type": "PLA", "color": "#FFFFFF", "used_g": "100.0"}],
-        )
+        archive = await _setup_single_pla_archive(db_session, tmp_path, color="#FFFFFF", grams="100.0")
         spool = await _spool(db_session, label_weight=1000, weight_used=970.0)  # 30g left
         await _assign(db_session, printer_id=printer.id, spool_id=spool.id, ams_id=0, tray_id=0)
         item = await _queue_item(db_session, printer_id=printer.id, archive=archive, ams_mapping=[0])
@@ -171,14 +162,9 @@ class TestFilamentDeficit:
         assert deficit[0].remaining_grams == 30.0
         assert deficit[0].filament_type == "PLA"
 
-    @pytest.mark.asyncio
     async def test_returns_empty_when_spool_has_enough(self, db_session, printer_factory, tmp_path):
         printer = await printer_factory()
-        archive = await _setup_archive_3mf(
-            db_session,
-            tmp_path,
-            [{"id": "1", "type": "PLA", "color": "#FFFFFF", "used_g": "100.0"}],
-        )
+        archive = await _setup_single_pla_archive(db_session, tmp_path, color="#FFFFFF", grams="100.0")
         spool = await _spool(db_session, label_weight=1000, weight_used=200.0)  # 800g left
         await _assign(db_session, printer_id=printer.id, spool_id=spool.id, ams_id=0, tray_id=0)
         item = await _queue_item(db_session, printer_id=printer.id, archive=archive, ams_mapping=[0])
@@ -188,15 +174,10 @@ class TestFilamentDeficit:
 
         assert deficit == []
 
-    @pytest.mark.asyncio
     async def test_returns_empty_when_ams_mapping_missing(self, db_session, printer_factory, tmp_path):
         """No mapping yet = scheduler hasn't decided which slot maps where."""
         printer = await printer_factory()
-        archive = await _setup_archive_3mf(
-            db_session,
-            tmp_path,
-            [{"id": "1", "type": "PLA", "color": "#FFFFFF", "used_g": "100.0"}],
-        )
+        archive = await _setup_single_pla_archive(db_session, tmp_path, color="#FFFFFF", grams="100.0")
         item = await _queue_item(db_session, printer_id=printer.id, archive=archive, ams_mapping=None)
 
         with patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")):
@@ -204,14 +185,9 @@ class TestFilamentDeficit:
 
         assert deficit == []
 
-    @pytest.mark.asyncio
     async def test_returns_empty_when_no_printer_assigned(self, db_session, tmp_path):
         """Model-based queue items with no resolved printer_id can't be checked."""
-        archive = await _setup_archive_3mf(
-            db_session,
-            tmp_path,
-            [{"id": "1", "type": "PLA", "color": "#FFFFFF", "used_g": "100.0"}],
-        )
+        archive = await _setup_single_pla_archive(db_session, tmp_path, color="#FFFFFF", grams="100.0")
         item = await _queue_item(db_session, printer_id=None, archive=archive, ams_mapping=[0])
 
         with patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")):
@@ -219,17 +195,12 @@ class TestFilamentDeficit:
 
         assert deficit == []
 
-    @pytest.mark.asyncio
     async def test_checks_a_printer_the_item_is_not_assigned_to(self, db_session, printer_factory, tmp_path):
         """The model-based matcher asks before assigning (#3137): the printer
         and mapping it passes are read, not the item's empty columns."""
         light = await printer_factory()
         full = await printer_factory()
-        archive = await _setup_archive_3mf(
-            db_session,
-            tmp_path,
-            [{"id": "1", "type": "PLA", "color": "#FFFFFF", "used_g": "100.0"}],
-        )
+        archive = await _setup_single_pla_archive(db_session, tmp_path, color="#FFFFFF", grams="100.0")
         short_spool = await _spool(db_session, label_weight=1000, weight_used=970.0)  # 30g left
         await _assign(db_session, printer_id=light.id, spool_id=short_spool.id, ams_id=0, tray_id=1)
         full_spool = await _spool(db_session, label_weight=1000, weight_used=200.0)  # 800g left
@@ -243,14 +214,9 @@ class TestFilamentDeficit:
         assert [d.remaining_grams for d in on_light] == [30.0]
         assert on_full == []
 
-    @pytest.mark.asyncio
     async def test_passed_mapping_wins_over_the_stored_one(self, db_session, printer_factory, tmp_path):
         printer = await printer_factory()
-        archive = await _setup_archive_3mf(
-            db_session,
-            tmp_path,
-            [{"id": "1", "type": "PLA", "color": "#FFFFFF", "used_g": "100.0"}],
-        )
+        archive = await _setup_single_pla_archive(db_session, tmp_path, color="#FFFFFF", grams="100.0")
         short_spool = await _spool(db_session, label_weight=1000, weight_used=970.0)
         await _assign(db_session, printer_id=printer.id, spool_id=short_spool.id, ams_id=0, tray_id=0)
         full_spool = await _spool(db_session, label_weight=1000, weight_used=200.0)
@@ -264,7 +230,6 @@ class TestFilamentDeficit:
         assert len(stored) == 1
         assert passed == []
 
-    @pytest.mark.asyncio
     async def test_require_known_reports_slots_it_cannot_measure(self, db_session, printer_factory, tmp_path):
         """Unknown amounts let a print through, except where the caller asks for
         them on record (#3137): a slot with no spool, and a slot with no tray."""
@@ -289,16 +254,11 @@ class TestFilamentDeficit:
         assert lenient == []
         assert sorted((d.slot_id, d.remaining_grams) for d in strict) == [(2, None), (3, None)]
 
-    @pytest.mark.asyncio
     async def test_require_known_passes_a_printer_with_everything_on_record(
         self, db_session, printer_factory, tmp_path
     ):
         printer = await printer_factory()
-        archive = await _setup_archive_3mf(
-            db_session,
-            tmp_path,
-            [{"id": "1", "type": "PLA", "color": "#FFFFFF", "used_g": "100.0"}],
-        )
+        archive = await _setup_single_pla_archive(db_session, tmp_path, color="#FFFFFF", grams="100.0")
         spool = await _spool(db_session, label_weight=1000, weight_used=200.0)
         await _assign(db_session, printer_id=printer.id, spool_id=spool.id, ams_id=0, tray_id=0)
         item = await _queue_item(db_session, printer_id=printer.id, archive=archive, ams_mapping=[0])
@@ -308,15 +268,10 @@ class TestFilamentDeficit:
 
         assert strict == []
 
-    @pytest.mark.asyncio
     async def test_returns_empty_when_warnings_disabled(self, db_session, printer_factory, tmp_path):
         """Honour the disable_filament_warnings setting (#720 toggle)."""
         printer = await printer_factory()
-        archive = await _setup_archive_3mf(
-            db_session,
-            tmp_path,
-            [{"id": "1", "type": "PLA", "color": "#FFFFFF", "used_g": "100.0"}],
-        )
+        archive = await _setup_single_pla_archive(db_session, tmp_path, color="#FFFFFF", grams="100.0")
         spool = await _spool(db_session, label_weight=1000, weight_used=970.0)
         await _assign(db_session, printer_id=printer.id, spool_id=spool.id)
         item = await _queue_item(db_session, printer_id=printer.id, archive=archive, ams_mapping=[0])
@@ -328,15 +283,10 @@ class TestFilamentDeficit:
 
         assert deficit == []
 
-    @pytest.mark.asyncio
     async def test_returns_empty_when_no_assignment(self, db_session, printer_factory, tmp_path):
         """Mapping points at a slot with no spool assigned → silent, not blocked."""
         printer = await printer_factory()
-        archive = await _setup_archive_3mf(
-            db_session,
-            tmp_path,
-            [{"id": "1", "type": "PLA", "color": "#FFFFFF", "used_g": "100.0"}],
-        )
+        archive = await _setup_single_pla_archive(db_session, tmp_path, color="#FFFFFF", grams="100.0")
         item = await _queue_item(db_session, printer_id=printer.id, archive=archive, ams_mapping=[0])
 
         with patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")):
@@ -344,7 +294,6 @@ class TestFilamentDeficit:
 
         assert deficit == []
 
-    @pytest.mark.asyncio
     async def test_library_file_with_relative_path_is_checked(self, db_session, printer_factory, tmp_path):
         """#2779: a Library-backed item stores its path relative to base_dir.
 
@@ -376,7 +325,6 @@ class TestFilamentDeficit:
         assert deficit[0].required_grams == 20.5
         assert deficit[0].remaining_grams == 9.0
 
-    @pytest.mark.asyncio
     async def test_library_file_with_absolute_path_is_checked(self, db_session, printer_factory, tmp_path):
         """The other half of the resolver: a row that already holds an absolute
         path must not be joined onto base_dir a second time."""
@@ -400,7 +348,6 @@ class TestFilamentDeficit:
         assert len(deficit) == 1
         assert deficit[0].required_grams == 100.0
 
-    @pytest.mark.asyncio
     async def test_missing_source_is_logged_not_just_skipped(self, db_session, printer_factory, caplog):
         """A source that is configured but absent still dispatches — the upload
         would fail seconds later anyway, and wedging the queue on a missing
@@ -426,25 +373,6 @@ class TestFilamentDeficit:
         assert deficit == []
         assert any("ghost.3mf" in r.getMessage() for r in caplog.records)
 
-    @pytest.mark.asyncio
-    async def test_returns_empty_when_3mf_missing(self, db_session, printer_factory):
-        printer = await printer_factory()
-        archive = PrintArchive(
-            filename="ghost.3mf",
-            file_path="/nonexistent/ghost.3mf",
-            file_size=0,
-            status="completed",
-        )
-        db_session.add(archive)
-        await db_session.commit()
-        await db_session.refresh(archive)
-        item = await _queue_item(db_session, printer_id=printer.id, archive=archive, ams_mapping=[0])
-
-        deficit = await compute_deficit_for_queue_item(db_session, item)
-
-        assert deficit == []
-
-    @pytest.mark.asyncio
     async def test_multi_slot_only_shorted_slot_returned(self, db_session, printer_factory, tmp_path):
         """One slot fine, one short — only the short slot is in the result."""
         printer = await printer_factory()
@@ -475,6 +403,14 @@ class TestFilamentDeficit:
         assert deficit[0].required_grams == 80.0
 
 
+@contextmanager
+def _entered_patches(patchers):
+    with ExitStack() as stack:
+        for patcher in patchers:
+            stack.enter_context(patcher)
+        yield
+
+
 class TestFilamentDeficitBackupAware:
     """#1762 — when AMS Filament Backup is ON, pool remaining grams across
     same-material spools on the printer (within the same extruder side on
@@ -500,7 +436,6 @@ class TestFilamentDeficitBackupAware:
         ``raw_data`` is the printer's own tray report; without it every slot is
         keyed on its bound spool."""
         from types import SimpleNamespace
-        from unittest.mock import patch as _patch
 
         fake_state = SimpleNamespace(
             ams_filament_backup=backup_on if backup_on is not None else None,
@@ -509,26 +444,21 @@ class TestFilamentDeficitBackupAware:
         )
 
         return [
-            _patch(
+            patch(
                 "backend.app.services.printer_manager.printer_manager.get_status",
                 lambda pid: fake_state if pid == printer_id else None,
             ),
-            _patch(
+            patch(
                 "backend.app.services.printer_manager.printer_manager.get_model",
                 lambda pid: model if pid == printer_id else None,
             ),
         ]
 
-    @pytest.mark.asyncio
     async def test_backup_on_pool_covers_short_slot(self, db_session, printer_factory, tmp_path):
         """The reporter scenario: assigned slot is short, but the same
         material on a peer slot covers the print. With backup ON, no deficit."""
         printer = await printer_factory(model="X1C")
-        archive = await _setup_archive_3mf(
-            db_session,
-            tmp_path,
-            [{"id": "1", "type": "PLA", "color": "#000000", "used_g": "200.0"}],
-        )
+        archive = await _setup_single_pla_archive(db_session, tmp_path, color="#000000", grams="200.0")
         # Mapped slot: 10 g remaining, same Bambu preset as peer.
         short = await _spool(db_session, label_weight=1000, weight_used=990.0, slicer_filament="GFA00")
         # Peer slot on AMS-2: same preset, 500 g remaining.
@@ -543,19 +473,15 @@ class TestFilamentDeficitBackupAware:
         )
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=True, model="X1C")
-        with patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")):
-            for p in patches:
-                p.start()
-            try:
-                deficit = await compute_deficit_for_queue_item(db_session, item)
-            finally:
-                for p in patches:
-                    p.stop()
+        with (
+            patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")),
+            _entered_patches(patches),
+        ):
+            deficit = await compute_deficit_for_queue_item(db_session, item)
 
         # Pool (10 + 500 = 510 g) covers the 200 g print → no deficit.
         assert deficit == []
 
-    @pytest.mark.asyncio
     async def test_backup_on_pool_insufficient_emits_deficit(self, db_session, printer_factory, tmp_path):
         """Backup ON but the same-material pool across all slots is still
         too small for the print → deficit emitted (real shortfall)."""
@@ -577,23 +503,18 @@ class TestFilamentDeficitBackupAware:
         )
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=True, model="X1C")
-        with patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")):
-            for p in patches:
-                p.start()
-            try:
-                deficit = await compute_deficit_for_queue_item(db_session, item)
-            finally:
-                for p in patches:
-                    p.stop()
+        with (
+            patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")),
+            _entered_patches(patches),
+        ):
+            deficit = await compute_deficit_for_queue_item(db_session, item)
 
         # Pool 400 g < required 1500 g → deficit fires.
         assert len(deficit) == 1
         assert deficit[0].slot_id == 1
 
-    @pytest.mark.asyncio
-    async def test_backup_on_different_materials_no_pool(self, db_session, printer_factory, tmp_path):
-        """Backup ON, but the peer slot holds a DIFFERENT material — pool
-        doesn't include it, deficit fires for the original short slot."""
+    async def test_backup_on_same_color_different_presets_do_not_pool(self, db_session, printer_factory, tmp_path):
+        """Backup requires matching presets even when the material and color match."""
         printer = await printer_factory(model="X1C")
         archive = await _setup_archive_3mf(
             db_session,
@@ -602,8 +523,8 @@ class TestFilamentDeficitBackupAware:
         )
         # Assigned slot: PLA White preset GFA01, 10 g.
         short = await _spool(db_session, label_weight=1000, weight_used=990.0, color="#FFFFFF", slicer_filament="GFA01")
-        # Peer: PLA Black, different preset (GFA00) — NOT a backup peer under the strict rule.
-        peer = await _spool(db_session, label_weight=1000, weight_used=500.0, color="#000000", slicer_filament="GFA00")
+        # Same PLA and color as the assigned spool, but a different preset.
+        peer = await _spool(db_session, label_weight=1000, weight_used=500.0, color="#FFFFFF", slicer_filament="GFA00")
         await _assign(db_session, printer_id=printer.id, spool_id=short.id, ams_id=0, tray_id=0)
         await _assign(db_session, printer_id=printer.id, spool_id=peer.id, ams_id=1, tray_id=0)
         item = await _queue_item(
@@ -614,31 +535,23 @@ class TestFilamentDeficitBackupAware:
         )
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=True, model="X1C")
-        with patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")):
-            for p in patches:
-                p.start()
-            try:
-                deficit = await compute_deficit_for_queue_item(db_session, item)
-            finally:
-                for p in patches:
-                    p.stop()
+        with (
+            patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")),
+            _entered_patches(patches),
+        ):
+            deficit = await compute_deficit_for_queue_item(db_session, item)
 
-        # Pool for white = 10 g, required = 200 g → deficit.
+        # Only the assigned spool contributes its 10 g to the 200 g print.
         assert len(deficit) == 1
         assert deficit[0].slot_id == 1
         assert deficit[0].remaining_grams == 10.0
 
-    @pytest.mark.asyncio
     async def test_backup_off_falls_back_to_per_slot_accounting(self, db_session, printer_factory, tmp_path):
         """When backup is OFF the new code path must be a strict no-op vs.
         the pre-#1762 per-slot accounting. Identical inputs to the
         ``pool_covers_short_slot`` case but with backup OFF — deficit fires."""
         printer = await printer_factory(model="X1C")
-        archive = await _setup_archive_3mf(
-            db_session,
-            tmp_path,
-            [{"id": "1", "type": "PLA", "color": "#000000", "used_g": "200.0"}],
-        )
+        archive = await _setup_single_pla_archive(db_session, tmp_path, color="#000000", grams="200.0")
         short = await _spool(db_session, label_weight=1000, weight_used=990.0, slicer_filament="GFA00")
         peer = await _spool(db_session, label_weight=1000, weight_used=500.0, slicer_filament="GFA00")
         await _assign(db_session, printer_id=printer.id, spool_id=short.id, ams_id=0, tray_id=0)
@@ -651,29 +564,21 @@ class TestFilamentDeficitBackupAware:
         )
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=False, model="X1C")
-        with patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")):
-            for p in patches:
-                p.start()
-            try:
-                deficit = await compute_deficit_for_queue_item(db_session, item)
-            finally:
-                for p in patches:
-                    p.stop()
+        with (
+            patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")),
+            _entered_patches(patches),
+        ):
+            deficit = await compute_deficit_for_queue_item(db_session, item)
 
         # Backup OFF → per-slot accounting → slot 1 has 10 g, needs 200 g.
         assert len(deficit) == 1
         assert deficit[0].remaining_grams == 10.0
 
-    @pytest.mark.asyncio
     async def test_backup_on_dual_extruder_scopes_pool_per_side(self, db_session, printer_factory, tmp_path):
         """Dual-extruder printer (H2D): peer slot on the OPPOSITE extruder
         does NOT count toward the pool — firmware can't cross. Deficit fires."""
         printer = await printer_factory(model="O1D")  # H2D internal code
-        archive = await _setup_archive_3mf(
-            db_session,
-            tmp_path,
-            [{"id": "1", "type": "PLA", "color": "#000000", "used_g": "200.0"}],
-        )
+        archive = await _setup_single_pla_archive(db_session, tmp_path, color="#000000", grams="200.0")
         short = await _spool(db_session, label_weight=1000, weight_used=990.0, slicer_filament="GFA00")
         peer_other_side = await _spool(db_session, label_weight=1000, weight_used=500.0, slicer_filament="GFA00")
         # AMS 0 is on extruder 0 (right). AMS 1 is on extruder 1 (left).
@@ -692,32 +597,24 @@ class TestFilamentDeficitBackupAware:
             ams_extruder_map={"0": 0, "1": 1},
             model="O1D",
         )
-        with patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")):
-            for p in patches:
-                p.start()
-            try:
-                deficit = await compute_deficit_for_queue_item(db_session, item)
-            finally:
-                for p in patches:
-                    p.stop()
+        with (
+            patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")),
+            _entered_patches(patches),
+        ):
+            deficit = await compute_deficit_for_queue_item(db_session, item)
 
         # Pool for extruder 0 = 10 g (peer on extruder 1 is unreachable) <
         # required 200 g → deficit.
         assert len(deficit) == 1
         assert deficit[0].slot_id == 1
 
-    @pytest.mark.asyncio
     async def test_backup_on_no_preset_never_pairs(self, db_session, printer_factory, tmp_path):
         """Strict rule: two user-tagged spools with no slicer_filament preset
         must NEVER pair, even when material + colour match. Mirrors Bambu
         firmware: the backup decision relies on the Bambu Lab preset ID, so
         generic spools without one can't be trusted to switch."""
         printer = await printer_factory(model="X1C")
-        archive = await _setup_archive_3mf(
-            db_session,
-            tmp_path,
-            [{"id": "1", "type": "PLA", "color": "#000000", "used_g": "200.0"}],
-        )
+        archive = await _setup_single_pla_archive(db_session, tmp_path, color="#000000", grams="200.0")
         # Both spools: material PLA, colour black, NO preset → unique keys.
         short = await _spool(db_session, label_weight=1000, weight_used=990.0)
         peer_no_preset = await _spool(db_session, label_weight=1000, weight_used=500.0)
@@ -731,21 +628,17 @@ class TestFilamentDeficitBackupAware:
         )
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=True, model="X1C")
-        with patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")):
-            for p in patches:
-                p.start()
-            try:
-                deficit = await compute_deficit_for_queue_item(db_session, item)
-            finally:
-                for p in patches:
-                    p.stop()
+        with (
+            patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")),
+            _entered_patches(patches),
+        ):
+            deficit = await compute_deficit_for_queue_item(db_session, item)
 
         # No preset means no pool — slot 1's 10 g vs 200 g required → deficit.
         assert len(deficit) == 1
         assert deficit[0].slot_id == 1
         assert deficit[0].remaining_grams == 10.0
 
-    @pytest.mark.asyncio
     async def test_backup_on_same_preset_different_colors_does_not_pair(self, db_session, printer_factory, tmp_path):
         """STRICT colour rule: two spools sharing the same Bambu preset ID
         but DIFFERENT colours must NOT pool. Three PETG HF spools in
@@ -753,11 +646,7 @@ class TestFilamentDeficitBackupAware:
         switch material correctly but the print would change colour
         mid-run. Pool is per-(preset, colour)."""
         printer = await printer_factory(model="X1C")
-        archive = await _setup_archive_3mf(
-            db_session,
-            tmp_path,
-            [{"id": "1", "type": "PLA", "color": "#000000", "used_g": "200.0"}],
-        )
+        archive = await _setup_single_pla_archive(db_session, tmp_path, color="#000000", grams="200.0")
         # Assigned slot: PLA Basic + GFA00 + BLACK, only 10 g left.
         short = await _spool(db_session, label_weight=1000, weight_used=990.0, color="#000000", slicer_filament="GFA00")
         # Peer slot: same GFA00 profile but WHITE — must not pool.
@@ -774,30 +663,22 @@ class TestFilamentDeficitBackupAware:
         )
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=True, model="X1C")
-        with patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")):
-            for p in patches:
-                p.start()
-            try:
-                deficit = await compute_deficit_for_queue_item(db_session, item)
-            finally:
-                for p in patches:
-                    p.stop()
+        with (
+            patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")),
+            _entered_patches(patches),
+        ):
+            deficit = await compute_deficit_for_queue_item(db_session, item)
 
         # Pool for (GFA00, black) = 10 g; required = 200 g → deficit.
         assert len(deficit) == 1
         assert deficit[0].slot_id == 1
         assert deficit[0].remaining_grams == 10.0
 
-    @pytest.mark.asyncio
     async def test_backup_on_color_alpha_normalized(self, db_session, printer_factory, tmp_path):
         """Colour normalisation: 6-char hex matches 8-char hex of the same
         RGB. ``000000`` and ``000000FF`` should both resolve to BLACK."""
         printer = await printer_factory(model="X1C")
-        archive = await _setup_archive_3mf(
-            db_session,
-            tmp_path,
-            [{"id": "1", "type": "PLA", "color": "#000000", "used_g": "200.0"}],
-        )
+        archive = await _setup_single_pla_archive(db_session, tmp_path, color="#000000", grams="200.0")
         short = await _spool(db_session, label_weight=1000, weight_used=990.0, color="#000000", slicer_filament="GFA00")
         # Same colour but expressed with explicit alpha.
         peer = await _spool(db_session, label_weight=1000, weight_used=500.0, color="000000FF", slicer_filament="GFA00")
@@ -811,14 +692,11 @@ class TestFilamentDeficitBackupAware:
         )
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=True, model="X1C")
-        with patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")):
-            for p in patches:
-                p.start()
-            try:
-                deficit = await compute_deficit_for_queue_item(db_session, item)
-            finally:
-                for p in patches:
-                    p.stop()
+        with (
+            patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")),
+            _entered_patches(patches),
+        ):
+            deficit = await compute_deficit_for_queue_item(db_session, item)
 
         # Pool (10 + 500 = 510 g) covers 200 g → no deficit.
         assert deficit == []
@@ -835,10 +713,8 @@ class TestBuildSlotMaterials:
     the dispatcher's 409 cannot disagree about what backs what up.
     """
 
-    @pytest.mark.asyncio
     async def test_internal_mode_emits_shared_key_for_same_preset_and_colour(self, db_session, printer_factory):
         """The reporter's slots: same preset, same colour, adjacent trays."""
-        from backend.app.services.filament_deficit import build_slot_materials
 
         printer = await printer_factory(model="H2D")
         a3 = await _spool(db_session, label_weight=1000, weight_used=0.0, color="616777FF", slicer_filament="PFUS6488")
@@ -847,13 +723,8 @@ class TestBuildSlotMaterials:
         await _assign(db_session, printer_id=printer.id, spool_id=a4.id, ams_id=0, tray_id=3)
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=True, model="H2D")
-        for p in patches:
-            p.start()
-        try:
+        with _entered_patches(patches):
             slots = await build_slot_materials(db_session, printer.id)
-        finally:
-            for p in patches:
-                p.stop()
 
         by_tray = {s.global_tray_id: s for s in slots}
         assert set(by_tray) == {2, 3}
@@ -862,10 +733,8 @@ class TestBuildSlotMaterials:
         # Pooled, the two cover the 1441 g the modal refused to start.
         assert sum(s.remaining_grams for s in slots) == 2000.0
 
-    @pytest.mark.asyncio
     async def test_internal_mode_separates_colours_and_presetless_spools(self, db_session, printer_factory):
         """Different colour, and no preset at all, must never share a key."""
-        from backend.app.services.filament_deficit import build_slot_materials
 
         printer = await printer_factory(model="X1C")
         black = await _spool(db_session, label_weight=1000, weight_used=0.0, color="#000000", slicer_filament="GFA00")
@@ -876,21 +745,14 @@ class TestBuildSlotMaterials:
             await _assign(db_session, printer_id=printer.id, spool_id=spool.id, ams_id=0, tray_id=idx)
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=True, model="X1C")
-        for p in patches:
-            p.start()
-        try:
+        with _entered_patches(patches):
             slots = await build_slot_materials(db_session, printer.id)
-        finally:
-            for p in patches:
-                p.stop()
 
         keys = [s.material_key for s in sorted(slots, key=lambda s: s.global_tray_id)]
         assert len(set(keys)) == 4, keys
 
-    @pytest.mark.asyncio
     async def test_internal_mode_scopes_extruder_on_dual_nozzle(self, db_session, printer_factory):
         """Same material on opposite sides of an H2D can't back each other up."""
-        from backend.app.services.filament_deficit import build_slot_materials
 
         printer = await printer_factory(model="H2D")
         right = await _spool(db_session, label_weight=1000, weight_used=0.0, slicer_filament="GFA00")
@@ -901,23 +763,16 @@ class TestBuildSlotMaterials:
         patches = TestFilamentDeficitBackupAware._patch_status(
             printer_id=printer.id, backup_on=True, ams_extruder_map={"0": 0, "1": 1}, model="H2D"
         )
-        for p in patches:
-            p.start()
-        try:
+        with _entered_patches(patches):
             slots = await build_slot_materials(db_session, printer.id)
-        finally:
-            for p in patches:
-                p.stop()
 
         by_tray = {s.global_tray_id: s for s in slots}
         assert by_tray[0].material_key == by_tray[4].material_key  # same material...
         assert {by_tray[0].extruder, by_tray[4].extruder} == {0, 1}  # ...different side
 
-    @pytest.mark.asyncio
     async def test_internal_mode_omits_slots_with_no_usable_weight(self, db_session, printer_factory):
         """A binding with no label weight is unknown, not empty — omit it so the
         client can't read a missing slot as a zero-gram one."""
-        from backend.app.services.filament_deficit import build_slot_materials
 
         printer = await printer_factory(model="X1C")
         unweighed = await _spool(db_session, label_weight=0, weight_used=0.0, slicer_filament="GFA00")
@@ -926,21 +781,14 @@ class TestBuildSlotMaterials:
         await _assign(db_session, printer_id=printer.id, spool_id=ok.id, ams_id=0, tray_id=1)
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=True, model="X1C")
-        for p in patches:
-            p.start()
-        try:
+        with _entered_patches(patches):
             slots = await build_slot_materials(db_session, printer.id)
-        finally:
-            for p in patches:
-                p.stop()
 
         assert [(s.global_tray_id, s.remaining_grams) for s in slots] == [(1, 750.0)]
 
-    @pytest.mark.asyncio
     async def test_external_and_ht_slots_get_the_frontend_tray_numbering(self, db_session, printer_factory):
         """``global_tray_id`` must match the client's ``getGlobalTrayId`` or the
         modal looks up the wrong slot: 254+ for external, unit id for AMS-HT."""
-        from backend.app.services.filament_deficit import build_slot_materials
 
         printer = await printer_factory(model="X1C")
         ht = await _spool(db_session, label_weight=1000, weight_used=0.0, slicer_filament="GFA00")
@@ -949,23 +797,13 @@ class TestBuildSlotMaterials:
         await _assign(db_session, printer_id=printer.id, spool_id=ext.id, ams_id=255, tray_id=0)
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=True, model="X1C")
-        for p in patches:
-            p.start()
-        try:
+        with _entered_patches(patches):
             slots = await build_slot_materials(db_session, printer.id)
-        finally:
-            for p in patches:
-                p.stop()
 
         assert sorted(s.global_tray_id for s in slots) == [128, 254]
 
-    @pytest.mark.asyncio
     async def test_spoolman_mode_pools_on_filament_id_and_colour(self, db_session, printer_factory):
         """Spoolman parity: same catalog filament + colour → one pool key."""
-        from unittest.mock import AsyncMock
-
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
-        from backend.app.services.filament_deficit import build_slot_materials
 
         printer = await printer_factory(model="H2D")
         db_session.add(Settings(key="spoolman_enabled", value="true"))
@@ -984,29 +822,21 @@ class TestBuildSlotMaterials:
         client.get_spool = AsyncMock(side_effect=lambda sid: spools[sid])
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=True, model="H2D")
-        for p in patches:
-            p.start()
-        try:
-            with patch(
+        with (
+            _entered_patches(patches),
+            patch(
                 "backend.app.services.spoolman.get_spoolman_client",
                 AsyncMock(return_value=client),
-            ):
-                slots = await build_slot_materials(db_session, printer.id)
-        finally:
-            for p in patches:
-                p.stop()
+            ),
+        ):
+            slots = await build_slot_materials(db_session, printer.id)
 
         assert len({s.material_key for s in slots}) == 1
         assert sum(s.remaining_grams for s in slots) == 2000.0
 
-    @pytest.mark.asyncio
     async def test_spoolman_unreachable_returns_no_slots(self, db_session, printer_factory):
         """A Spoolman blip must read as "nothing to verify", never as an empty
         AMS — the modal would otherwise warn on every slot while it's down."""
-        from unittest.mock import AsyncMock
-
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
-        from backend.app.services.filament_deficit import build_slot_materials
 
         printer = await printer_factory(model="X1C")
         db_session.add(Settings(key="spoolman_enabled", value="true"))
@@ -1014,17 +844,14 @@ class TestBuildSlotMaterials:
         await db_session.commit()
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=True, model="X1C")
-        for p in patches:
-            p.start()
-        try:
-            with patch(
+        with (
+            _entered_patches(patches),
+            patch(
                 "backend.app.services.spoolman.get_spoolman_client",
                 AsyncMock(return_value=None),
-            ):
-                slots = await build_slot_materials(db_session, printer.id)
-        finally:
-            for p in patches:
-                p.stop()
+            ),
+        ):
+            slots = await build_slot_materials(db_session, printer.id)
 
         assert slots == []
 
@@ -1043,10 +870,8 @@ class TestSlotSpoolIdentity:
     printer's telemetry so the dialog and the dispatcher cannot disagree.
     """
 
-    @pytest.mark.asyncio
     async def test_internal_mode_carries_what_the_printer_cannot_say(self, db_session, printer_factory):
         """Brand and subtype exist nowhere in the telemetry for a third-party spool."""
-        from backend.app.services.filament_deficit import build_slot_materials
 
         printer = await printer_factory(model="H2C")
         spool = Spool(
@@ -1064,13 +889,8 @@ class TestSlotSpoolIdentity:
         await _assign(db_session, printer_id=printer.id, spool_id=spool.id, ams_id=2, tray_id=0)
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=False, model="H2C")
-        for p in patches:
-            p.start()
-        try:
+        with _entered_patches(patches):
             slots = await build_slot_materials(db_session, printer.id)
-        finally:
-            for p in patches:
-                p.stop()
 
         assert len(slots) == 1
         identity = slots[0].spool
@@ -1088,7 +908,6 @@ class TestSlotSpoolIdentity:
             "effect_type": None,
         }
 
-    @pytest.mark.asyncio
     async def test_internal_mode_carries_the_rest_of_the_colour(self, db_session, printer_factory):
         """A tray record holds one hex, so the binding is the only source for the rest.
 
@@ -1096,7 +915,6 @@ class TestSlotSpoolIdentity:
         glittery spool as its base colour -- the one comparison the picker
         exists to make, made against the wrong swatch.
         """
-        from backend.app.services.filament_deficit import build_slot_materials
 
         printer = await printer_factory(model="H2C")
         spool = Spool(
@@ -1116,24 +934,17 @@ class TestSlotSpoolIdentity:
         await _assign(db_session, printer_id=printer.id, spool_id=spool.id, ams_id=2, tray_id=0)
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=False, model="H2C")
-        for p in patches:
-            p.start()
-        try:
+        with _entered_patches(patches):
             slots = await build_slot_materials(db_session, printer.id)
-        finally:
-            for p in patches:
-                p.stop()
 
         identity = slots[0].spool
         assert identity is not None
         assert identity.extra_colors == "00FF00,0000FF"
         assert identity.effect_type == "Glitter"
 
-    @pytest.mark.asyncio
     async def test_blank_fields_become_null_so_the_client_can_fall_back(self, db_session, printer_factory):
         """Per-field, not all-or-nothing: an unnamed colour still falls back to
         the catalogue lookup while the brand and subtype come from the spool."""
-        from backend.app.services.filament_deficit import build_slot_materials
 
         printer = await printer_factory(model="H2C")
         spool = Spool(
@@ -1151,13 +962,8 @@ class TestSlotSpoolIdentity:
         await _assign(db_session, printer_id=printer.id, spool_id=spool.id, ams_id=0, tray_id=2)
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=False, model="H2C")
-        for p in patches:
-            p.start()
-        try:
+        with _entered_patches(patches):
             slots = await build_slot_materials(db_session, printer.id)
-        finally:
-            for p in patches:
-                p.stop()
 
         identity = slots[0].spool
         assert identity is not None
@@ -1165,16 +971,11 @@ class TestSlotSpoolIdentity:
         assert identity.color_name is None
         assert identity.subtype == "Silk+"
 
-    @pytest.mark.asyncio
     async def test_spoolman_mode_reaches_the_same_shape(self, db_session, printer_factory):
         """Parity (#1390): brand off the nested vendor, subtype from the
         filament name with its material prefix stripped. Derived through
         ``_map_spoolman_spool`` rather than re-read here, which is what stops
         the two inventory modes drifting apart."""
-        from unittest.mock import AsyncMock
-
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
-        from backend.app.services.filament_deficit import build_slot_materials
 
         printer = await printer_factory(model="H2C")
         db_session.add(Settings(key="spoolman_enabled", value="true"))
@@ -1199,17 +1000,14 @@ class TestSlotSpoolIdentity:
         )
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=False, model="H2C")
-        for p in patches:
-            p.start()
-        try:
-            with patch(
+        with (
+            _entered_patches(patches),
+            patch(
                 "backend.app.services.spoolman.get_spoolman_client",
                 AsyncMock(return_value=client),
-            ):
-                slots = await build_slot_materials(db_session, printer.id)
-        finally:
-            for p in patches:
-                p.stop()
+            ),
+        ):
+            slots = await build_slot_materials(db_session, printer.id)
 
         identity = slots[0].spool
         assert identity is not None
@@ -1219,16 +1017,11 @@ class TestSlotSpoolIdentity:
         assert identity.color_name == "Orange"
         assert identity.rgba == "FEC600FF"
 
-    @pytest.mark.asyncio
     async def test_spoolman_synthesised_colour_name_is_dropped(self, db_session, printer_factory):
         """Spoolman has no colour-name field, so `_map_spoolman_spool` falls
         back to the subtype when nothing is stored. That reads fine in an
         inventory list and badly as a colour — "Devil Design PLA Basic
         (Basic)". Withheld, so the client names the hex as it did before."""
-        from unittest.mock import AsyncMock
-
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
-        from backend.app.services.filament_deficit import build_slot_materials
 
         printer = await printer_factory(model="H2C")
         db_session.add(Settings(key="spoolman_enabled", value="true"))
@@ -1253,24 +1046,20 @@ class TestSlotSpoolIdentity:
         )
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=False, model="H2C")
-        for p in patches:
-            p.start()
-        try:
-            with patch(
+        with (
+            _entered_patches(patches),
+            patch(
                 "backend.app.services.spoolman.get_spoolman_client",
                 AsyncMock(return_value=client),
-            ):
-                slots = await build_slot_materials(db_session, printer.id)
-        finally:
-            for p in patches:
-                p.stop()
+            ),
+        ):
+            slots = await build_slot_materials(db_session, printer.id)
 
         identity = slots[0].spool
         assert identity is not None
         assert identity.subtype == "Basic"
         assert identity.color_name is None
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "payload",
         [
@@ -1290,10 +1079,6 @@ class TestSlotSpoolIdentity:
         dozen nested wire fields, and each of these arrives as the wrong type
         and raises AttributeError, not ValueError.
         """
-        from unittest.mock import AsyncMock
-
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
-        from backend.app.services.filament_deficit import build_slot_materials
 
         printer = await printer_factory(model="X1C")
         db_session.add(Settings(key="spoolman_enabled", value="true"))
@@ -1304,32 +1089,24 @@ class TestSlotSpoolIdentity:
         client.get_spool = AsyncMock(return_value=payload)
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=False, model="X1C")
-        for p in patches:
-            p.start()
-        try:
-            with patch(
+        with (
+            _entered_patches(patches),
+            patch(
                 "backend.app.services.spoolman.get_spoolman_client",
                 AsyncMock(return_value=client),
-            ):
-                slots = await build_slot_materials(db_session, printer.id)
-        finally:
-            for p in patches:
-                p.stop()
+            ),
+        ):
+            slots = await build_slot_materials(db_session, printer.id)
 
         # The slot keeps its grams — only the name is lost.
         assert len(slots) == 1
         assert slots[0].remaining_grams == 500.0
         assert slots[0].spool is None
 
-    @pytest.mark.asyncio
     async def test_unreadable_spoolman_spool_keeps_the_slot_but_drops_the_name(self, db_session, printer_factory):
         """A spool we cannot describe must not cost the slot its place in the
         pool — the backup accounting still needs its grams. The client falls
         back to telemetry for the name, exactly as before this existed."""
-        from unittest.mock import AsyncMock
-
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
-        from backend.app.services.filament_deficit import build_slot_materials
 
         printer = await printer_factory(model="X1C")
         db_session.add(Settings(key="spoolman_enabled", value="true"))
@@ -1341,17 +1118,14 @@ class TestSlotSpoolIdentity:
         client.get_spool = AsyncMock(return_value={"remaining_weight": 500.0, "filament": {"id": 1}})
 
         patches = TestFilamentDeficitBackupAware._patch_status(printer_id=printer.id, backup_on=False, model="X1C")
-        for p in patches:
-            p.start()
-        try:
-            with patch(
+        with (
+            _entered_patches(patches),
+            patch(
                 "backend.app.services.spoolman.get_spoolman_client",
                 AsyncMock(return_value=client),
-            ):
-                slots = await build_slot_materials(db_session, printer.id)
-        finally:
-            for p in patches:
-                p.stop()
+            ),
+        ):
+            slots = await build_slot_materials(db_session, printer.id)
 
         assert len(slots) == 1
         assert slots[0].remaining_grams == 500.0
@@ -1391,30 +1165,19 @@ class TestBackupPoolKeys:
         patches = TestFilamentDeficitBackupAware._patch_status(
             printer_id=printer.id, backup_on=True, model="X1C", raw_data=raw_data
         )
-        with patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")):
-            for p in patches:
-                p.start()
-            try:
-                return await compute_deficit_for_queue_item(db_session, item)
-            finally:
-                for p in patches:
-                    p.stop()
+        with (
+            patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")),
+            _entered_patches(patches),
+        ):
+            return await compute_deficit_for_queue_item(db_session, item)
 
     async def _slots(self, db_session, printer, raw_data, model="X1C"):
-        from backend.app.services.filament_deficit import build_slot_materials
-
         patches = TestFilamentDeficitBackupAware._patch_status(
             printer_id=printer.id, backup_on=True, model=model, raw_data=raw_data
         )
-        for p in patches:
-            p.start()
-        try:
+        with _entered_patches(patches):
             return {s.global_tray_id: s for s in await build_slot_materials(db_session, printer.id)}
-        finally:
-            for p in patches:
-                p.stop()
 
-    @pytest.mark.asyncio
     async def test_pools_on_what_the_printer_reports(self, db_session, printer_factory, tmp_path):
         """B3 bound to a user preset, A4 to the RFID id: the printer reports both
         trays as GFA10 in the same grey, so they pool and 1142 g covers 194 g."""
@@ -1423,14 +1186,12 @@ class TestBackupPoolKeys:
         )
         assert await self._deficit(db_session, printer, item, self.REPORTER_RAW) == []
 
-    @pytest.mark.asyncio
     async def test_picker_and_rfid_presets_pool_without_a_report(self, db_session, printer_factory, tmp_path):
         """Where the printer reports no trays, the bound spools decide: the picker's
         setting_id and the tag's filament_id name the same filament."""
         printer, item = await self._reporter_setup(db_session, printer_factory, tmp_path, b3_preset="GFSA10_02")
         assert await self._deficit(db_session, printer, item, None) == []
 
-    @pytest.mark.asyncio
     async def test_reported_colours_that_differ_do_not_pool(self, db_session, printer_factory, tmp_path):
         """The printer is the judge both ways: spool rows that agree do not pool
         trays it reports in different colours."""
@@ -1439,14 +1200,12 @@ class TestBackupPoolKeys:
         deficit = await self._deficit(db_session, printer, item, raw)
         assert [(d.ams_id, d.tray_id) for d in deficit] == [(1, 2)]
 
-    @pytest.mark.asyncio
     async def test_reported_tray_without_a_preset_does_not_pool(self, db_session, printer_factory, tmp_path):
         printer, item = await self._reporter_setup(db_session, printer_factory, tmp_path, b3_preset="GFA10")
         raw = {"ams": [{"id": "0", "tray": [_tray(3, preset="")]}, {"id": "1", "tray": [_tray(2, preset="")]}]}
         deficit = await self._deficit(db_session, printer, item, raw)
         assert [(d.ams_id, d.tray_id) for d in deficit] == [(1, 2)]
 
-    @pytest.mark.asyncio
     async def test_reported_empty_tray_does_not_pool(self, db_session, printer_factory, tmp_path):
         """A spool still bound to a slot the printer reports empty is not loaded."""
         printer, item = await self._reporter_setup(db_session, printer_factory, tmp_path, b3_preset="GFA10")
@@ -1454,7 +1213,6 @@ class TestBackupPoolKeys:
         deficit = await self._deficit(db_session, printer, item, raw)
         assert [(d.ams_id, d.tray_id) for d in deficit] == [(1, 2)]
 
-    @pytest.mark.asyncio
     async def test_print_dialog_pool_uses_the_same_keys(self, db_session, printer_factory, tmp_path):
         """``inventory-remain`` hands the Print dialog these keys; they must pool
         the same two slots the dispatcher does."""
@@ -1462,7 +1220,6 @@ class TestBackupPoolKeys:
         slots = await self._slots(db_session, printer, self.REPORTER_RAW)
         assert slots[3].material_key == slots[6].material_key
 
-    @pytest.mark.asyncio
     async def test_external_tray_reported_as_a_dict(self, db_session, printer_factory):
         """Some firmware sends ``vt_tray`` as one object rather than a list."""
         printer = await printer_factory(model="X1C")
@@ -1474,7 +1231,6 @@ class TestBackupPoolKeys:
         slots = await self._slots(db_session, printer, raw)
         assert slots[254].material_key == slots[0].material_key
 
-    @pytest.mark.asyncio
     async def test_malformed_report_falls_back_to_the_spools(self, db_session, printer_factory):
         printer = await printer_factory(model="X1C")
         # A colour no tray reports, so a key read off the report would show.
@@ -1494,13 +1250,9 @@ class TestBackupPoolKeys:
         assert slots[0].material_key == "preset:GFA10|color:123456"
         assert slots[1].material_key == "preset:PFUS1|color:123456"
 
-    @pytest.mark.asyncio
     async def test_spoolman_mode_pools_on_what_the_printer_reports(self, db_session, printer_factory):
         """Parity: two Spoolman catalogue entries for the same filament pool when
         the printer reports the trays alike."""
-        from unittest.mock import AsyncMock
-
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
         printer = await printer_factory(model="X1C")
         db_session.add(Settings(key="spoolman_enabled", value="true"))
@@ -1524,16 +1276,14 @@ class TestBackupPoolKeys:
         # Without a report the catalogue entries decide, as before.
         assert without_report[3].material_key != without_report[6].material_key
 
-    @pytest.mark.asyncio
     async def test_demand_and_pool_share_one_read_of_the_report(self, db_session, printer_factory, tmp_path):
         """A status push between keying the demand and building the pool must not
         put a slot's demand in a pool its own grams are missing from."""
-        printer, item = await self._reporter_setup(db_session, printer_factory, tmp_path, b3_preset="GFA10")
-        reads = iter([{6: "first", 3: "first"}, {6: "second", 3: "second"}])
-        with patch("backend.app.services.filament_deficit._live_tray_keys", lambda pid: next(reads)):
-            assert await self._deficit(db_session, printer, item, None) == []
+        printer, item = await self._reporter_setup(db_session, printer_factory, tmp_path, b3_preset="User preset")
+        with patch.object(filament_deficit, "_live_trays", wraps=filament_deficit._live_trays) as read_trays:
+            assert await self._deficit(db_session, printer, item, self.REPORTER_RAW) == []
+        read_trays.assert_called_once_with(printer.id)
 
-    @pytest.mark.asyncio
     async def test_report_stored_as_the_push_wrapper(self, db_session, printer_factory, tmp_path):
         """``raw_data["ams"]`` may also hold the push's ``{"ams": [...]}``."""
         printer, item = await self._reporter_setup(
@@ -1574,16 +1324,12 @@ class TestInventoryEmptyAmsMeasuresFilament:
         patches = TestFilamentDeficitBackupAware._patch_status(
             printer_id=printer.id, backup_on=backup_on, model="A1", raw_data=raw
         )
-        for p in patches:
-            p.start()
-        try:
-            with patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")):
-                return await compute_deficit_for_queue_item(db_session, item, require_known=require_known)
-        finally:
-            for p in patches:
-                p.stop()
+        with (
+            _entered_patches(patches),
+            patch("backend.app.services.filament_deficit.app_settings.base_dir", Path("/")),
+        ):
+            return await compute_deficit_for_queue_item(db_session, item, require_known=require_known)
 
-    @pytest.mark.asyncio
     async def test_a_spool_without_rfid_stays_empty(self, db_session, printer_factory, tmp_path):
         printer, item = await self._setup(db_session, printer_factory, tmp_path)
 
@@ -1591,7 +1337,6 @@ class TestInventoryEmptyAmsMeasuresFilament:
 
         assert [(d.slot_id, d.remaining_grams) for d in deficit] == [(1, 0.0)]
 
-    @pytest.mark.asyncio
     async def test_an_rfid_spool_the_ams_reads_filament_on_is_unknown(self, db_session, printer_factory, tmp_path):
         printer, item = await self._setup(db_session, printer_factory, tmp_path)
         raw = self._raw(self.UUID, 40)
@@ -1601,7 +1346,6 @@ class TestInventoryEmptyAmsMeasuresFilament:
         strict = await self._check(db_session, printer, item, raw, require_known=True)
         assert [(d.slot_id, d.remaining_grams) for d in strict] == [(1, None)]
 
-    @pytest.mark.asyncio
     async def test_an_rfid_spool_the_ams_reads_empty_stays_empty(self, db_session, printer_factory, tmp_path):
         printer, item = await self._setup(db_session, printer_factory, tmp_path)
 
@@ -1609,10 +1353,7 @@ class TestInventoryEmptyAmsMeasuresFilament:
 
         assert [(d.slot_id, d.remaining_grams) for d in deficit] == [(1, 0.0)]
 
-    @pytest.mark.asyncio
     async def test_the_pool_leaves_out_only_the_measured_spool(self, db_session, printer_factory):
-        from backend.app.services.filament_deficit import build_slot_materials
-
         printer = await printer_factory(model="A1")
         for tray_id in (0, 1):
             spool = await _spool(db_session, label_weight=1000, weight_used=1046.0)
@@ -1625,12 +1366,7 @@ class TestInventoryEmptyAmsMeasuresFilament:
         patches = TestFilamentDeficitBackupAware._patch_status(
             printer_id=printer.id, backup_on=True, model="A1", raw_data=raw
         )
-        for p in patches:
-            p.start()
-        try:
+        with _entered_patches(patches):
             slots = await build_slot_materials(db_session, printer.id)
-        finally:
-            for p in patches:
-                p.stop()
 
         assert [(s.tray_id, s.remaining_grams) for s in slots] == [(1, 0.0)]

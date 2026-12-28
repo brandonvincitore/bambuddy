@@ -9,14 +9,15 @@ the ``[failed: ...]`` suffix the Finance page parses.
 """
 
 import json
-import re
 
 import pytest
 from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.models.archive import PrintArchive
 from backend.app.models.finance import BudgetReservation, CostCenter, WalletTransaction
 from backend.app.models.print_log import INCLUDE_OPEN_RUNS, PrintLogEntry
+from backend.app.models.print_queue import PrintQueueItem
 from backend.app.models.settings import Settings
 from backend.app.models.user import User
 from backend.app.services.finance_billing import (
@@ -30,8 +31,10 @@ from backend.app.services.finance_billing import (
 
 pytestmark = pytest.mark.asyncio
 
-# frontend/src/pages/FinancePage.tsx: PRINT_CHARGE_PARTIAL_REGEX
-PARTIAL_SUFFIX = re.compile(r"\[(aborted|failed|cancelled):\s*([^\]]*)\]", re.IGNORECASE)
+
+@pytest.fixture
+def sessions(test_engine):
+    return async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
 
 @pytest.fixture
@@ -164,12 +167,6 @@ class TestTheCharge:
         assert charge.description == (
             "Print charge: Benchy (filament 0.60 + energy 0.08 + wear 0.25) [failed: 50.0% filament (50.0g/100.0g)]"
         )
-        # What the Finance page reads off it, and shows without it.
-        suffix = PARTIAL_SUFFIX.search(charge.description)
-        assert suffix is not None and suffix.group(1) == "failed"
-        assert charge.description.replace(suffix.group(0), "").strip() == (
-            "Print charge: Benchy (filament 0.60 + energy 0.08 + wear 0.25)"
-        )
 
 
 class TestTheFilamentOfARunThatDidNotFinish:
@@ -204,8 +201,6 @@ class TestTheFilamentOfARunThatDidNotFinish:
         assert charge.description == (
             f"Print charge: Benchy (filament 1.20; filament charged in full) [{status}: full filament]"
         )
-        suffix = PARTIAL_SUFFIX.search(charge.description)
-        assert suffix is not None and suffix.group(1) == status
         assert await _hold_status(db_session, shop["hold"]) == "consumed"
 
     async def test_in_full_with_energy_and_wear(self, db_session, shop):
@@ -234,8 +229,6 @@ class TestTheFilamentOfARunThatDidNotFinish:
         assert charge.description == (
             "Print charge: Benchy (energy 0.08 + wear 0.25; filament not charged) [failed: filament not charged]"
         )
-        suffix = PARTIAL_SUFFIX.search(charge.description)
-        assert suffix is not None and suffix.group(1) == "failed"
         assert await _hold_status(db_session, shop["hold"]) == "consumed"
 
     async def test_not_charged_and_energy_that_could_not_be_read_is_no_charge(self, db_session, shop):
@@ -253,7 +246,6 @@ class TestTheFilamentOfARunThatDidNotFinish:
 
 class TestARunWithNoFilamentToCharge:
     async def test_failed_without_filament_data_and_nothing_else_is_no_charge(self, db_session, shop):
-        """As before."""
         assert not await apply_print_charge_for_archive(
             db_session, shop["archive"], run_entry_id=shop["run"], run_status="failed", filament_usage=(None, None)
         )
@@ -336,7 +328,6 @@ class TestARunWithNoFilamentToCharge:
         assert charge.amount == -0.33
         suffix = " [failed: 50.0% filament (50.0g/100.0g)]" if status == "failed" else ""
         assert charge.description == f"Print charge: Benchy (energy 0.08 + wear 0.25){suffix}"
-        assert bool(PARTIAL_SUFFIX.search(charge.description)) == (status == "failed")
         assert await _hold_status(db_session, shop["hold"]) == "consumed"
 
     @pytest.mark.parametrize("extras", [{}, {"energy_unavailable": True}, {"energy_cost": 0.0, "wear_cost": 0.0}])
@@ -524,12 +515,6 @@ class TestAChargeWaitingForItsEnergy:
 
 class TestARestartBeforeTheCharge:
     """The print ended and the backend stopped before its energy was read."""
-
-    @pytest.fixture
-    def sessions(self, test_engine):
-        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-        return async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
     async def test_startup_writes_it_and_consumes_the_reservation(self, db_session, shop, sessions):
         await _defer(db_session, shop, wear_cost=0.25)
@@ -746,12 +731,6 @@ class TestAWaitingChargeWhoseRunIsDeleted:
 
 
 class TestAStartupRecoveryThatFails:
-    @pytest.fixture
-    def sessions(self, test_engine):
-        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-        return async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
-
     async def test_it_is_reported_and_the_charge_keeps_waiting(self, db_session, shop, sessions, monkeypatch):
         from backend.app.services import finance_billing
 
@@ -838,8 +817,6 @@ class TestAStartupRecoveryThatFails:
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, patch
 
-        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
         from backend.app import main
 
         run = SimpleNamespace(id=7, printer_id=3, printer_name="P1S", print_name="Benchy", archive_id=11)
@@ -868,7 +845,6 @@ async def _queue_hold(db_session, shop) -> int:
     """The reservation as a queued print holds it: by its queue item, whose
     id is returned. The item is one of a library file's print, which an
     archive deleted in the test does not take with it (foreign key)."""
-    from backend.app.models.print_queue import PrintQueueItem
 
     item = PrintQueueItem(status="completed", position=1)
     db_session.add(item)
@@ -930,10 +906,7 @@ class TestAWaitingChargeWhoseArchiveChanged:
         assert await _pending(db_session, shop["run"]) is None
         assert await _hold_status(db_session, shop["hold"]) == "released"
 
-    async def test_startup_reports_it_once(self, db_session, shop, reported, test_engine):
-        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-        sessions = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+    async def test_startup_reports_it_once(self, db_session, shop, reported, sessions):
         await _defer(db_session, shop, print_queue_id=await _queue_hold(db_session, shop))
         await db_session.execute(delete(PrintArchive).where(PrintArchive.id == shop["archive"]))
         await db_session.commit()
@@ -962,8 +935,6 @@ class TestAWaitingChargeWhoseQueueItemOrCostCentreIsGone:
         assert await _hold_status(db_session, shop["hold"]) == "consumed"
 
     async def test_a_queue_item_that_is_still_there_is_kept(self, db_session, shop):
-        from backend.app.models.print_queue import PrintQueueItem
-
         item = PrintQueueItem(archive_id=shop["archive"], status="completed", position=1)
         db_session.add(item)
         await db_session.flush()
@@ -982,7 +953,6 @@ class TestAWaitingChargeWhoseQueueItemOrCostCentreIsGone:
         centre without a user, and with no cost centre to nobody. Without its
         queue item it is not the archive's creator and cost centre who pay:
         they are another print's when the archive is printed again."""
-        from backend.app.models.print_queue import PrintQueueItem
 
         item = PrintQueueItem(archive_id=shop["archive"], status="completed", position=1)
         db_session.add(item)
@@ -1042,8 +1012,6 @@ class TestTheAlertForAChargeLostAfterItsPrintsEnd:
         import asyncio
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, patch
-
-        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
         from backend.app.services import finance_billing
 

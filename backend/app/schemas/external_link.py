@@ -5,6 +5,12 @@ from pydantic import BaseModel, Field, field_validator
 from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
 
 
+def _validate_url(value: str | None) -> str | None:
+    if value is not None and not value.startswith(("http://", "https://")):
+        raise ValueError("URL must start with http:// or https://")
+    return value
+
+
 class ExternalLinkBase(BaseModel):
     """Base schema for external links."""
 
@@ -13,13 +19,7 @@ class ExternalLinkBase(BaseModel):
     icon: str = Field(default="link", max_length=50, description="Lucide icon name")
     open_in_new_tab: bool = False
 
-    @field_validator("url")
-    @classmethod
-    def validate_url(cls, v: str) -> str:
-        """Validate URL format."""
-        if not v.startswith(("http://", "https://")):
-            raise ValueError("URL must start with http:// or https://")
-        return v
+    _url = field_validator("url")(_validate_url)
 
 
 class ExternalLinkCreate(ExternalLinkBase):
@@ -38,13 +38,7 @@ class ExternalLinkUpdate(IgnoresNullForRequiredColumns):
     icon: str | None = Field(default=None, max_length=50)
     open_in_new_tab: bool | None = None
 
-    @field_validator("url")
-    @classmethod
-    def validate_url(cls, v: str | None) -> str | None:
-        """Validate URL format."""
-        if v is not None and not v.startswith(("http://", "https://")):
-            raise ValueError("URL must start with http:// or https://")
-        return v
+    _url = field_validator("url")(_validate_url)
 
 
 class ExternalLinkResponse(ExternalLinkBase):
@@ -68,12 +62,7 @@ class ExternalLinkBadgeSet(BaseModel):
     url: str = Field(..., min_length=1, max_length=500, description="The app's address, as the link has it")
     count: int = Field(..., ge=0, le=1_000_000)
 
-    @field_validator("url")
-    @classmethod
-    def validate_url(cls, v: str) -> str:
-        if not v.startswith(("http://", "https://")):
-            raise ValueError("URL must start with http:// or https://")
-        return v
+    _url = field_validator("url")(_validate_url)
 
 
 class ExternalLinkReorder(BaseModel):

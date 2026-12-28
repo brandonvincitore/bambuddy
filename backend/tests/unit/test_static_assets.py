@@ -53,7 +53,6 @@ async def _get(client: AsyncClient, path: str, **headers: str):
 
 
 class TestCompression:
-    @pytest.mark.asyncio
     async def test_bundle_is_gzipped_when_accepted(self, client):
         response, raw = await _get(client, f"/assets/{BUNDLE_NAME}", **{"Accept-Encoding": "gzip, deflate, br"})
 
@@ -65,7 +64,6 @@ class TestCompression:
         assert gzip.decompress(raw) == BUNDLE
         assert "accept-ranges" not in response.headers
 
-    @pytest.mark.asyncio
     async def test_identity_when_gzip_not_accepted(self, client):
         response, raw = await _get(client, f"/assets/{BUNDLE_NAME}", **{"Accept-Encoding": "identity"})
 
@@ -74,21 +72,18 @@ class TestCompression:
         assert response.headers["vary"] == "Accept-Encoding"
         assert raw == BUNDLE
 
-    @pytest.mark.asyncio
     async def test_gzip_q0_is_a_refusal(self, client):
         response, raw = await _get(client, f"/assets/{BUNDLE_NAME}", **{"Accept-Encoding": "gzip;q=0, *"})
 
         assert "content-encoding" not in response.headers
         assert raw == BUNDLE
 
-    @pytest.mark.asyncio
     async def test_variants_carry_different_etags(self, client):
         plain, _ = await _get(client, f"/assets/{BUNDLE_NAME}", **{"Accept-Encoding": "identity"})
         zipped, _ = await _get(client, f"/assets/{BUNDLE_NAME}", **{"Accept-Encoding": "gzip"})
 
         assert plain.headers["etag"] != zipped.headers["etag"]
 
-    @pytest.mark.asyncio
     async def test_gzip_etag_revalidates_to_304(self, client):
         first, _ = await _get(client, f"/assets/{BUNDLE_NAME}", **{"Accept-Encoding": "gzip"})
         again, raw = await _get(
@@ -102,7 +97,6 @@ class TestCompression:
         assert again.headers["etag"] == first.headers["etag"]
         assert again.headers["cache-control"] == IMMUTABLE_CACHE_CONTROL
 
-    @pytest.mark.asyncio
     async def test_range_request_is_served_uncompressed(self, client):
         response, raw = await _get(
             client, f"/assets/{BUNDLE_NAME}", **{"Accept-Encoding": "gzip", "Range": "bytes=0-9"}
@@ -112,7 +106,6 @@ class TestCompression:
         assert "content-encoding" not in response.headers
         assert raw == BUNDLE[:10]
 
-    @pytest.mark.asyncio
     async def test_head_is_not_compressed(self, client):
         response = await client.head(f"/assets/{BUNDLE_NAME}", headers={"Accept-Encoding": "gzip"})
 
@@ -120,7 +113,6 @@ class TestCompression:
         assert "content-encoding" not in response.headers
         assert response.headers["cache-control"] == IMMUTABLE_CACHE_CONTROL
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("name", ["tiny-AbCdEfGh.js", "logo-AbCdEfGh.png", "pdfjs/cmaps/Adobe-Japan1-UCS2.bcmap"])
     async def test_small_or_binary_files_are_not_compressed(self, client, name):
         response, _ = await _get(client, f"/assets/{name}", **{"Accept-Encoding": "gzip"})
@@ -128,7 +120,6 @@ class TestCompression:
         assert response.status_code == 200
         assert "content-encoding" not in response.headers
 
-    @pytest.mark.asyncio
     async def test_compressed_body_is_reused(self, client, monkeypatch):
         calls = []
         real = static_assets._gzip_file
@@ -140,7 +131,6 @@ class TestCompression:
 
         assert len(calls) == 1
 
-    @pytest.mark.asyncio
     async def test_rebuilt_file_is_compressed_again(self, client, assets_dir):
         await _get(client, f"/assets/{BUNDLE_NAME}", **{"Accept-Encoding": "gzip"})
         (assets_dir / BUNDLE_NAME).write_bytes(b"export const answer = 43;\n" * 500)
@@ -151,14 +141,12 @@ class TestCompression:
 
 
 class TestCacheControl:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("name", [BUNDLE_NAME, "index-Dk3mQx9a.css", "logo-AbCdEfGh.png"])
     async def test_hashed_files_are_immutable(self, client, name):
         response, _ = await _get(client, f"/assets/{name}")
 
         assert response.headers["cache-control"] == IMMUTABLE_CACHE_CONTROL
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("name", ["pdfjs/cmaps/Adobe-Japan1-UCS2.bcmap", "pdfjs/wasm.json"])
     async def test_pdfjs_runtime_files_are_revalidated(self, client, name):
         response, _ = await _get(client, f"/assets/{name}", **{"Accept-Encoding": "gzip"})
@@ -166,7 +154,6 @@ class TestCacheControl:
         assert response.status_code == 200
         assert response.headers["cache-control"] == REVALIDATE_CACHE_CONTROL
 
-    @pytest.mark.asyncio
     async def test_identity_304_keeps_cache_control(self, client):
         first, _ = await _get(client, f"/assets/{BUNDLE_NAME}")
         again, _ = await _get(client, f"/assets/{BUNDLE_NAME}", **{"If-None-Match": first.headers["etag"]})
@@ -174,7 +161,6 @@ class TestCacheControl:
         assert again.status_code == 304
         assert again.headers["cache-control"] == IMMUTABLE_CACHE_CONTROL
 
-    @pytest.mark.asyncio
     async def test_missing_old_chunk_is_404_not_html(self, client):
         """A tab still running the previous build asks for chunks the new build
         deleted. It must get a 404 so the frontend can reload, never a page."""

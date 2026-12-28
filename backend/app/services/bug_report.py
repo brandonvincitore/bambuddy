@@ -30,6 +30,13 @@ def _check_rate_limit() -> bool:
     return True
 
 
+async def _record_failure(description: str, error_message: str | None) -> None:
+    async with async_session() as db:
+        report = BugReport(description=description, status="failed", error_message=error_message)
+        db.add(report)
+        await db.commit()
+
+
 async def submit_report(
     description: str,
     reporter_email: str | None,
@@ -68,14 +75,7 @@ async def submit_report(
             if resp.status_code != 200:
                 error_msg = f"Relay returned HTTP {resp.status_code}"
                 logger.error("%s at %s", error_msg, BUG_REPORT_RELAY_URL)
-                async with async_session() as db:
-                    report = BugReport(
-                        description=description,
-                        status="failed",
-                        error_message=error_msg,
-                    )
-                    db.add(report)
-                    await db.commit()
+                await _record_failure(description, error_msg)
                 return {
                     "success": False,
                     "message": "Bug report relay is not available. Please try again later.",
@@ -85,14 +85,7 @@ async def submit_report(
             relay_data = resp.json()
     except Exception:
         logger.exception("Failed to reach bug report relay at %s", BUG_REPORT_RELAY_URL)
-        async with async_session() as db:
-            report = BugReport(
-                description=description,
-                status="failed",
-                error_message="Failed to reach bug report relay",
-            )
-            db.add(report)
-            await db.commit()
+        await _record_failure(description, "Failed to reach bug report relay")
 
         return {
             "success": False,
@@ -102,14 +95,7 @@ async def submit_report(
         }
 
     if not relay_data.get("success"):
-        async with async_session() as db:
-            report = BugReport(
-                description=description,
-                status="failed",
-                error_message=relay_data.get("message", "Relay returned failure"),
-            )
-            db.add(report)
-            await db.commit()
+        await _record_failure(description, relay_data.get("message", "Relay returned failure"))
 
         return {
             "success": False,

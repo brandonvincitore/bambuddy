@@ -117,11 +117,11 @@ async function submitCustom(user: ReturnType<typeof userEvent.setup>, title: str
   await user.click(within(pop).getByRole('button', { name: 'Set' }));
 }
 
-describe('PrintersPage machine controls: temperatures', () => {
-  beforeEach(() => {
-    permissions.denied = new Set();
-  });
+beforeEach(() => {
+  permissions.denied = new Set();
+});
 
+describe('PrintersPage machine controls: temperatures', () => {
   it('bed popover: custom 60 -> POST temperature/bed?target=60 for this printer', async () => {
     const user = userEvent.setup();
     const sent = setup('X1C');
@@ -165,10 +165,6 @@ describe('PrintersPage machine controls: temperatures', () => {
 });
 
 describe('PrintersPage machine controls: fans', () => {
-  beforeEach(() => {
-    permissions.denied = new Set();
-  });
-
   it.each([
     ['Part Cooling Fan', 'part', '70'],
     ['Auxiliary Fan', 'aux', '30'],
@@ -185,10 +181,6 @@ describe('PrintersPage machine controls: fans', () => {
 });
 
 describe('PrintersPage machine controls: light and airduct', () => {
-  beforeEach(() => {
-    permissions.denied = new Set();
-  });
-
   it('chamber light toggle sends on=true when the light is off', async () => {
     const user = userEvent.setup();
     const sent = setup('X1C', { chamber_light: false });
@@ -256,10 +248,6 @@ describe('PrintersPage machine controls: light and airduct', () => {
 });
 
 describe('PrintersPage machine controls: movement', () => {
-  beforeEach(() => {
-    permissions.denied = new Set();
-  });
-
   it.each([
     ['Move Y forward', { x: '0', y: '10' }],
     ['Move Y back', { x: '0', y: '-10' }],
@@ -317,10 +305,6 @@ describe('PrintersPage machine controls: movement', () => {
 });
 
 describe('PrintersPage machine controls: H2D extruder selection', () => {
-  beforeEach(() => {
-    permissions.denied = new Set();
-  });
-
   const dualStatus = (active: number) => ({
     temperatures: { nozzle: 25, nozzle_2: 25, bed: 25, chamber: 25 },
     active_extruder: active,

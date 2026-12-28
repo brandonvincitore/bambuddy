@@ -12,7 +12,6 @@ import pytest
 from httpx import AsyncClient
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_smart_plug(async_client: AsyncClient, smart_plug_factory, db_session):
     plug = await smart_plug_factory(username="admin", controls_printer_power=False)
@@ -26,7 +25,6 @@ async def test_smart_plug(async_client: AsyncClient, smart_plug_factory, db_sess
     assert cleared.json()["username"] is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_printer(async_client: AsyncClient, printer_factory, db_session):
     printer = await printer_factory(location="Shelf")
@@ -40,7 +38,6 @@ async def test_printer(async_client: AsyncClient, printer_factory, db_session):
     assert cleared.json()["location"] is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_archive(async_client: AsyncClient, printer_factory, archive_factory, db_session):
     printer = await printer_factory()
@@ -55,7 +52,6 @@ async def test_archive(async_client: AsyncClient, printer_factory, archive_facto
     assert cleared.json()["notes"] is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_notification_provider(async_client: AsyncClient, notification_provider_factory, db_session):
     provider = await notification_provider_factory(name="Phone")
@@ -77,7 +73,6 @@ async def _queue_item(db_session, printer_factory, archive_factory):
     return item
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_queue_item(async_client: AsyncClient, printer_factory, archive_factory, db_session):
     item = await _queue_item(db_session, printer_factory, archive_factory)
@@ -88,7 +83,6 @@ async def test_queue_item(async_client: AsyncClient, printer_factory, archive_fa
     assert kept.json()["bed_levelling"] == "off"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_queue_bulk_update(async_client: AsyncClient, printer_factory, archive_factory, db_session):
     item = await _queue_item(db_session, printer_factory, archive_factory)
@@ -103,7 +97,6 @@ async def test_queue_bulk_update(async_client: AsyncClient, printer_factory, arc
     assert item.flow_cali == "auto"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_github_backup_config(async_client: AsyncClient, db_session):
     from backend.app.models.github_backup import GitHubBackupConfig
@@ -117,7 +110,6 @@ async def test_github_backup_config(async_client: AsyncClient, db_session):
     assert kept.json()["provider"] == "github"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_null_next_to_a_real_change_does_not_block_it(async_client: AsyncClient, db_session):
     """On the routes that already skipped a null (projects among them) the rest

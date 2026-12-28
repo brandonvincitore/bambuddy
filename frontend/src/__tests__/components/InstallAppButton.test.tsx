@@ -28,14 +28,6 @@ describe('InstallAppButton', () => {
     expect(screen.queryByRole('button', INSTALL_BUTTON)).toBeNull();
   });
 
-  it('shows the install button once beforeinstallprompt fires', async () => {
-    render(<InstallAppButton />);
-    await act(async () => {
-      window.dispatchEvent(makeInstallPromptEvent('accepted'));
-    });
-    expect(await screen.findByRole('button', INSTALL_BUTTON)).toBeInTheDocument();
-  });
-
   it('fires the captured prompt on click and hides itself afterwards', async () => {
     const user = userEvent.setup();
     const event = makeInstallPromptEvent('accepted');

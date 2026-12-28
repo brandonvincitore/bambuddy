@@ -432,6 +432,25 @@ def _validate_group_mapping(v: dict[str, str]) -> dict[str, str]:
     return cleaned
 
 
+def _validate_oidc_https_url(v: str | None, field_name: str) -> str | None:
+    if v is None:
+        return v
+    if not v.startswith("https://"):
+        raise ValueError(f"{field_name} must start with https://")
+
+    # Lazy import keeps the schema's dependencies out of route initialization.
+    from backend.app.api.routes._oidc_helpers import assert_safe_public_https_url
+
+    try:
+        assert_safe_public_https_url(v)
+    except ValueError as exc:
+        if field_name == "issuer_url":
+            # The runtime guard names the icon URL in its errors.
+            raise ValueError(str(exc).replace("icon URL", field_name)) from exc
+        raise ValueError(f"{field_name}: {exc}") from exc
+    return v
+
+
 def _validate_icon_url(v: str | None) -> str | None:
     """Reject non-HTTPS icon URLs and SSRF-unsafe hosts.
 
@@ -442,26 +461,8 @@ def _validate_icon_url(v: str | None) -> str | None:
     | is_link_local`` while the runtime additionally rejected numeric-
     encoded IPs, cloud-metadata endpoints, multicast, unspecified, and
     IPv4-mapped IPv6.
-
-    Lazy-imported because ``_oidc_helpers`` lives under ``api/routes/``
-    and schemas avoid top-level imports from that layer (matches the
-    existing pattern in ``_validate_issuer_url`` which lazy-imports
-    ``ipaddress``).
     """
-    if v is None:
-        return v
-    if not v.startswith("https://"):
-        # Surface the same wording the runtime guard would use, but pre-
-        # checked here so the user-facing error doesn't depend on the
-        # runtime call path.
-        raise ValueError("icon_url must start with https://")
-    from backend.app.api.routes._oidc_helpers import assert_safe_public_https_url
-
-    try:
-        assert_safe_public_https_url(v)
-    except ValueError as exc:
-        raise ValueError(f"icon_url: {exc}") from exc
-    return v
+    return _validate_oidc_https_url(v, "icon_url")
 
 
 def _validate_issuer_url(v: str | None) -> str | None:
@@ -479,24 +480,8 @@ def _validate_issuer_url(v: str | None) -> str | None:
     (``https://[::ffff:127.0.0.1]/``), multicast and unspecified addresses
     able to express a target the policy meant to forbid. The guard's
     docstring already claimed the two were consistent; now they are.
-
-    Lazy-imported because ``_oidc_helpers`` lives under ``api/routes/`` and
-    schemas avoid top-level imports from that layer.
     """
-    if v is None:
-        return v
-    if not v.startswith("https://"):
-        raise ValueError("issuer_url must start with https://")
-    from backend.app.api.routes._oidc_helpers import assert_safe_public_https_url
-
-    try:
-        assert_safe_public_https_url(v)
-    except ValueError as exc:
-        # The guard's messages say "icon URL" — rewrite for this field so the
-        # user sees the setting they actually submitted.
-        detail = str(exc).replace("icon URL", "issuer_url")
-        raise ValueError(detail) from exc
-    return v
+    return _validate_oidc_https_url(v, "issuer_url")
 
 
 def _validate_scopes(v: str | None) -> str | None:

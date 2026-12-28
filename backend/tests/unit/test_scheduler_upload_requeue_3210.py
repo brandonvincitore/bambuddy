@@ -28,7 +28,6 @@ import pytest
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-import backend.app.models  # noqa: F401 - populate Base.metadata
 import backend.app.services.archive as archive_module
 import backend.app.services.print_scheduler as scheduler_module
 from backend.app.core.database import Base, _set_sqlite_pragmas
@@ -139,12 +138,8 @@ async def _scheduler(
     failed_notify = AsyncMock()
     waiting_notify = waiting_notify or AsyncMock()
 
-    def _real_spawn(coro, *, name=None):
-        return asyncio.create_task(coro, name=name)
-
     patches = [
         patch.object(scheduler_module.settings, "base_dir", ctx.base_dir),
-        patch.object(archive_module.settings, "base_dir", ctx.base_dir),
         patch.object(archive_module.settings, "archive_dir", ctx.base_dir / "archive"),
         patch("backend.app.services.print_scheduler.async_session", ctx.session_maker),
         patch("backend.app.core.database.async_session", ctx.session_maker),
@@ -166,7 +161,7 @@ async def _scheduler(
             AsyncMock(return_value=(False, 0, 0, 1.0)),
         ),
         patch("backend.app.services.print_scheduler.cache_3mf_download", MagicMock()),
-        patch("backend.app.services.print_scheduler.spawn_background_task", _real_spawn),
+        patch("backend.app.services.print_scheduler.spawn_background_task", asyncio.create_task),
         patch("backend.app.services.notification_service.notification_service.on_queue_job_started", AsyncMock()),
         patch("backend.app.services.notification_service.notification_service.on_queue_job_failed", failed_notify),
         patch("backend.app.services.notification_service.notification_service.on_queue_job_assigned", AsyncMock()),
@@ -203,7 +198,6 @@ HANDSHAKE = FtpFailure(FtpFailureKind.HANDSHAKE, "WRONG_VERSION_NUMBER (printer 
 # What one failed upload does to its item
 # ---------------------------------------------------------------------------
 class TestOneFailedUpload:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "kind",
         [
@@ -230,7 +224,6 @@ class TestOneFailedUpload:
         scheduler.failed_notify.assert_not_awaited()
         assert farm.ids.refusing in scheduler._upload_backoff
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "failure",
         [
@@ -258,7 +251,6 @@ class TestOneFailedUpload:
         scheduler.failed_notify.assert_awaited_once()
         assert farm.ids.refusing not in scheduler._upload_backoff
 
-    @pytest.mark.asyncio
     async def test_an_upload_that_overran_its_deadline_still_fails(self, farm):
         """A link too slow to finish would be just as slow next time (#2529)."""
         item_id = await farm.add_item(printer_id=farm.ids.refusing)
@@ -272,7 +264,6 @@ class TestOneFailedUpload:
 
         assert (await _item(farm, item_id)).status == "failed"
 
-    @pytest.mark.asyncio
     async def test_a_cancel_during_the_upload_is_not_undone(self, farm):
         """The row is never written back to pending, so a cancel that won stays won."""
         item_id = await farm.add_item(printer_id=farm.ids.refusing)
@@ -295,7 +286,6 @@ class TestOneFailedUpload:
 # The report: a refusing printer must not drain the queue
 # ---------------------------------------------------------------------------
 class TestTheQueueIsNotDrained:
-    @pytest.mark.asyncio
     async def test_any_model_items_stop_going_to_the_refusing_printer(self, farm):
         """#3210's shape: "any P2S" items, one P2S refusing every upload.
 
@@ -321,7 +311,6 @@ class TestTheQueueIsNotDrained:
         waiting = [i for i in items if i.status == "pending" and i.printer_id is None]
         assert len(waiting) == 4, "the rest stay unassigned, free for any printer that comes free"
 
-    @pytest.mark.asyncio
     async def test_the_item_kept_on_the_printer_says_why(self, farm):
         item_id = await farm.add_item(printer_id=farm.ids.refusing)
         upload = _upload_refused_by(REFUSING_IP, HANDSHAKE)
@@ -336,7 +325,6 @@ class TestTheQueueIsNotDrained:
         assert item.status == "pending"
         assert item.waiting_reason == "P2S-8 is not accepting files — Bambuddy will retry automatically"
 
-    @pytest.mark.asyncio
     async def test_the_printer_is_tried_again_once_the_backoff_ends(self, farm):
         item_id = await farm.add_item(printer_id=farm.ids.refusing)
         scheduler = PrintScheduler()
@@ -379,7 +367,6 @@ async def _finish(ctx, scheduler: PrintScheduler, item_id: int) -> None:
 
 
 class TestAPrinterThatStaysBroken:
-    @pytest.mark.asyncio
     async def test_each_refusal_in_a_row_doubles_the_wait_up_to_the_cap(self, farm):
         """#3210's printer refused for about 40 hours.
 
@@ -402,7 +389,6 @@ class TestAPrinterThatStaysBroken:
         assert expected[-1] == UPLOAD_FAILURE_BACKOFF_MAX_SECONDS
         assert waits == [pytest.approx(w, abs=5) for w in expected]
 
-    @pytest.mark.asyncio
     async def test_a_successful_upload_resets_the_wait(self, farm):
         first = await farm.add_item(printer_id=farm.ids.refusing)
         refused = _upload_refused_by(REFUSING_IP, HANDSHAKE)
@@ -423,7 +409,6 @@ class TestAPrinterThatStaysBroken:
             await scheduler.check_queue()
         assert _remaining(scheduler, farm.ids.refusing) == pytest.approx(UPLOAD_FAILURE_BACKOFF_SECONDS, abs=5)
 
-    @pytest.mark.asyncio
     async def test_one_outage_sends_one_waiting_notification(self, farm):
         """Every retry clears the waiting reason and the next refusal sets it again.
 
@@ -447,7 +432,6 @@ class TestAPrinterThatStaysBroken:
         assert waiting.await_count == 1
         assert "not accepting files" in waiting.await_args.kwargs["waiting_reason"]
 
-    @pytest.mark.asyncio
     async def test_a_new_outage_after_a_recovery_notifies_again(self, farm):
         first = await farm.add_item(printer_id=farm.ids.refusing)
         refused = _upload_refused_by(REFUSING_IP, HANDSHAKE)
@@ -470,7 +454,6 @@ class TestAPrinterThatStaysBroken:
 
         assert waiting.await_count == 2
 
-    @pytest.mark.asyncio
     async def test_keep_warm_does_not_hold_a_bed_for_a_printer_in_backoff(self, farm):
         """There is no print coming to keep the bed warm for.
 
@@ -550,7 +533,6 @@ def _counting(upload):
 
 
 class TestARefusedCard:
-    @pytest.mark.asyncio
     async def test_jobs_pinned_to_the_printer_wait_instead_of_failing_one_by_one(self, farm):
         """#3409's shape: an H2D with an unusable USB stick, seven jobs failed within an hour."""
         ids = [await farm.add_item(printer_id=farm.ids.refusing) for _ in range(4)]
@@ -568,7 +550,6 @@ class TestARefusedCard:
             "P2S-8 refused to store the file — check its SD card or USB drive. Bambuddy will retry automatically"
         )
 
-    @pytest.mark.asyncio
     async def test_a_wrong_access_code_says_where_to_fix_it(self, farm):
         item_id = await farm.add_item(printer_id=farm.ids.refusing)
         upload = _upload_refused_by(REFUSING_IP, AUTH)
@@ -582,7 +563,6 @@ class TestARefusedCard:
         assert item.status == "pending"
         assert "access code on the Printers page" in item.waiting_reason
 
-    @pytest.mark.asyncio
     async def test_the_job_is_sent_once_the_card_is_back(self, farm):
         item_id = await farm.add_item(printer_id=farm.ids.refusing)
         scheduler = PrintScheduler()
@@ -598,9 +578,7 @@ class TestARefusedCard:
 
 
 class TestAnyModelJobsMoveOn:
-    @pytest.mark.asyncio
     async def test_the_job_goes_to_another_printer_of_the_model(self, farm):
-        """ "Any H2D" means any: the refused job should not wait for the broken one."""
         item_id = await farm.add_item(target_model="P2S")
         upload = _upload_refused_by(REFUSING_IP, STORAGE)
         scheduler = PrintScheduler()
@@ -619,7 +597,6 @@ class TestAnyModelJobsMoveOn:
         assert item.status == "printing"
         assert item.printer_id == farm.ids.healthy
 
-    @pytest.mark.asyncio
     async def test_what_the_job_carries_for_any_printer_stays(self, farm):
         """Only the assignment goes; the next model assignment sorts out the rest, as for every model job."""
         item_id = await farm.add_item(target_model="P2S")
@@ -639,7 +616,6 @@ class TestAnyModelJobsMoveOn:
         assert item.nozzle_rack_choice == '{"0": 1}'
         assert item.nozzle_mapping == "[0, 1]"
 
-    @pytest.mark.asyncio
     async def test_the_released_job_says_why_rather_than_busy(self, farm):
         """With the refusing printer in backoff, "Busy: P2S-8" would read as printing."""
         item_id = await farm.add_item(target_model="P2S")
@@ -658,26 +634,6 @@ class TestAnyModelJobsMoveOn:
         )
         assert waiting.await_count == 1, "the refusal said it already; the row's reason adds nothing new"
 
-    @pytest.mark.asyncio
-    async def test_a_cancel_during_the_upload_is_not_undone(self, farm):
-        item_id = await farm.add_item(target_model="P2S")
-
-        async def upload(ip_address, *_args, **kwargs):
-            async with farm.session_maker() as other:
-                row = await other.get(PrintQueueItem, item_id)
-                row.status = "cancelled"
-                await other.commit()
-            kwargs["failure"].failure = STORAGE
-            return False
-
-        async with _scheduler(farm, upload, busy={farm.ids.healthy}) as scheduler:
-            await scheduler.check_queue()
-
-        item = await _item(farm, item_id)
-        assert item.status == "cancelled"
-        assert item.printer_id == farm.ids.refusing, "a cancelled row is left as the cancel wrote it"
-
-    @pytest.mark.asyncio
     async def test_a_released_job_still_says_why_once(self, farm):
         """Nothing waits on the printer to carry the notification, so the refusal sends it."""
         await farm.add_item(target_model="P2S")
@@ -697,7 +653,6 @@ class TestAnyModelJobsMoveOn:
 
 
 class TestNotifyingARun:
-    @pytest.mark.asyncio
     async def test_a_run_that_turns_into_a_card_problem_says_so(self, farm):
         """ "Will retry automatically" asks nothing of anyone; a refused card does."""
         await farm.add_item(printer_id=farm.ids.refusing)
@@ -716,7 +671,6 @@ class TestNotifyingARun:
         assert "not accepting files" in reasons[0]
         assert "SD card or USB drive" in reasons[1]
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("target_model", [None, "P2S"], ids=["pinned", "any_model"])
     async def test_a_job_cancelled_during_the_upload_sends_none(self, farm, target_model):
         item_id = await farm.add_item(
@@ -737,10 +691,12 @@ class TestNotifyingARun:
 
         waiting.assert_not_awaited()
         assert farm.ids.refusing in scheduler._upload_backoff, "the printer still refused"
+        item = await _item(farm, item_id)
+        assert item.status == "cancelled"
+        assert item.printer_id == farm.ids.refusing, "a cancelled row is left as the cancel wrote it"
 
 
 class TestAFileNameNoCardCanHold:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("target_model", [None, "P2S"], ids=["pinned", "any_model"])
     async def test_its_553_fails_the_job_and_leaves_the_printer_in_service(self, farm, target_model):
         """A ':' is refused by every card on every printer: waiting would block the queue for good."""

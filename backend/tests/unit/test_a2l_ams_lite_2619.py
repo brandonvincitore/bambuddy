@@ -14,8 +14,6 @@ printing physical slot 3.
 import json
 from unittest.mock import MagicMock
 
-import pytest
-
 from backend.app.services.bambu_mqtt import (
     A2L_LITE_GLOBAL_BASE,
     A2L_LITE_NORMALIZED_AMS_ID,
@@ -266,7 +264,6 @@ class TestOutboundTranslation:
         assert client.ams_unload_filament()
         assert _last_payload(client)["ams_id"] == A2L_LITE_PHYSICAL_AMS_ID
 
-    @pytest.mark.asyncio
     async def test_refresh_tray_uses_physical_16(self):
         client = _wired(_client())
         client.state.tray_now = 255  # nothing loaded, so refresh is allowed

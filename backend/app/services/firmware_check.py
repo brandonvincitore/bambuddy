@@ -236,16 +236,10 @@ class FirmwareCheckService:
         in case CF eases the check). status 0 indicates a transport error.
         """
         client = self._get_bambulab_client()
-        if client is not None:
-            try:
-                response = await client.get(url)  # type: ignore[attr-defined]
-            except Exception as e:
-                self._note_unreachable(url, e)
-                return 0, ""
-            self._note_reachable(url)
-            return response.status_code, response.text
+        if client is None:
+            client = self._client
         try:
-            response = await self._client.get(url)
+            response = await client.get(url)  # type: ignore[attr-defined]
         except Exception as e:
             self._note_unreachable(url, e)
             return 0, ""
@@ -253,9 +247,7 @@ class FirmwareCheckService:
         return response.status_code, response.text
 
     def _build_id_cache_path(self) -> Path:
-        cache_dir = _data_dir / "firmware"
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        return cache_dir / "build_id.json"
+        return self._get_firmware_cache_dir() / "build_id.json"
 
     def _load_build_id_from_disk(self) -> tuple[str | None, float]:
         """Load the last-known buildId from disk, returning (build_id, fetched_at)."""
@@ -281,13 +273,9 @@ class FirmwareCheckService:
     async def _get_build_id(self) -> str | None:
         """Fetch the Next.js build ID from Bambu Lab's firmware page.
 
-        Cache layers (fresh → stale → none):
-        1. In-memory (1 hour TTL) — fast path for repeated checks in a session
-        2. Disk-cached buildId (any age) — survives restarts, lets us recover
-           from upstream Cloudflare 403s. The buildId is treated as
-           "probably still valid" because Bambu rebuilds the page only every
-           few weeks; if the JSON fetch later fails, the caller falls back.
-        3. Live fetch from bambulab.com — only when both caches miss
+        Return a fresh in-memory value within its one-hour TTL. Otherwise load
+        the disk cache if memory has no value, then try a live refresh. A cached
+        ID remains available if the refresh fails.
         """
         # 1. In-memory cache (fresh)
         if self._build_id and (time.time() - self._build_id_time) < CACHE_TTL:
@@ -435,7 +423,8 @@ class FirmwareCheckService:
         if not build_id:
             return []
 
-        for attempt in range(2):
+        can_refresh = True
+        while True:
             url = f"{BAMBU_FIRMWARE_BASE}/_next/data/{build_id}/en/support/firmware-download/{api_key}.json"
             status, body = await self._bambulab_get(url)
 
@@ -463,7 +452,8 @@ class FirmwareCheckService:
             # 404 with cached buildId → Bambu rebuilt the page; invalidate
             # and retry once. Other status codes (403, 5xx) are upstream
             # blocks — don't churn.
-            if status == 404 and attempt == 0:
+            if status == 404 and can_refresh:
+                can_refresh = False
                 logger.info("Cached Bambu buildId stale (404), refreshing")
                 self._build_id = None
                 self._build_id_time = 0
@@ -479,8 +469,6 @@ class FirmwareCheckService:
 
             logger.debug("Download-page JSON for %s returned status %s", api_key, status)
             return []
-
-        return []
 
     async def _fetch_from_download_page(self, api_key: str) -> FirmwareVersion | None:
         """Fetch the latest firmware info from Bambu Lab's download page (has download URLs)."""
@@ -526,20 +514,7 @@ class FirmwareCheckService:
         Returns:
             FirmwareVersion if found, None otherwise
         """
-        # Normalize model name
-        model_upper = model.upper().replace(" ", "").replace("-", "")
-
-        # Find the API key for this model
-        api_key = None
-        for model_name, key in MODEL_TO_API_KEY.items():
-            if model_name.upper().replace(" ", "").replace("-", "") == model_upper:
-                api_key = key
-                break
-
-        if not api_key:
-            # Try direct lookup with original model
-            api_key = MODEL_TO_API_KEY.get(model)
-
+        api_key = self._resolve_api_key(model)
         if not api_key:
             logger.debug("Unknown printer model: %s", model)
             return None
@@ -563,7 +538,7 @@ class FirmwareCheckService:
         for name, key in MODEL_TO_API_KEY.items():
             if name.upper().replace(" ", "").replace("-", "") == model_upper:
                 return key
-        return MODEL_TO_API_KEY.get(model)
+        return None
 
     @staticmethod
     def _version_tuple(v: str) -> tuple[int, ...]:
@@ -673,16 +648,8 @@ class FirmwareCheckService:
 
         # Compare versions (format: XX.XX.XX.XX)
         try:
-            current_parts = [int(x) for x in current_version.split(".")]
-            latest_parts = [int(x) for x in latest.version.split(".")]
-
-            # Pad to same length
-            while len(current_parts) < 4:
-                current_parts.append(0)
-            while len(latest_parts) < 4:
-                latest_parts.append(0)
-
-            result["update_available"] = latest_parts > current_parts
+            current_parts = self._version_tuple(current_version)
+            result["update_available"] = self._version_tuple(latest.version) > current_parts
         except (ValueError, AttributeError):
             logger.warning("Could not compare versions: %s vs %s", current_version, latest.version)
 
@@ -724,8 +691,7 @@ class FirmwareCheckService:
         if not target or not target.download_url:
             return None
 
-        url_parts = target.download_url.split("/")
-        filename = url_parts[-1] if url_parts else f"firmware_{model}.bin"
+        filename = target.download_url.rsplit("/", 1)[-1]
 
         return {
             "download_url": target.download_url,
@@ -759,8 +725,7 @@ class FirmwareCheckService:
             return None
 
         # Extract original filename from URL (must preserve for SD card update)
-        url_parts = latest.download_url.split("/")
-        original_filename = url_parts[-1] if url_parts else f"firmware_{model}.bin"
+        original_filename = latest.download_url.rsplit("/", 1)[-1]
 
         # Check if already cached (using original filename so SD card gets the right name)
         cached_path = self._get_firmware_cache_dir() / original_filename

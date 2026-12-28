@@ -26,13 +26,7 @@ async def test_a_grouping_whose_last_job_is_cancelled_is_cancelled(
 ):
     printer = await printer_factory()
     archive = await archive_factory(printer.id)
-    ids = [
-        (await async_client.post("/api/v1/queue/", json={"printer_id": printer.id, "archive_id": archive.id})).json()[
-            "id"
-        ]
-        for _ in range(2)
-    ]
-    grouping = (await async_client.post("/api/v1/queue/batches", json={"name": "G", "item_ids": ids})).json()
+    grouping, ids = await _grouping(async_client, printer.id, archive.id)
 
     for item_id in ids:
         assert (await async_client.post(f"/api/v1/queue/{item_id}/cancel")).status_code == 200

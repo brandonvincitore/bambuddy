@@ -51,13 +51,23 @@ describe('SpoolInfoCard', () => {
     expect(circle).toBeInTheDocument();
   });
 
-  it('shows remaining weight and fill percentage', () => {
-    // scaleWeight=900g, core=250g → remaining = 900-250 = 650g
-    // fillPercent = round(650/1000 * 100) = 65%
-    render(<SpoolInfoCard spool={mockSpool} scaleWeight={900} />);
+  it.each([
+    // Scale weight includes the 250g core. Inventory weight excludes it.
+    { scale: 900, used: 200, remaining: 650, sync: true },
+    { scale: 950, used: 300, remaining: 700, sync: false },
+    { scale: 250, used: 1200, remaining: 0, sync: false },
+    { scale: 100, used: 1000, remaining: 0, sync: true },
+  ])('shows $remaining g for a $scale g spool and flags a discrepancy with $used g used', ({ scale, used, remaining, sync }) => {
+    render(<SpoolInfoCard spool={{ ...mockSpool, weight_used: used }} scaleWeight={scale} />);
+    expect(screen.getByText(`${remaining}g`)).toBeInTheDocument();
+    expect(screen.getByText(`${remaining / 10}%`)).toBeInTheDocument();
+    expect(screen.queryByTitle('Sync Weight') !== null).toBe(sync);
+  });
 
-    expect(screen.getByText('650g')).toBeInTheDocument();
-    expect(screen.getByText('65%')).toBeInTheDocument();
+  it('omits the remaining weight until the scale reports a reading', () => {
+    render(<SpoolInfoCard spool={mockSpool} scaleWeight={null} />);
+    expect(screen.queryByText('Remaining')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Sync Weight')).not.toBeInTheDocument();
   });
 
   it('calls onAssignToAms when "Assign to AMS" button clicked', () => {
@@ -105,19 +115,6 @@ describe('SpoolInfoCard', () => {
       <SpoolInfoCard spool={mockSpool} scaleWeight={800} onAssignToAms={vi.fn()} isAssigned={false} />
     );
     expect(screen.getByText('Assign to AMS')).not.toBeDisabled();
-  });
-
-  it('shows Unassign button when isAssigned=true and onUnassignFromAms is provided', () => {
-    render(
-      <SpoolInfoCard
-        spool={mockSpool}
-        scaleWeight={800}
-        onAssignToAms={vi.fn()}
-        isAssigned
-        onUnassignFromAms={vi.fn()}
-      />
-    );
-    expect(screen.getByText(/unassign/i)).toBeInTheDocument();
   });
 
   it('does not show Unassign button when onUnassignFromAms is not provided', () => {

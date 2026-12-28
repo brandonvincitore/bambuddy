@@ -1,4 +1,3 @@
-import asyncio
 import json
 
 import requests
@@ -42,15 +41,13 @@ HMS_ID_TO_ACTION_NAME_MAP: dict[int, str] = {
 }
 
 
-async def main():
-    error_to_action_map: dict[str, list[str]] = {}
+def main():
     # get the json response from the url
     response = requests.get(HMS_REQUEST_URL)
     if response.status_code == 200:
         data = response.json()
         ready_data = {}
         for item in data["data"]:
-            # error_code = item["ecode"][:4] + "_" + item["ecode"][4:]
             mapped_actions = []
             for hms_id in item["actions"]:
                 if hms_id not in HMS_ID_TO_ACTION_NAME_MAP:
@@ -61,21 +58,11 @@ async def main():
             if item["device"] not in ready_data:
                 ready_data[item["device"]] = {}
             ready_data[item["device"]][item["ecode"]] = mapped_actions
-            # ready_data.append(
-            #     {
-            #         "ecode": item["ecode"],
-            #         "actions": mapped_actions,
-            #         "device": item["device"],
-            #     }
-            # )
         with open(HMS_ACTIONS_JSON_PATH, "w") as f:
             json.dump(ready_data, f, indent=4)
     else:
         print("Failed to fetch data")
-    print(error_to_action_map)
-
-    # autogenerate
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()

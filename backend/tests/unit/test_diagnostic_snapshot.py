@@ -9,10 +9,9 @@ The helper has three hard requirements:
 - Bounded total runtime — concurrent gather caps wall-clock to the slowest probe.
 """
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
-
-import pytest
 
 from backend.app.services.diagnostic_snapshot import collect_diagnostic_snapshot
 
@@ -24,13 +23,10 @@ def _make_db_with_printers_and_vps(printers: list, vps: list):
     vps_result = MagicMock()
     vps_result.scalars.return_value.all.return_value = vps
     db = MagicMock()
-    # Two execute calls — printer query, then VP query (order matches the
-    # helper). side_effect cycles through the queue.
     db.execute = AsyncMock(side_effect=[printers_result, vps_result])
     return db
 
 
-@pytest.mark.asyncio
 async def test_snapshot_always_returns_three_top_level_keys_when_empty():
     """No printers, no VPs — still get the three keys (empty lists, empty
     log-health). Callers downstream rely on the shape being stable."""
@@ -46,7 +42,6 @@ async def test_snapshot_always_returns_three_top_level_keys_when_empty():
     assert out["log_health"] == {"findings": []}
 
 
-@pytest.mark.asyncio
 async def test_snapshot_runs_diagnostic_per_active_printer():
     """Each active printer gets a connection check; each enabled VP gets a
     setup check. Result list length matches the input lists."""
@@ -89,7 +84,6 @@ async def test_snapshot_runs_diagnostic_per_active_printer():
     assert "result" in out["vp_diagnostics"][0]
 
 
-@pytest.mark.asyncio
 async def test_snapshot_fails_soft_when_single_printer_diagnostic_raises():
     """A crash inside one printer's diagnostic emits an error marker for that
     printer, but the snapshot's other sections still complete. This is the
@@ -129,7 +123,6 @@ async def test_snapshot_fails_soft_when_single_printer_diagnostic_raises():
     assert out["log_health"] == {"findings": []}
 
 
-@pytest.mark.asyncio
 async def test_snapshot_emits_timed_out_marker_when_probe_exceeds_cap():
     """If a single probe stalls past the per-diagnostic timeout, the entry
     is marked `timed_out` rather than blocking the whole snapshot. Patch
@@ -138,8 +131,6 @@ async def test_snapshot_emits_timed_out_marker_when_probe_exceeds_cap():
     db = _make_db_with_printers_and_vps(printers, [])
 
     async def slow_diag(*a, **k):
-        import asyncio
-
         await asyncio.sleep(5)  # well past the patched cap below
         return SimpleNamespace(model_dump=lambda: {})
 
@@ -156,10 +147,12 @@ async def test_snapshot_emits_timed_out_marker_when_probe_exceeds_cap():
         out = await collect_diagnostic_snapshot(db)
 
     assert len(out["connection_diagnostics"]) == 1
-    assert out["connection_diagnostics"][0]["error"] == "timed_out"
+    entry = out["connection_diagnostics"][0]
+    assert entry["error"] == "timed_out"
+    assert entry["stalled_in"] is None
+    assert entry["checks"] == []
 
 
-@pytest.mark.asyncio
 async def test_timed_out_entry_names_the_stalled_step_and_keeps_finished_checks():
     """#3164: every printer of a 14-printer farm came back as a bare
     `timed_out`, so the bundle could not say which step hung. The real
@@ -209,34 +202,6 @@ async def test_timed_out_entry_names_the_stalled_step_and_keeps_finished_checks(
     assert "subnet" not in finished
 
 
-@pytest.mark.asyncio
-async def test_timed_out_entry_without_progress_still_has_the_marker():
-    """A diagnostic that hangs before recording anything still yields the
-    marker with an empty check list rather than a KeyError."""
-    printers = [SimpleNamespace(id=1, name="slow", ip_address="1.1.1.1", serial_number="s", access_code="a")]
-    db = _make_db_with_printers_and_vps(printers, [])
-
-    async def hang(*a, **k):
-        import asyncio
-
-        await asyncio.sleep(5)
-
-    with (
-        patch("backend.app.services.printer_diagnostic.run_connection_diagnostic", new=AsyncMock(side_effect=hang)),
-        patch("backend.app.services.diagnostic_snapshot._PER_DIAGNOSTIC_TIMEOUT_SECONDS", 0.05),
-        patch(
-            "backend.app.services.diagnostic_snapshot._run_log_health",
-            new=AsyncMock(return_value={"findings": []}),
-        ),
-    ):
-        out = await collect_diagnostic_snapshot(db)
-
-    entry = out["connection_diagnostics"][0]
-    assert entry["stalled_in"] is None
-    assert entry["checks"] == []
-
-
-@pytest.mark.asyncio
 async def test_snapshot_masks_ip_addresses_in_all_diagnostic_fields():
     """The diagnostic schemas embed raw IPv4 in three places — the top-level
     ``PrinterDiagnosticResult.ip_address``, the network-mode check's
@@ -326,7 +291,6 @@ async def test_snapshot_masks_ip_addresses_in_all_diagnostic_fields():
     assert raw_ipv4 is None, f"raw IPv4 leaked into snapshot: {raw_ipv4.group()}"
 
 
-@pytest.mark.asyncio
 async def test_snapshot_runs_probes_concurrently_not_sequentially():
     """Total wall-clock for N printers should be O(slowest), not O(sum) —
     this is what makes the feature usable on a fleet. Set each probe to
@@ -343,8 +307,6 @@ async def test_snapshot_runs_probes_concurrently_not_sequentially():
     db = _make_db_with_printers_and_vps(printers, [])
 
     async def slow_diag(*a, **k):
-        import asyncio
-
         await asyncio.sleep(0.2)
         return SimpleNamespace(model_dump=lambda: {"ok": True})
 

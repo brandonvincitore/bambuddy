@@ -13,7 +13,7 @@ import io
 import os
 import shutil
 import socket
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -191,3 +191,35 @@ def distinct_surface_tones():
         return int((counts / counts.sum() >= min_share).sum())
 
     return _count
+
+
+@pytest.fixture
+def ha_settings():
+    with patch(
+        "backend.app.api.routes.settings.get_homeassistant_settings",
+        new_callable=AsyncMock,
+        return_value={"ha_url": "http://ha.local:8123", "ha_token": "tok", "ha_enabled": True},
+    ):
+        yield
+
+
+@pytest.fixture
+def track_sessions():
+    """Wrap a session factory with an open-session count for HTTP assertions."""
+
+    def wrap(factory):
+        class TrackedSession:
+            open_count = 0
+
+            async def __aenter__(self):
+                TrackedSession.open_count += 1
+                self.db = factory()
+                return await self.db.__aenter__()
+
+            async def __aexit__(self, *args):
+                await self.db.__aexit__(*args)
+                TrackedSession.open_count -= 1
+
+        return TrackedSession
+
+    return wrap

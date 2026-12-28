@@ -241,6 +241,23 @@ async def _announce(db: AsyncSession, printer_id: int, ams_id: int, tray_id: int
         logger.warning("Slot AMS%d-T%d preset change not announced: %s", ams_id, tray_id, exc)
 
 
+async def _record_preset_result(
+    db: AsyncSession,
+    key: tuple[int, int, int],
+    sent: bool,
+    sent_idx: str,
+    preset_id: str | None,
+    spool_label: str,
+) -> bool:
+    _sent(key, sent, sent_idx)
+    if sent:
+        await _announce(db, *key)
+        logger.info(
+            "%s: its own preset %s applied over the tag's profile on printer %d AMS%d-T%d", spool_label, preset_id, *key
+        )
+    return sent
+
+
 async def apply_internal_spool_preset(
     db: AsyncSession,
     *,
@@ -301,18 +318,7 @@ async def apply_internal_spool_preset(
     except Exception as exc:
         logger.warning("Spool %s preset not applied over the tag on AMS%d-T%d: %s", spool.id, ams_id, tray_id, exc)
         return False
-    _sent(key, bool(sent), sent_idx)
-    if sent:
-        await _announce(db, printer_id, ams_id, tray_id)
-        logger.info(
-            "Spool %d: its own preset %s applied over the tag's profile on printer %d AMS%d-T%d",
-            spool.id,
-            preset[0],
-            printer_id,
-            ams_id,
-            tray_id,
-        )
-    return bool(sent)
+    return await _record_preset_result(db, key, bool(sent), sent_idx, preset[0], f"Spool {spool.id}")
 
 
 async def apply_spoolman_spool_preset(
@@ -378,15 +384,4 @@ async def apply_spoolman_spool_preset(
             "Spoolman spool %s preset not applied over the tag on AMS%d-T%d: %s", spool_id, ams_id, tray_id, exc
         )
         return False
-    _sent(key, bool(sent), sent_idx)
-    if sent:
-        await _announce(db, printer_id, ams_id, tray_id)
-        logger.info(
-            "Spoolman spool %s: its own preset %s applied over the tag's profile on printer %d AMS%d-T%d",
-            spool_id,
-            preset[0],
-            printer_id,
-            ams_id,
-            tray_id,
-        )
-    return bool(sent)
+    return await _record_preset_result(db, key, bool(sent), sent_idx, preset[0], f"Spoolman spool {spool_id}")

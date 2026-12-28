@@ -19,12 +19,13 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from backend.app.models.printer import Printer
+
 
 async def _build_db_with_printer(*, runtime_seconds: int, last_runtime_update: datetime | None):
     """Spin up an in-memory DB with one active printer in the requested state."""
     import backend.app.models  # noqa: F401  -- register all models on Base.metadata
     from backend.app.core.database import Base
-    from backend.app.models.printer import Printer
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
@@ -85,31 +86,27 @@ async def _run_one_iteration(session_maker, state_value: str):
         await app_main.track_printer_runtime()
 
 
-@pytest.mark.asyncio
-async def test_pause_state_does_not_accumulate_runtime():
-    """PAUSE must NOT add to runtime_seconds — paused = no motion = no wear (#1521)."""
+@pytest.mark.parametrize(("state", "elapsed_seconds"), [("PAUSE", 300), ("FINISH", 3600)])
+async def test_inactive_state_does_not_accumulate_runtime(state, elapsed_seconds):
+    """Paused printers accrue no wear. Returning to RUNNING must not back-bill inactive time (#1521)."""
     seeded_runtime = 1000  # 1000s already accumulated
-    seeded_last_update = datetime.now(timezone.utc) - timedelta(seconds=300)  # 5min ago
+    seeded_last_update = datetime.now(timezone.utc) - timedelta(seconds=elapsed_seconds)
     engine, session_maker = await _build_db_with_printer(
         runtime_seconds=seeded_runtime, last_runtime_update=seeded_last_update
     )
 
-    await _run_one_iteration(session_maker, state_value="PAUSE")
-
-    from backend.app.models.printer import Printer
+    await _run_one_iteration(session_maker, state_value=state)
 
     async with session_maker() as db:
         row = (await db.execute(select(Printer).where(Printer.id == 1))).scalar_one()
-        # Runtime counter unchanged — the 5 minutes paused contributed nothing.
         assert row.runtime_seconds == seeded_runtime
         # last_runtime_update cleared on the non-running branch so the next
-        # transition to RUNNING starts fresh and doesn't back-bill paused time.
+        # transition to RUNNING starts fresh and doesn't back-bill inactive time.
         assert row.last_runtime_update is None
 
     await engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_running_state_still_accumulates_runtime():
     """RUNNING must continue to accumulate — the bug was scope, not the whole feature."""
     seeded_runtime = 1000
@@ -120,36 +117,12 @@ async def test_running_state_still_accumulates_runtime():
 
     await _run_one_iteration(session_maker, state_value="RUNNING")
 
-    from backend.app.models.printer import Printer
-
     async with session_maker() as db:
         row = (await db.execute(select(Printer).where(Printer.id == 1))).scalar_one()
         # Wall-clock elapsed since seeded_last_update should now be added.
         # Allow a generous lower bound (≥30s) — actual elapsed depends on
         # how fast the test runs, but it MUST have grown past the seed.
-        assert row.runtime_seconds > seeded_runtime
         assert row.runtime_seconds >= seeded_runtime + 30
         assert row.last_runtime_update is not None
 
-    await engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_idle_state_clears_last_update_without_accumulating():
-    """A non-active state (FINISH/IDLE/PREPARE/etc.) must clear last_runtime_update
-    so a later RUNNING transition doesn't retroactively back-bill all the idle time."""
-    seeded_runtime = 1000
-    seeded_last_update = datetime.now(timezone.utc) - timedelta(seconds=3600)  # 1h ago
-    engine, session_maker = await _build_db_with_printer(
-        runtime_seconds=seeded_runtime, last_runtime_update=seeded_last_update
-    )
-
-    await _run_one_iteration(session_maker, state_value="FINISH")
-
-    from backend.app.models.printer import Printer
-
-    async with session_maker() as db:
-        row = (await db.execute(select(Printer).where(Printer.id == 1))).scalar_one()
-        assert row.runtime_seconds == seeded_runtime  # no accumulation
-        assert row.last_runtime_update is None  # cleared, prevents back-bill
     await engine.dispose()

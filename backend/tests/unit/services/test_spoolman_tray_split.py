@@ -13,23 +13,11 @@ OP's shape plus the Path 2 (remain-delta) skip guarantee so it can't
 double-charge tray IDs the split path already covered.
 """
 
+from contextlib import ExitStack, nullcontext as _AsyncCtx
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
-
-class _AsyncCtx:
-    """async_session() shim — same shape as test_spoolman_no3mf_remain_fallback."""
-
-    def __init__(self, db):
-        self._db = db
-
-    async def __aenter__(self):
-        return self._db
-
-    async def __aexit__(self, *_):
-        return False
 
 
 def _make_db(tracking):
@@ -45,7 +33,6 @@ def _make_db(tracking):
 class TestReportUsageTraySplit:
     """report_usage must consult state.tray_change_log and split per-segment."""
 
-    @pytest.mark.asyncio
     async def test_op_sample_a_seamless_switch_splits_origin_to_backup(self):
         """Sample A from the reporter, verbatim: 72.56g single-slot print,
         AMS runout switch tray 0 → tray 1 at layer 37 of ~100 total.
@@ -140,7 +127,6 @@ class TestReportUsageTraySplit:
         # Backup (spool 7) carries the remainder.
         assert 44.0 < by_spool[7] < 46.6
 
-    @pytest.mark.asyncio
     async def test_path_2_remain_delta_skips_tray_handled_by_split(self):
         """After the split path attributes segments to tray 0 AND tray 1,
         the Path 2 remain-delta iterator must skip BOTH — otherwise backup
@@ -222,7 +208,6 @@ class TestReportUsageTraySplit:
             f"{client.use_spool.await_count}: {client.use_spool.await_args_list}"
         )
 
-    @pytest.mark.asyncio
     async def test_multi_slot_print_does_not_activate_split_even_with_tray_changes(self):
         """Multi-colour prints normally cycle trays every colour change, so
         ``tray_change_log`` has many entries — but splitting each slot's
@@ -304,7 +289,6 @@ class TestReportUsageTraySplit:
         by_spool = {c.args[0]: c.args[1] for c in client.use_spool.await_args_list}
         assert by_spool == {100: 30.0, 200: 20.0}
 
-    @pytest.mark.asyncio
     async def test_single_tray_change_entry_uses_normal_path(self):
         """Only ONE entry in tray_change_log (start-of-print seed, no
         switch) must fall through to the existing single-tray charging
@@ -427,8 +411,6 @@ class TestMultiFilamentBackupSplit3650:
         return charged
 
     async def _report(self, tracking, state):
-        from contextlib import ExitStack
-
         from backend.app.services.spoolman_tracking import report_usage
 
         client = self._client()
@@ -445,18 +427,11 @@ class TestMultiFilamentBackupSplit3650:
         values.update(kw)
         return SimpleNamespace(**values)
 
-    @pytest.mark.asyncio
     async def test_runout_on_multi_filament_splits_in_spoolman(self):
         charged = await self._report(self._tracking(), self._state())
         assert charged == {30: pytest.approx(45.28, abs=0.01), 20: pytest.approx(67.92, abs=0.01), 10: 2.0}
 
-    @pytest.mark.asyncio
-    async def test_remain_delta_skips_backup_tray(self):
-        # Tray 3 ran from 12 % to empty and tray 2 dropped by 10 % during the
-        # print; the split already charged both, so the remain-delta fallback
-        # must not charge them again. The spools have a net weight and a slot
-        # assignment, so without the split claiming its trays the fallback
-        # charges tray 3's spool another 120 g.
+    async def _report_with_remain_delta(self, tray_change_log):
         tracking = self._tracking(
             tray_remain_start={
                 "0-0": {"remain": 90, "tray_uuid": "T0"},
@@ -468,8 +443,9 @@ class TestMultiFilamentBackupSplit3650:
         client = self._client()
         client.get_spool = AsyncMock(side_effect=lambda spool_id: {"id": spool_id, "initial_weight": 1000.0})
         printer_manager = MagicMock()
-        printer_manager.get_status.return_value = self._state(raw_data=self._raw(remain_tray2=90))
-        from contextlib import ExitStack
+        printer_manager.get_status.return_value = self._state(
+            tray_change_log=list(tray_change_log), raw_data=self._raw(remain_tray2=90)
+        )
 
         from backend.app.services.spoolman_tracking import report_usage
 
@@ -483,22 +459,28 @@ class TestMultiFilamentBackupSplit3650:
                 )
             )
             await report_usage(printer_id=1, archive_id=143)
-        assert self._charged(client) == {
+        return self._charged(client)
+
+    async def test_remain_delta_skips_backup_tray(self):
+        # Tray 3 ran from 12 % to empty and tray 2 dropped by 10 % during the
+        # print; the split already charged both, so the remain-delta fallback
+        # must not charge them again. The spools have a net weight and a slot
+        # assignment, so without the split claiming its trays the fallback
+        # charges tray 3's spool another 120 g.
+        charged = await self._report_with_remain_delta(self.LOG)
+        assert charged == {
             30: pytest.approx(45.28, abs=0.01),
             20: pytest.approx(67.92, abs=0.01),
             10: 2.0,
         }
 
-    @pytest.mark.asyncio
     async def test_colour_changes_only_keep_the_mapping(self):
         state = self._state(tray_change_log=[(3, 0), (0, 10), (3, 11), (0, 20)])
         assert await self._report(self._tracking(), state) == {30: 113.2, 10: 2.0}
 
-    @pytest.mark.asyncio
     async def test_partial_usage_splits_per_slot(self):
         # Stopped at layer 60 of 100: 67.92 g of slot 1, split at the switch
         # by layer up to where the print stopped (40 of 60 on tray 3).
-        from contextlib import ExitStack
 
         from backend.app.services.spoolman_tracking import _report_partial_usage
 
@@ -515,14 +497,12 @@ class TestMultiFilamentBackupSplit3650:
             10: pytest.approx(1.2, abs=0.01),
         }
 
-    @pytest.mark.asyncio
     async def test_partial_usage_split_follows_gcode(self):
         # Slot 1 (filament 0) feeds 37 mm a layer up to the switch at layer 40
         # and 3.7 mm a layer after it; stopped at layer 60. Slot 1's partial
         # grams are 113.2 x 1554 / 1702 mm = 103.36 g, and the G-code puts
         # 1480 of the 1554 mm on tray 3: 98.43 g, not the 68.9 g of a linear
         # split by layer (40 of 60). Tray 2 gets the rest.
-        from contextlib import ExitStack
 
         from backend.app.services.spoolman_tracking import _report_partial_usage
 
@@ -543,7 +523,6 @@ class TestMultiFilamentBackupSplit3650:
             10: pytest.approx(1.2, abs=0.01),
         }
 
-    @pytest.mark.asyncio
     async def test_completion_split_follows_gcode(self):
         # Slot 1 feeds 200 mm a layer up to the switch at layer 40 (80 g at
         # 0.01 g/mm) and the other 33.2 g after it: the G-code split gives tray 3
@@ -560,7 +539,6 @@ class TestMultiFilamentBackupSplit3650:
             10: pytest.approx(2.0, abs=0.01),
         }
 
-    @pytest.mark.asyncio
     async def test_recovered_mapping_keeps_it_on_completion(self):
         # No mapping stored at print start; the one read from the printer at
         # completion may already name the backup tray, so it is no evidence of
@@ -570,10 +548,7 @@ class TestMultiFilamentBackupSplit3650:
         charged = await self._report(self._tracking(slot_to_tray=None), self._state(raw_data=raw))
         assert charged == {30: 113.2, 10: 2.0}
 
-    @pytest.mark.asyncio
     async def test_recovered_mapping_keeps_it_on_partial_usage(self):
-        from contextlib import ExitStack
-
         from backend.app.services.spoolman_tracking import _report_partial_usage
 
         raw = self._raw()

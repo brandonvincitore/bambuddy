@@ -43,7 +43,6 @@ async def spoolman_slot(db_session, printer_factory):
     from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
     db_session.add(Settings(key="spoolman_enabled", value="true"))
-    db_session.add(Settings(key="spoolman_url", value="http://localhost:7912"))
     printer = await printer_factory(model="X1C")
     db_session.add(SpoolmanSlotAssignment(printer_id=printer.id, ams_id=0, tray_id=0, spoolman_spool_id=42))
     db_session.add(
@@ -76,7 +75,6 @@ def printer_state():
         yield pm
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_configure_slot_opens_with_the_spools_own_preset(
     async_client: AsyncClient, spoolman_slot, spoolman, printer_state
@@ -87,7 +85,6 @@ async def test_configure_slot_opens_with_the_spools_own_preset(
     assert body["slicer_filament_name"] == "Bambu PLA Matte @BBL X1C"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_k_profile_lookup_uses_the_spools_own_preset(db_session, spoolman_slot, spoolman):
     from backend.app.services.slot_kprofile import find_slot_kprofile_for_extruder
@@ -97,7 +94,6 @@ async def test_the_k_profile_lookup_uses_the_spools_own_preset(db_session, spool
     assert (profile.cali_idx, profile.filament_id) == (7, "GFA01")
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_per_model_override_wins_without_asking_spoolman(db_session, spoolman_slot, spoolman):
     from backend.app.models.spool_filament_preset import SpoolmanFilamentPreset
@@ -114,7 +110,6 @@ async def test_a_per_model_override_wins_without_asking_spoolman(db_session, spo
     spoolman.get_spool.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_own_preset_is_remembered_and_dropped_on_an_edit(spoolman):
     await spool_filament_preset.spoolman_spool_own_preset(42)
@@ -126,7 +121,6 @@ async def test_the_own_preset_is_remembered_and_dropped_on_an_edit(spoolman):
     assert spoolman.get_spool.await_count == 2
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_override_left_blank_on_purpose_keeps_the_slot_without_a_preset(db_session, spoolman_slot, spoolman):
     from backend.app.models.spool_filament_preset import SpoolmanFilamentPreset
@@ -143,7 +137,6 @@ async def test_an_override_left_blank_on_purpose_keeps_the_slot_without_a_preset
     spoolman.get_spool.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("stored,expected", [('"GFSA01_02"', "GFA01"), ('"38"', None)])
 async def test_the_k_profile_filament_id_is_the_one_the_printer_takes(

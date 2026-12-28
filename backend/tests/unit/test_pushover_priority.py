@@ -35,7 +35,6 @@ def service_with_capture():
 BASE_CONFIG = {"user_key": "u" * 30, "app_token": "a" * 30}
 
 
-@pytest.mark.asyncio
 async def test_priority_2_includes_retry_and_expire(service_with_capture):
     service, client = service_with_capture
     ok, _ = await service._send_pushover({**BASE_CONFIG, "priority": 2, "retry": 90, "expire": 7200}, "T", "M")
@@ -45,7 +44,6 @@ async def test_priority_2_includes_retry_and_expire(service_with_capture):
     assert client.last_data["expire"] == 7200
 
 
-@pytest.mark.asyncio
 async def test_priority_2_uses_defaults_when_unset(service_with_capture):
     service, client = service_with_capture
     ok, _ = await service._send_pushover({**BASE_CONFIG, "priority": 2}, "T", "M")
@@ -54,7 +52,6 @@ async def test_priority_2_uses_defaults_when_unset(service_with_capture):
     assert client.last_data["expire"] == 3600
 
 
-@pytest.mark.asyncio
 async def test_priority_2_clamps_to_pushover_limits(service_with_capture):
     service, client = service_with_capture
     ok, _ = await service._send_pushover({**BASE_CONFIG, "priority": 2, "retry": 5, "expire": 999999}, "T", "M")
@@ -63,7 +60,6 @@ async def test_priority_2_clamps_to_pushover_limits(service_with_capture):
     assert client.last_data["expire"] == 10800  # max 10800
 
 
-@pytest.mark.asyncio
 async def test_priority_2_tolerates_string_values(service_with_capture):
     service, client = service_with_capture
     ok, _ = await service._send_pushover({**BASE_CONFIG, "priority": "2", "retry": "120", "expire": "1800"}, "T", "M")
@@ -73,7 +69,6 @@ async def test_priority_2_tolerates_string_values(service_with_capture):
     assert client.last_data["expire"] == 1800
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("priority", [-2, -1, 0, 1])
 async def test_non_emergency_priority_omits_retry_and_expire(service_with_capture, priority):
     service, client = service_with_capture

@@ -20,11 +20,9 @@ class ManyfoldConfigUpdate(BaseModel):
     client_secret: str | None = Field(default=None, max_length=500)
 
 
-class ManyfoldTestRequest(BaseModel):
-    url: str = Field(..., max_length=500)
-    client_id: str = Field(..., min_length=1, max_length=200)
-    # Left empty, the stored secret is tested.
-    client_secret: str | None = Field(default=None, max_length=500)
+class ManyfoldTestRequest(ManyfoldConfigUpdate):
+    # An empty client secret tests the stored secret.
+    pass
 
 
 class ManyfoldTestResponse(BaseModel):

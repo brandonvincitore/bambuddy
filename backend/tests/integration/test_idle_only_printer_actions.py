@@ -23,8 +23,6 @@ def _firmware_service() -> MagicMock:
     service = MagicMock()
     service.check_for_update = AsyncMock(return_value={"update_available": True, "latest_version": "01.07.00.00"})
     service.get_firmware_file_info = AsyncMock(return_value={"filename": "fw.bin"})
-    service.download_firmware = AsyncMock()
-    service.get_latest_version = AsyncMock(return_value=None)
     return service
 
 
@@ -40,7 +38,6 @@ def _patched(client: MagicMock, service: MagicMock):
 
 
 class TestFirmwareUpload:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("state", ["RUNNING", "PAUSE", "PREPARE", "SLICING", "unknown"])
     async def test_a_busy_printer_is_refused_in_the_prepare_check(self, async_client, printer_factory, state):
         printer = await printer_factory()
@@ -53,7 +50,6 @@ class TestFirmwareUpload:
         assert body["can_proceed"] is False
         assert any("idle" in error for error in body["errors"])
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("state", ["IDLE", "FINISH", "FAILED"])
     async def test_an_idle_printer_passes_the_prepare_check(self, async_client, printer_factory, state):
         printer = await printer_factory()
@@ -63,7 +59,6 @@ class TestFirmwareUpload:
 
         assert response.json()["can_proceed"] is True, response.json()["errors"]
 
-    @pytest.mark.asyncio
     async def test_the_upload_route_refuses_a_printing_printer(self, async_client, printer_factory):
         printer = await printer_factory()
         a, b, c = _patched(_client("RUNNING"), _firmware_service())
@@ -79,7 +74,6 @@ class TestFirmwareUpload:
         assert "idle" in response.json()["detail"]
         start.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_a_print_started_during_the_download_gets_no_firmware(self, tmp_path):
         """The download can take minutes; the card is checked again before writing to it."""
         client = _client("IDLE")
@@ -113,7 +107,6 @@ class TestFirmwareUpload:
 
 
 class TestAmsSlotReset:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("state", ["RUNNING", "PAUSE", "PREPARE", "SLICING"])
     async def test_refused_while_a_print_is_loaded(self, async_client, printer_factory, state):
         printer = await printer_factory()
@@ -124,7 +117,6 @@ class TestAmsSlotReset:
         assert response.status_code == 409
         client.reset_ams_slot.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("state", ["IDLE", "FINISH", "FAILED"])
     async def test_sent_when_no_print_is_loaded(self, async_client, printer_factory, state):
         printer = await printer_factory()

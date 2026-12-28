@@ -13,10 +13,9 @@ interface PrinterQueueWidgetProps {
   loadedFilamentTypes?: Set<string>;
   loadedFilaments?: Set<string>;  // "TYPE:rrggbb" pairs for filament override color matching
   loadedVariants?: Set<string>;  // "TYPE:rrggbb:idx" triples for PLA sub-variant matching (#2650)
-  variant?: 'card' | 'panelExtension';
 }
 
-export function PrinterQueueWidget({ printerId, printerModel, loadedFilamentTypes, loadedFilaments, loadedVariants, variant = 'card' }: PrinterQueueWidgetProps) {
+export function PrinterQueueWidget({ printerId, printerModel, loadedFilamentTypes, loadedFilaments, loadedVariants }: PrinterQueueWidgetProps) {
   const { t } = useTranslation();
   const { data: queue } = useQuery({
     queryKey: ['queue', printerId, 'pending', printerModel],
@@ -43,19 +42,10 @@ export function PrinterQueueWidget({ printerId, printerModel, loadedFilamentType
   const firstChoice = nextItem?.variants?.[0]?.target_model;
   const isAlternative = alternative != null && alternative.position !== nextItem?.variants?.[0]?.position;
 
-  // Passive next-in-queue preview. Plate-clear acknowledgment is handled by the
-  // card-level "Mark plate as cleared" button (PrintersPage.tsx). Having a
-  // second button in this widget caused the two controls to overlap whenever
-  // the plate-clear gate was up with auto-dispatch items queued — both POSTed
-  // to the same /clear-plate endpoint, so the widget button was pure noise.
-  const linkClassName = variant === 'panelExtension'
-    ? 'block mt-2 border-t border-bambu-dark-tertiary pt-2 pl-1 hover:opacity-90 transition-opacity'
-    : 'block mb-3 p-3 bg-bambu-dark rounded-lg hover:bg-bambu-dark-tertiary transition-colors';
-
   return (
     <Link
       to="/queue"
-      className={linkClassName}
+      className="block mt-2 border-t border-bambu-dark-tertiary pt-2 pl-1 hover:opacity-90 transition-opacity"
     >
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0 flex-1">

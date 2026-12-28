@@ -100,7 +100,6 @@ async def test_library_modal_offers_the_slot_the_job_keeps(async_client: AsyncCl
     assert [f["slot_id"] for f in filaments] == [1, 2, 3, 4, 5]
     # Only slot 4: a pick for slot 1 would be overwritten by the job.
     assert _enabled(filaments) == [4]
-    # The file answered, so no preview slice was run for it.
     preview.assert_not_awaited()
 
 

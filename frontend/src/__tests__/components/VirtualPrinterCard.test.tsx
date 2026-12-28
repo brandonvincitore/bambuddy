@@ -64,19 +64,18 @@ const createMockPrinter = (overrides: Partial<VirtualPrinterConfig> = {}): Virtu
   ...overrides,
 });
 
+function getToggleButton(label: string) {
+  const section = screen.getByText(label).closest('.flex.items-center.justify-between');
+  expect(section).toBeInTheDocument();
+  const button = section!.querySelector('button');
+  expect(button).toBeInTheDocument();
+  return button!;
+}
+
 describe('VirtualPrinterCard - auto-dispatch toggle', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(multiVirtualPrinterApi.update).mockResolvedValue(createMockPrinter());
-  });
-
-  it('renders auto-dispatch toggle when mode is print_queue', async () => {
-    const printer = createMockPrinter({ mode: 'queue' });
-    render(<VirtualPrinterCard defaultExpanded printer={printer} models={models} />);
-
-    await waitFor(() => {
-      expect(screen.getByText('Auto-dispatch')).toBeInTheDocument();
-    });
   });
 
   it('does not render auto-dispatch toggle when mode is immediate', async () => {
@@ -110,13 +109,8 @@ describe('VirtualPrinterCard - auto-dispatch toggle', () => {
       expect(screen.getByText('Auto-dispatch')).toBeInTheDocument();
     });
 
-    // The auto-dispatch section container has the toggle button as a sibling of the text div
-    const title = screen.getByText('Auto-dispatch');
-    const section = title.closest('.flex.items-center.justify-between');
-    expect(section).toBeTruthy();
-    const toggleButton = section!.querySelector('button');
-    expect(toggleButton).toBeTruthy();
-    expect(toggleButton!.className).toContain('bg-bambu-green');
+    const toggleButton = getToggleButton('Auto-dispatch');
+    expect(toggleButton.className).toContain('bg-bambu-green');
   });
 
   it('clicking auto-dispatch toggle calls update API', async () => {
@@ -132,14 +126,9 @@ describe('VirtualPrinterCard - auto-dispatch toggle', () => {
       expect(screen.getByText('Auto-dispatch')).toBeInTheDocument();
     });
 
-    // Find the auto-dispatch toggle via the section container
-    const title = screen.getByText('Auto-dispatch');
-    const section = title.closest('.flex.items-center.justify-between');
-    expect(section).toBeTruthy();
-    const toggleButton = section!.querySelector('button');
-    expect(toggleButton).toBeTruthy();
+    const toggleButton = getToggleButton('Auto-dispatch');
 
-    await user.click(toggleButton!);
+    await user.click(toggleButton);
 
     await waitFor(() => {
       expect(multiVirtualPrinterApi.update).toHaveBeenCalledWith(1, { auto_dispatch: false });
@@ -156,15 +145,6 @@ describe('VirtualPrinterCard - force color match toggle (#1188)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(multiVirtualPrinterApi.update).mockResolvedValue(createMockPrinter());
-  });
-
-  it('renders force-color-match toggle when mode is print_queue', async () => {
-    const printer = createMockPrinter({ mode: 'queue' });
-    render(<VirtualPrinterCard defaultExpanded printer={printer} models={models} />);
-
-    await waitFor(() => {
-      expect(screen.getByText('Force color match')).toBeInTheDocument();
-    });
   });
 
   it('does not render force-color-match toggle when mode is immediate', async () => {
@@ -195,12 +175,8 @@ describe('VirtualPrinterCard - force color match toggle (#1188)', () => {
       expect(screen.getByText('Force color match')).toBeInTheDocument();
     });
 
-    const title = screen.getByText('Force color match');
-    const section = title.closest('.flex.items-center.justify-between');
-    expect(section).toBeTruthy();
-    const toggleButton = section!.querySelector('button');
-    expect(toggleButton).toBeTruthy();
-    expect(toggleButton!.className).not.toContain('bg-bambu-green');
+    const toggleButton = getToggleButton('Force color match');
+    expect(toggleButton.className).not.toContain('bg-bambu-green');
   });
 
   it('force-color-match toggle renders enabled (green) when queue_force_color_match is true', async () => {
@@ -211,10 +187,8 @@ describe('VirtualPrinterCard - force color match toggle (#1188)', () => {
       expect(screen.getByText('Force color match')).toBeInTheDocument();
     });
 
-    const title = screen.getByText('Force color match');
-    const section = title.closest('.flex.items-center.justify-between');
-    const toggleButton = section!.querySelector('button');
-    expect(toggleButton!.className).toContain('bg-bambu-green');
+    const toggleButton = getToggleButton('Force color match');
+    expect(toggleButton.className).toContain('bg-bambu-green');
   });
 
   it('clicking force-color-match toggle posts queue_force_color_match in update body', async () => {
@@ -230,11 +204,9 @@ describe('VirtualPrinterCard - force color match toggle (#1188)', () => {
       expect(screen.getByText('Force color match')).toBeInTheDocument();
     });
 
-    const title = screen.getByText('Force color match');
-    const section = title.closest('.flex.items-center.justify-between');
-    const toggleButton = section!.querySelector('button');
+    const toggleButton = getToggleButton('Force color match');
 
-    await user.click(toggleButton!);
+    await user.click(toggleButton);
 
     await waitFor(() => {
       expect(multiVirtualPrinterApi.update).toHaveBeenCalledWith(1, { queue_force_color_match: true });
@@ -256,12 +228,8 @@ describe('VirtualPrinterCard - tailscale toggle', () => {
       expect(screen.getByText('Tailscale integration')).toBeInTheDocument();
     });
 
-    const title = screen.getByText('Tailscale integration');
-    const section = title.closest('.flex.items-center.justify-between');
-    expect(section).toBeTruthy();
-    const toggleButton = section!.querySelector('button');
-    expect(toggleButton).toBeTruthy();
-    expect(toggleButton!.className).toContain('bg-bambu-green');
+    const toggleButton = getToggleButton('Tailscale integration');
+    expect(toggleButton.className).toContain('bg-bambu-green');
   });
 
   it('renders tailscale toggle as disabled (not green) when tailscale_disabled is true', async () => {
@@ -272,12 +240,8 @@ describe('VirtualPrinterCard - tailscale toggle', () => {
       expect(screen.getByText('Tailscale integration')).toBeInTheDocument();
     });
 
-    const title = screen.getByText('Tailscale integration');
-    const section = title.closest('.flex.items-center.justify-between');
-    expect(section).toBeTruthy();
-    const toggleButton = section!.querySelector('button');
-    expect(toggleButton).toBeTruthy();
-    expect(toggleButton!.className).not.toContain('bg-bambu-green');
+    const toggleButton = getToggleButton('Tailscale integration');
+    expect(toggleButton.className).not.toContain('bg-bambu-green');
   });
 
   it('clicking tailscale toggle calls update API with tailscale_disabled: true', async () => {
@@ -293,13 +257,9 @@ describe('VirtualPrinterCard - tailscale toggle', () => {
       expect(screen.getByText('Tailscale integration')).toBeInTheDocument();
     });
 
-    const title = screen.getByText('Tailscale integration');
-    const section = title.closest('.flex.items-center.justify-between');
-    expect(section).toBeTruthy();
-    const toggleButton = section!.querySelector('button');
-    expect(toggleButton).toBeTruthy();
+    const toggleButton = getToggleButton('Tailscale integration');
 
-    await user.click(toggleButton!);
+    await user.click(toggleButton);
 
     await waitFor(() => {
       expect(multiVirtualPrinterApi.update).toHaveBeenCalledWith(1, { tailscale_disabled: true });
@@ -333,6 +293,18 @@ describe('VirtualPrinterCard - Tailscale FQDN copy', () => {
     return candidates.find(btn => /copy/i.test(btn.getAttribute('title') || '')) as HTMLButtonElement;
   }
 
+  async function copyTailscaleAddress(user: ReturnType<typeof userEvent.setup>) {
+    const printer = createMockPrinter({ tailscale_disabled: false });
+    render(<VirtualPrinterCard defaultExpanded printer={printer} models={models} />);
+
+    const copyBtn = await waitFor(() => {
+      const btn = getCopyButton();
+      if (!btn) throw new Error('copy button not yet rendered');
+      return btn;
+    });
+    await user.click(copyBtn);
+  }
+
   it('uses navigator.clipboard.writeText in a secure context', async () => {
     const user = userEvent.setup();
     const writeTextMock = vi.fn().mockResolvedValue(undefined);
@@ -343,15 +315,7 @@ describe('VirtualPrinterCard - Tailscale FQDN copy', () => {
       configurable: true,
     });
 
-    const printer = createMockPrinter({ tailscale_disabled: false });
-    render(<VirtualPrinterCard defaultExpanded printer={printer} models={models} />);
-
-    const copyBtn = await waitFor(() => {
-      const btn = getCopyButton();
-      if (!btn) throw new Error('copy button not yet rendered');
-      return btn;
-    });
-    await user.click(copyBtn);
+    await copyTailscaleAddress(user);
 
     await waitFor(() => {
       expect(writeTextMock).toHaveBeenCalledWith(fqdn);
@@ -367,15 +331,7 @@ describe('VirtualPrinterCard - Tailscale FQDN copy', () => {
     const execCommandMock = vi.fn().mockReturnValue(true);
     document.execCommand = execCommandMock;
 
-    const printer = createMockPrinter({ tailscale_disabled: false });
-    render(<VirtualPrinterCard defaultExpanded printer={printer} models={models} />);
-
-    const copyBtn = await waitFor(() => {
-      const btn = getCopyButton();
-      if (!btn) throw new Error('copy button not yet rendered');
-      return btn;
-    });
-    await user.click(copyBtn);
+    await copyTailscaleAddress(user);
 
     await waitFor(() => {
       expect(execCommandMock).toHaveBeenCalledWith('copy');
@@ -394,15 +350,7 @@ describe('VirtualPrinterCard - Tailscale FQDN copy', () => {
       throw new Error('synthetic execCommand failure');
     });
 
-    const printer = createMockPrinter({ tailscale_disabled: false });
-    render(<VirtualPrinterCard defaultExpanded printer={printer} models={models} />);
-
-    const copyBtn = await waitFor(() => {
-      const btn = getCopyButton();
-      if (!btn) throw new Error('copy button not yet rendered');
-      return btn;
-    });
-    await user.click(copyBtn);
+    await copyTailscaleAddress(user);
 
     // The `finally` block must remove the textarea regardless of the exception.
     await waitFor(() => {

@@ -105,8 +105,6 @@ class TestExecuteHmsActionDispatch:
                 }
             }
         ]
-        assert "err" not in cmds[0]["print"]
-        assert "job_id" not in cmds[0]["print"]
 
     def test_proceed_falls_through_to_resume(self, client):
         client.execute_hms_action("03008070", HMSAction.PROCEED, job_id="task-1")
@@ -128,8 +126,6 @@ class TestExecuteHmsActionDispatch:
                 "sequence_id": "0",
             }
         }
-        assert "err" not in cmds[0]["print"]
-        assert "job_id" not in cmds[0]["print"]
 
     def test_ignore_resume_sends_bambustudio_ignore_command_paused(self, client):
         # IGNORE_RESUME dispatches BambuStudio's `command_hms_ignore`
@@ -258,11 +254,9 @@ class TestExecuteHmsActionDispatch:
         assert cmds[1]["system"]["err"] == "0300ABCD"
 
     def test_dbl_check_resume_is_plain_resume(self, client):
-        # No err/job_id — explicitly different from RESUME_PRINTING.
         client.execute_hms_action("03008070", HMSAction.DBL_CHECK_RESUME)
         cmds = self._published_commands(client)
         assert cmds[0] == {"print": {"command": "resume", "param": "", "sequence_id": "0"}}
-        assert "err" not in cmds[0]["print"]
 
     def test_refresh_nozzle(self, client):
         client.execute_hms_action("03008070", HMSAction.REFRESH_NOZZLE)

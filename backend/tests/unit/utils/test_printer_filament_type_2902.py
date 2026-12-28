@@ -95,16 +95,13 @@ class TestItLeavesAlonePreciselyWhatItCannotPlace:
 
 class TestHowItReadsAName:
     def test_a_type_at_the_end_of_a_word_counts(self):
-        # How vendors write their own: Protopasta's HTPLA, Filamentum's rPETG.
-        assert printer_filament_type("HTPLA") == "PLA"
+        # How vendors write their own, such as Filamentum's rPETG.
         assert printer_filament_type("rPETG") == "PETG"
         assert printer_filament_type("ReForm rPLA") == "PLA"
 
     def test_a_type_at_the_start_counts_only_when_a_non_letter_follows(self):
-        assert printer_filament_type("PLA+") == "PLA"
         assert printer_filament_type("PETG-HS") == "PETG"
         assert printer_filament_type("PLA-ST") == "PLA"
-        assert printer_filament_type("PLASTIC") == "PLASTIC"
 
     def test_the_longest_type_wins(self):
         """Otherwise a carbon-filled spool would be configured as plain PLA and

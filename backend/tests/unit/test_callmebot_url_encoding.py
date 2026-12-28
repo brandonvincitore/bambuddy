@@ -8,12 +8,9 @@ as a space.
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs, urlparse
 
-import pytest
-
 from backend.app.services.notification_service import NotificationService
 
 
-@pytest.mark.asyncio
 async def test_the_phone_and_key_arrive_as_typed():
     service = NotificationService()
     client = MagicMock()

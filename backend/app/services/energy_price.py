@@ -216,10 +216,7 @@ async def new_snapshot(
     that went backwards (a device reset) adds nothing. The first snapshot of a
     plug counts what its counter had already reached at the price then.
     """
-    s = SmartPlugEnergySnapshot
-    prev = (
-        await db.execute(select(s).where(s.plug_id == plug_id).order_by(s.recorded_at.desc(), s.id.desc()).limit(1))
-    ).scalar_one_or_none()
+    prev = await _snapshot_at_or_before(db, plug_id, None)
     if prev is None:
         kwh_to_date, cost_to_date = lifetime_kwh, lifetime_kwh * price
     else:
@@ -227,7 +224,7 @@ async def new_snapshot(
         prev_price = prev.price_per_kwh if prev.price_per_kwh is not None else price
         step = max(0.0, lifetime_kwh - prev.lifetime_kwh)
         kwh_to_date, cost_to_date = prev_kwh + step, prev_cost + step * prev_price
-    return s(
+    return SmartPlugEnergySnapshot(
         plug_id=plug_id,
         recorded_at=recorded_at,
         lifetime_kwh=lifetime_kwh,

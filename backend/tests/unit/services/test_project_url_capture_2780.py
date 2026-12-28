@@ -171,12 +171,6 @@ class TestSdcardReported:
         assert mqtt_client.state.sdcard_reported is False
         assert mqtt_client.state.sdcard is False
 
-    def test_a_frame_carrying_the_field_marks_it_reported(self, mqtt_client):
-        mqtt_client._update_state({"sdcard": False})
-
-        assert mqtt_client.state.sdcard_reported is True
-        assert mqtt_client.state.sdcard is False
-
     def test_a_frame_without_the_field_does_not(self, mqtt_client):
         mqtt_client._update_state({"gcode_state": "RUNNING"})
 

@@ -428,9 +428,6 @@ export function OIDCProviderSettings() {
     onError: (e: Error) => showToast(e.message, 'error'),
   });
 
-  const toggleEnabled = (provider: OIDCProvider) =>
-    updateMutation.mutate({ id: provider.id, data: { is_enabled: !provider.is_enabled } });
-
   if (isLoading) {
     return (
       <div className="flex items-center justify-center py-12">
@@ -441,7 +438,6 @@ export function OIDCProviderSettings() {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <Card id="card-oidc">
         <CardHeader>
           <div className="flex items-center justify-between">
@@ -474,7 +470,6 @@ export function OIDCProviderSettings() {
         )}
       </Card>
 
-      {/* Provider list */}
       {providers && providers.length === 0 && !showCreate && (
         <Card id="card-oidc-empty">
           <CardContent>
@@ -551,7 +546,7 @@ export function OIDCProviderSettings() {
                     )}
                     <Toggle
                       checked={provider.is_enabled}
-                      onChange={() => toggleEnabled(provider)}
+                      onChange={(is_enabled) => updateMutation.mutate({ id: provider.id, data: { is_enabled } })}
                       disabled={updateMutation.isPending}
                     />
                     <Button
@@ -666,7 +661,6 @@ export function OIDCProviderSettings() {
         </Card>
       ))}
 
-      {/* Delete confirm */}
       {deleteTarget && (
         <ConfirmModal
           title={t('settings.oidc.deleteTitle')}

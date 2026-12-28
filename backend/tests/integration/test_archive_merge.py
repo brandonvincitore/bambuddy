@@ -123,7 +123,6 @@ async def dupes(db_session, printer_factory, files):
         y=y.id,
         z=z.id,
         w=w.id,
-        v=v.id,
         r1=r1.id,
         r2=r2.id,
         item=item.id,
@@ -171,7 +170,6 @@ async def test_merging_keeps_the_oldest_with_every_print(async_client, db_sessio
     from_z = runs[2]
     assert (from_z.failure_reason, from_z.filament_used_grams, from_z.photos) == ("spaghetti", 12.0, ["finish_z.jpg"])
     archive = await _row(db_session, PrintArchive, dupes.x)
-    # The file's description, and its latest print.
     assert (archive.notes, archive.tags, archive.is_favorite) == ("first\n\nsecond", "red, blue", True)
     assert (archive.status, archive.failure_reason) == ("failed", "spaghetti")
     assert archive.photos == ["finish_y.jpg", "finish_z.jpg"]

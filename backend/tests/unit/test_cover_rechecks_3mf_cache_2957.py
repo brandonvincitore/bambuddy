@@ -22,13 +22,14 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
 
 import backend.app.api.routes.printers as printers_mod
 from backend.app.api.routes.printers import _produce_cover_image
+from backend.tests.unit.test_cover_coalescing_2572 import _clear_cover_state as _clear_cover_state
 
 pytestmark = pytest.mark.asyncio
 
@@ -41,17 +42,6 @@ def _write_3mf(path: Path) -> Path:
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("Metadata/plate_1.png", COVER_BYTES)
     return path
-
-
-@pytest.fixture(autouse=True)
-def _clear_cover_state():
-    printers_mod._cover_cache.clear()
-    printers_mod._cover_404_cache.clear()
-    printers_mod._cover_inflight.clear()
-    yield
-    printers_mod._cover_cache.clear()
-    printers_mod._cover_404_cache.clear()
-    printers_mod._cover_inflight.clear()
 
 
 class _Harness:
@@ -79,9 +69,6 @@ class _Harness:
         return None
 
     async def run(self, **kwargs):
-        async def _no_recovery(printer_id, name, path):
-            return False
-
         with (
             patch.object(printers_mod.settings, "archive_dir", self.tmp_path / "archive"),
             patch.object(printers_mod.printer_manager, "get_status", MagicMock(return_value=SimpleNamespace())),
@@ -97,16 +84,12 @@ class _Harness:
                 lambda pid, name, path: self.registered.append((pid, name, path)),
             ),
             patch.object(printers_mod, "download_file_try_paths_async", self._download),
-            patch("backend.app.main.try_recover_fallback_archive", _no_recovery),
-            patch.object(printers_mod.asyncio, "sleep", lambda *_: _noop()),
+            patch("backend.app.main.try_recover_fallback_archive", AsyncMock(return_value=False)),
+            patch.object(printers_mod.asyncio, "sleep", AsyncMock(return_value=None)),
         ):
             return await _produce_cover_image(
                 self.printer, 1, SUBTASK, None, "default", None, (SUBTASK, "default"), **kwargs
             )
-
-
-async def _noop():
-    return None
 
 
 class TestItLooksAgainBetweenAttempts:
@@ -124,16 +107,8 @@ class TestItLooksAgainBetweenAttempts:
         assert await harness.run() == COVER_BYTES
         assert harness.downloads == 1, "the cover re-downloaded a 3MF the cache already held"
 
-    async def test_the_cached_file_is_left_to_its_owner(self, tmp_path):
-        """It is the archive flow's temp file. Re-registering it under this
-        endpoint's own key would point the cache at bytes it does not own, and
-        deleting it would force the archive flow to fetch it again."""
-        harness = _Harness(tmp_path)
-        source = _write_3mf(tmp_path / "archive" / "temp" / f"{SUBTASK}.gcode.3mf")
-        harness.on_download = lambda h: h.cache.__setitem__("path", source)
-
-        await harness.run()
-
+        # The archive flow owns the cached temp file. Registering it under
+        # this endpoint's key or deleting it would interfere with that flow.
         assert harness.registered == []
         assert source.exists()
 

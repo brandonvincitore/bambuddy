@@ -22,13 +22,14 @@ from backend.app import main as main_module
 from backend.app.core.config import settings as app_settings
 from backend.app.main import register_expected_print
 from backend.app.models.archive import PrintArchive
+from backend.app.models.finance import CostCenter
 from backend.app.models.print_log import INCLUDE_OPEN_RUNS, RUN_OPEN, PrintLogEntry
+from backend.app.models.print_queue import PrintQueueItem
 from backend.app.models.settings import Settings
 from backend.app.models.spool import Spool
 from backend.app.models.spool_assignment import SpoolAssignment
 from backend.app.services.archive_cost_estimate import schedule_archive_cost_estimate
-from backend.tests.integration.test_external_print_confirmation_1898 import (  # noqa: F401
-    _clear_print_state,
+from backend.tests.integration.test_external_print_confirmation_1898 import (
     _drive_print_start,
 )
 from backend.tests.integration.test_run_lifecycle import (  # noqa: F401
@@ -90,15 +91,7 @@ async def test_a_reprint_is_charged_what_its_own_run_was_priced_at(test_engine, 
     archive = await db_session.get(PrintArchive, farm.archive)
     assert archive.cost == 5.0, "the card keeps its first run's cost (#1378)"
 
-
-async def test_a_reprint_is_logged_at_what_it_was_charged(test_engine, db_session, farm):
-    """The Print Log and Statistics read the run's cost. With nothing measured
-    it was the archive's, the first run's 5.00, for a reprint charged 8.40."""
-    await _run(test_engine, db_session, farm, plate=1, status="completed", run_id="run-1")
-
-    await _reprint(test_engine, db_session, farm, planned_cost=8.4)
-
-    db_session.expire_all()
+    # The Print Log and Statistics must also read the reprint's own cost.
     runs = (
         await db_session.scalars(
             select(PrintLogEntry).where(PrintLogEntry.archive_id == farm.archive).order_by(PrintLogEntry.id)
@@ -115,7 +108,6 @@ async def test_a_first_print_is_logged_at_what_it_was_charged(test_engine, db_se
     await _reprint(test_engine, db_session, farm, planned_cost=8.4)
 
     assert [c.amount for c in await _charges(db_session)] == [-8.4]
-    db_session.expire_all()
     run = await db_session.scalar(select(PrintLogEntry).where(PrintLogEntry.archive_id == farm.archive))
     assert run.cost == 8.4
     archive = await db_session.get(PrintArchive, farm.archive)
@@ -287,7 +279,6 @@ async def test_a_print_only_on_free_spools_is_charged_nothing(test_engine, db_se
 
     assert await _charges(db_session) == []
     # Logged as charged: it logged the archive's cost for the plate, 1.00.
-    db_session.expire_all()
     logged = await db_session.scalar(select(PrintLogEntry).where(PrintLogEntry.archive_id == two_plates.archive))
     assert logged.cost == 0.0
 
@@ -380,9 +371,6 @@ async def test_a_print_started_at_the_printer_opens_its_run_before_it_is_priced(
     assert run is not None
 
 
-# --- A run its start did not price ------------------------------------------
-
-
 async def _start_unpriced(test_engine, db_session, farm) -> dict:
     """A print of the archive started at the printer whose start estimate
     never got to write: scheduled, and gone before it ran."""
@@ -406,7 +394,6 @@ async def test_a_run_its_start_did_not_price_is_priced_and_charged_at_its_end(te
     await _complete(test_engine, two_plates.printer, "completed", name=SUBTASK)
 
     assert [c.amount for c in await _charges(db_session)] == [-0.6]
-    db_session.expire_all()
     run = await db_session.scalar(select(PrintLogEntry).where(PrintLogEntry.archive_id == two_plates.archive))
     assert (run.planned_cost, run.planned_grams) == (0.6, 20.0)
 
@@ -464,13 +451,8 @@ async def test_a_print_resumed_by_its_job_id_has_its_run_priced(test_engine, db_
     assert resumed.kwargs["run_only"] is True
 
 
-# --- The queue's estimate, at the routes ------------------------------------
-
-
 @pytest.fixture
 async def center(db_session):
-    from backend.app.models.finance import CostCenter
-
     db_session.add(Settings(key="billing_enabled", value="true"))
     cost_center = CostCenter(name="Lab", is_active=True, is_private=False)
     db_session.add(cost_center)
@@ -525,8 +507,6 @@ async def test_a_bulk_edit_asks_spoolman_for_its_spools_once(
 ):
     """Moving three items to a cost centre prices each of them: three
     downloads of Spoolman's spool list, where one serves them all."""
-    from backend.app.models.finance import CostCenter
-    from backend.app.models.print_queue import PrintQueueItem
     from backend.app.services import printer_manager as printer_manager_module
 
     monkeypatch.setattr(app_settings, "base_dir", tmp_path)
@@ -591,8 +571,6 @@ async def test_a_bulk_edit_to_another_printer_prices_the_item_without_its_old_ma
     0 of the new printer, a free one here, so it reserved 0. It is priced as
     it is stored, with no mapping: the archive's cost for plate 2, 5.00 x
     20/100."""
-    from backend.app.models.finance import CostCenter
-    from backend.app.models.print_queue import PrintQueueItem
 
     monkeypatch.setattr(app_settings, "base_dir", tmp_path)
     (tmp_path / "archive").mkdir()
@@ -604,7 +582,6 @@ async def test_a_bulk_edit_to_another_printer_prices_the_item_without_its_old_ma
     old_printer = await printer_factory(name="Old")
     new_printer = await printer_factory(name="New")
     archive = await archive_factory(old_printer.id, file_path="archive/print.3mf", filament_used_grams=100.0, cost=5.0)
-    await db_session.flush()
     db_session.add(SpoolAssignment(spool_id=free_spool.id, printer_id=new_printer.id, ams_id=0, tray_id=0))
     item = PrintQueueItem(
         printer_id=old_printer.id,
@@ -635,7 +612,6 @@ async def test_with_billing_off_a_dispatch_prices_nothing(db_session, printer_fa
     mode with requests to Spoolman, for every job sent."""
     from fastapi import HTTPException
 
-    from backend.app.models.print_queue import PrintQueueItem
     from backend.app.services.print_scheduler import PrintScheduler
 
     printer = await printer_factory()

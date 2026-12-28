@@ -6,8 +6,6 @@ A project that has not been sliced yet carries its mixes only in
 after them.
 """
 
-import io
-import json
 import zipfile
 
 from backend.app.utils.mixed_filaments import (
@@ -17,6 +15,7 @@ from backend.app.utils.mixed_filaments import (
     with_mix_components,
 )
 from backend.app.utils.threemf_tools import extract_project_filaments_from_3mf
+from backend.tests.unit.test_mixed_filaments_3901 import _zip as _mixed_zip
 
 PROJECT = {
     "filament_type": ["PLA", "PLA", "PLA", "PLA", "PLA"],
@@ -35,14 +34,7 @@ EMPTY_SLICE_INFO = (
 
 
 def _zip(project: dict | None = PROJECT, slice_info: str | None = EMPTY_SLICE_INFO) -> zipfile.ZipFile:
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        if project is not None:
-            zf.writestr("Metadata/project_settings.config", json.dumps(project))
-        if slice_info is not None:
-            zf.writestr("Metadata/slice_info.config", slice_info)
-    buf.seek(0)
-    return zipfile.ZipFile(buf)
+    return _mixed_zip(slice_info, project)
 
 
 def test_unsliced_project_mixes_from_project_settings():

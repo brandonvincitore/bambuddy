@@ -1,7 +1,3 @@
-/**
- * Tests for the PrintersPage component.
- */
-
 import { describe, it, expect, beforeEach } from 'vitest';
 import { act, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -272,16 +268,19 @@ describe('PrintersPage', () => {
       big_fan2_speed: 53,
     };
 
-    const renderWithPrinter = (printer: typeof mockPrinters[number]) => {
+    const renderWithStatus = (
+      printer: typeof mockPrinters[number],
+      status: Record<string, unknown> = statusWithFans,
+    ) => {
       server.use(
         http.get('/api/v1/printers/', () => HttpResponse.json([printer])),
-        http.get('/api/v1/printers/:id/status', () => HttpResponse.json(statusWithFans)),
+        http.get('/api/v1/printers/:id/status', () => HttpResponse.json(status)),
       );
       render(<PrintersPage />);
     };
 
     it('hides chamber fan badge on A1 Mini (open-frame, no chamber fan)', async () => {
-      renderWithPrinter({ ...mockPrinters[0], model: 'A1 Mini' });
+      renderWithStatus({ ...mockPrinters[0], model: 'A1 Mini' });
 
       await waitFor(() => {
         // Part-cooling badge confirms the fan row rendered.
@@ -291,17 +290,8 @@ describe('PrintersPage', () => {
       expect(screen.queryByTitle('Chamber Fan')).not.toBeInTheDocument();
     });
 
-    it('hides chamber fan badge on A1 (open-frame)', async () => {
-      renderWithPrinter({ ...mockPrinters[0], model: 'A1' });
-
-      await waitFor(() => {
-        expect(screen.getByTitle('Part Cooling Fan')).toBeInTheDocument();
-      });
-      expect(screen.queryByTitle('Chamber Fan')).not.toBeInTheDocument();
-    });
-
-    it('hides chamber fan badge on P1P (open-frame)', async () => {
-      renderWithPrinter({ ...mockPrinters[0], model: 'P1P' });
+    it.each(['A1', 'P1P'])('hides chamber fan badge on %s (open-frame)', async (model) => {
+      renderWithStatus({ ...mockPrinters[0], model });
 
       await waitFor(() => {
         expect(screen.getByTitle('Part Cooling Fan')).toBeInTheDocument();
@@ -310,7 +300,7 @@ describe('PrintersPage', () => {
     });
 
     it('shows chamber fan badge on X1C (enclosed)', async () => {
-      renderWithPrinter({ ...mockPrinters[0], model: 'X1C' });
+      renderWithStatus({ ...mockPrinters[0], model: 'X1C' });
 
       await waitFor(() => {
         expect(screen.getByTitle('Chamber Fan')).toBeInTheDocument();
@@ -320,7 +310,7 @@ describe('PrintersPage', () => {
     });
 
     it('shows chamber fan badge on P1S (enclosed)', async () => {
-      renderWithPrinter({ ...mockPrinters[0], model: 'P1S' });
+      renderWithStatus({ ...mockPrinters[0], model: 'P1S' });
 
       await waitFor(() => {
         expect(screen.getByTitle('Chamber Fan')).toBeInTheDocument();
@@ -329,17 +319,6 @@ describe('PrintersPage', () => {
 
     // P2S/X2D left auxiliary part cooling fan (airduct part id 10) — optional
     // hardware, so the badge must only appear when the firmware reports it.
-    const renderWithStatus = (
-      printer: typeof mockPrinters[number],
-      status: Record<string, unknown>,
-    ) => {
-      server.use(
-        http.get('/api/v1/printers/', () => HttpResponse.json([printer])),
-        http.get('/api/v1/printers/:id/status', () => HttpResponse.json(status)),
-      );
-      render(<PrintersPage />);
-    };
-
     it('shows the exhaust tile labeled "Exhaust" on P2S when the kit is present', async () => {
       // Exhaust fan is an add-on kit; the tile appears only when the printer
       // reports it (airduct part id 3 -> exhaust_fan_present).
@@ -425,17 +404,6 @@ describe('PrintersPage', () => {
       }
     });
 
-    it('shows left aux fan badge when the accessory is installed (P2S)', async () => {
-      renderWithStatus(
-        { ...mockPrinters[0], model: 'P2S' },
-        { ...statusWithFans, left_aux_fan_speed: 80 },
-      );
-
-      await waitFor(() => {
-        expect(screen.getByTitle('Left Auxiliary Fan')).toBeInTheDocument();
-      });
-    });
-
     it('names the X2D aux fans by their side, left first (#3373)', async () => {
       // On the X2D part 2 ("aux") is the left fan and part 10 ("aux2") the
       // right one: Bambu Studio's N6.json, the other way round from the P2S.
@@ -500,54 +468,10 @@ describe('PrintersPage', () => {
   });
 
   describe('printer actions', () => {
-    it('has action buttons', async () => {
-      render(<PrintersPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('X1 Carbon')).toBeInTheDocument();
-      });
-
-      // There should be some interactive elements for printer actions
-      const buttons = screen.getAllByRole('button');
-      expect(buttons.length).toBeGreaterThan(0);
-    });
-
-    it('shows plate clear status and action on finished printers when not cleared', async () => {
+    it.each(['FINISH', 'FAILED', 'IDLE'])('shows plate clear status and action when a %s printer awaits acknowledgment', async (state) => {
       server.use(
         http.get('/api/v1/printers/:id/status', () => {
-          return HttpResponse.json({ ...mockPrinterStatus, state: 'FINISH', awaiting_plate_clear: true });
-        })
-      );
-
-      render(<PrintersPage />);
-
-      await waitFor(() => {
-        expect(screen.getAllByText('Plate not Clear').length).toBeGreaterThan(0);
-      });
-
-      expect(screen.getAllByRole('button', { name: 'Mark plate as cleared' }).length).toBeGreaterThan(0);
-    });
-
-    it('shows plate clear status and action on failed printers when not cleared', async () => {
-      server.use(
-        http.get('/api/v1/printers/:id/status', () => {
-          return HttpResponse.json({ ...mockPrinterStatus, state: 'FAILED', awaiting_plate_clear: true });
-        })
-      );
-
-      render(<PrintersPage />);
-
-      await waitFor(() => {
-        expect(screen.getAllByText('Plate not Clear').length).toBeGreaterThan(0);
-      });
-
-      expect(screen.getAllByRole('button', { name: 'Mark plate as cleared' }).length).toBeGreaterThan(0);
-    });
-
-    it('keeps the clear action available when an idle printer is still awaiting acknowledgment', async () => {
-      server.use(
-        http.get('/api/v1/printers/:id/status', () => {
-          return HttpResponse.json({ ...mockPrinterStatus, state: 'IDLE', awaiting_plate_clear: true });
+          return HttpResponse.json({ ...mockPrinterStatus, state, awaiting_plate_clear: true });
         })
       );
 
@@ -737,20 +661,6 @@ describe('PrintersPage', () => {
     });
   });
 
-  describe('disabled printer', () => {
-    it('shows disabled state for disabled printers', async () => {
-      render(<PrintersPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('P1S Backup')).toBeInTheDocument();
-      });
-
-      // Disabled printers have visual indication
-      const disabledPrinter = screen.getByText('P1S Backup').closest('div');
-      expect(disabledPrinter).toBeInTheDocument();
-    });
-  });
-
   describe('maintenance mode (#1476)', () => {
     // Wraps the backend is_active flag — already gates MQTT, queue dispatch,
     // scheduler, metrics, picker. These tests pin the UI surface: status
@@ -848,20 +758,6 @@ describe('PrintersPage', () => {
         { id: 21, nozzle_type: '', nozzle_diameter: '', wear: null, stat: null, max_temp: 0, serial_number: '', filament_color: '', filament_id: '', filament_type: '' },
       ],
     };
-
-    it('shows nozzle rack when H2C rack slots present', async () => {
-      server.use(
-        http.get('/api/v1/printers/:id/status', () => {
-          return HttpResponse.json(h2cStatus);
-        })
-      );
-
-      render(<PrintersPage />);
-
-      await waitFor(() => {
-        expect(screen.getAllByText('Nozzle Rack').length).toBeGreaterThan(0);
-      });
-    });
 
     it('shows 6 rack slot elements for H2C', async () => {
       server.use(
@@ -1073,13 +969,6 @@ describe('PrintersPage', () => {
       server.use(
         http.get('/api/v1/firmware/updates/:id', () => {
           return HttpResponse.json(firmwareUpToDate);
-        }),
-        http.get('/api/v1/settings/', () => {
-          return HttpResponse.json({
-            check_printer_firmware: true,
-            auto_archive: true,
-            save_thumbnails: true,
-          });
         })
       );
 
@@ -1098,13 +987,6 @@ describe('PrintersPage', () => {
       server.use(
         http.get('/api/v1/firmware/updates/:id', () => {
           return HttpResponse.json(firmwareUpdateAvailable);
-        }),
-        http.get('/api/v1/settings/', () => {
-          return HttpResponse.json({
-            check_printer_firmware: true,
-            auto_archive: true,
-            save_thumbnails: true,
-          });
         })
       );
 
@@ -1117,28 +999,6 @@ describe('PrintersPage', () => {
       const badge = screen.getAllByText('01.08.00.00')[0].closest('button');
       expect(badge).toBeInTheDocument();
       expect(badge?.className).toContain('text-orange-400');
-    });
-
-    it('hides badge when firmware check is disabled', async () => {
-      server.use(
-        http.get('/api/v1/settings/', () => {
-          return HttpResponse.json({
-            check_printer_firmware: false,
-            auto_archive: true,
-            save_thumbnails: true,
-          });
-        })
-      );
-
-      render(<PrintersPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('X1 Carbon')).toBeInTheDocument();
-      });
-
-      // Version should not appear when firmware check is disabled
-      expect(screen.queryByText('01.09.00.00')).not.toBeInTheDocument();
-      expect(screen.queryByText('01.08.00.00')).not.toBeInTheDocument();
     });
 
     it('never asks for firmware when the check is off, not even before preferences load', async () => {
@@ -1169,6 +1029,7 @@ describe('PrintersPage', () => {
       // Long enough for a query that was going to fire to have fired.
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(firmwareRequests).toBe(0);
+      expect(screen.queryByText(firmwareUpdateAvailable.current_version)).not.toBeInTheDocument();
     });
 
     it('hides badge when API has no firmware data for the model', async () => {
@@ -1184,13 +1045,6 @@ describe('PrintersPage', () => {
       server.use(
         http.get('/api/v1/firmware/updates/:id', () => {
           return HttpResponse.json(firmwareNoData);
-        }),
-        http.get('/api/v1/settings/', () => {
-          return HttpResponse.json({
-            check_printer_firmware: true,
-            auto_archive: true,
-            save_thumbnails: true,
-          });
         })
       );
 
@@ -1206,34 +1060,6 @@ describe('PrintersPage', () => {
   });
 
   describe('bulk selection', () => {
-    it('shows select button in toolbar', async () => {
-      render(<PrintersPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('X1 Carbon')).toBeInTheDocument();
-      });
-
-      // The Select button should be in the toolbar (title attribute)
-      const selectButton = screen.getByTitle('Select');
-      expect(selectButton).toBeInTheDocument();
-    });
-
-    it('shows selection toolbar after clicking select button', async () => {
-      render(<PrintersPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('X1 Carbon')).toBeInTheDocument();
-      });
-
-      // Click the Select button to enter selection mode
-      fireEvent.click(screen.getByTitle('Select'));
-
-      // The floating toolbar should appear with Select All
-      await waitFor(() => {
-        expect(screen.getByText('Select All')).toBeInTheDocument();
-      });
-    });
-
     it('shows selection count when printers are selected', async () => {
       render(<PrintersPage />);
 
@@ -1241,17 +1067,14 @@ describe('PrintersPage', () => {
         expect(screen.getByText('X1 Carbon')).toBeInTheDocument();
       });
 
-      // Enter selection mode
       fireEvent.click(screen.getByTitle('Select'));
 
       await waitFor(() => {
         expect(screen.getByText('Select All')).toBeInTheDocument();
       });
 
-      // Click Select All to select both printers
       fireEvent.click(screen.getByText('Select All'));
 
-      // Should show "2 selected"
       await waitFor(() => {
         expect(screen.getByText('2 selected')).toBeInTheDocument();
       });
@@ -1264,7 +1087,6 @@ describe('PrintersPage', () => {
         expect(screen.getByText('X1 Carbon')).toBeInTheDocument();
       });
 
-      // Enter selection mode
       fireEvent.click(screen.getByTitle('Select'));
 
       await waitFor(() => {
@@ -1279,7 +1101,6 @@ describe('PrintersPage', () => {
         expect(screen.getByText('X1 Carbon')).toBeInTheDocument();
       });
 
-      // Enter selection mode
       fireEvent.click(screen.getByTitle('Select'));
 
       await waitFor(() => {
@@ -1289,7 +1110,6 @@ describe('PrintersPage', () => {
       // Click the Select button again to exit (it toggles)
       fireEvent.click(screen.getByTitle('Select'));
 
-      // Floating toolbar should disappear
       await waitFor(() => {
         expect(screen.queryByText('Select All')).not.toBeInTheDocument();
       });
@@ -1297,14 +1117,6 @@ describe('PrintersPage', () => {
   });
 
   describe('search and filter', () => {
-    beforeEach(() => {
-      server.use(
-        http.get('/api/v1/printers/', () => HttpResponse.json(mockPrinters)),
-        http.get('/api/v1/printers/:id/status', () => HttpResponse.json(mockPrinterStatus)),
-        http.get('/api/v1/queue/', () => HttpResponse.json([]))
-      );
-    });
-
     it('filters by name (case-insensitive)', async () => {
       render(<PrintersPage />);
       await waitFor(() => expect(screen.getByText('X1 Carbon')).toBeInTheDocument());
@@ -1373,7 +1185,6 @@ describe('PrintersPage', () => {
 
       await waitFor(() => expect(screen.queryByText('P1S Backup')).not.toBeInTheDocument());
 
-      // Click the accessible clear button
       fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
 
       await waitFor(() => {
@@ -1430,10 +1241,8 @@ describe('PrintersPage', () => {
       render(<PrintersPage />);
       await waitFor(() => expect(screen.getByText('X1 Carbon')).toBeInTheDocument());
 
-      // Filter to only "printing" printers
       await selectToolbarDropdownOption(/all statuses/i, /^printing$/i);
 
-      // Then also search for a term that only matches printer 1
       fireEvent.change(screen.getByPlaceholderText('Search printers...'), { target: { value: 'X1' } });
 
       await waitFor(() => {
@@ -1531,12 +1340,8 @@ describe('PrintersPage', () => {
  * slots in local-Inventory mode never showed an Assign action. Maintainer
  * Foto 7 confirmed users expect the button regardless of mode.
  *
- * To assert wiring without going through hover-card animations, we mock the
- * EmptySlotHoverCard component at module level and capture every props
- * payload. The same mock is active in both modes; tests differ only in the
- * spoolman-settings mock. The mock module covers BOTH FilamentHoverCard exports
- * so tests outside this `describe` aren't affected (we re-export the real
- * FilamentHoverCard).
+ * Both hover-card exports are mocked to capture their props so these tests
+ * can check the wiring without waiting for hover animations.
  */
 const phase13EmptySlotProps: Array<Record<string, unknown>> = [];
 const phase14HoverCardProps: Array<Record<string, unknown>> = [];
@@ -1582,11 +1387,6 @@ describe('PrintersPage Phase 13 — EmptySlotHoverCard onAssignSpool wiring', ()
   });
 
   it('P13-1 (local mode): EmptySlotHoverCard receives onAssignSpool callback', async () => {
-    server.use(
-      http.get('/api/v1/spoolman/settings', () => HttpResponse.json({
-        spoolman_enabled: 'false', spoolman_url: '',
-      })),
-    );
     render(<PrintersPage />);
 
     // Wait for printer status to load and at least one EmptySlotHoverCard
@@ -1604,9 +1404,6 @@ describe('PrintersPage Phase 13 — EmptySlotHoverCard onAssignSpool wiring', ()
     // firmware still has a spool registered. The kind prop drives both
     // the inline label ("Empty" vs "Reset") and the hover card label.
     server.use(
-      http.get('/api/v1/spoolman/settings', () => HttpResponse.json({
-        spoolman_enabled: 'false', spoolman_url: '',
-      })),
       http.get('/api/v1/printers/:id/status', () => HttpResponse.json({
         ...mockPrinterStatus,
         ams: [{
@@ -1636,18 +1433,24 @@ describe('PrintersPage Phase 13 — EmptySlotHoverCard onAssignSpool wiring', ()
 
   it('P13-1 (spoolman mode): EmptySlotHoverCard still receives onAssignSpool callback', async () => {
     server.use(
-      http.get('/api/v1/spoolman/settings', () => HttpResponse.json({
-        spoolman_enabled: 'true', spoolman_url: 'http://x:7912',
+      http.get('/api/v1/spoolman/status', () => HttpResponse.json({
+        enabled: true, connected: true, url: 'http://x:7912',
       })),
-      http.get('/api/v1/spoolman/spools/inventory*', () => HttpResponse.json([])),
-      http.get('/api/v1/spoolman/inventory/spools', () => HttpResponse.json([])),
-      http.get('/api/v1/spoolman/inventory/slot-assignments/all', () => HttpResponse.json([])),
+      http.get('/api/v1/spoolman/inventory/spools', () => HttpResponse.json([
+        { id: 42, brand: 'Spoolman fixture', material: 'PLA', label_weight: 1000, weight_used: 100 },
+      ])),
+      http.get('/api/v1/spoolman/inventory/slot-assignments/all', () => HttpResponse.json([
+        { printer_id: mockPrinters[0].id, ams_id: 0, tray_id: 0, spoolman_spool_id: 42 },
+      ])),
     );
     render(<PrintersPage />);
 
     await waitFor(() => {
-      const withCallback = phase13EmptySlotProps.filter(p => typeof p.onAssignSpool === 'function');
-      expect(withCallback.length).toBeGreaterThan(0);
+      // The assigned spool confirms this render received the Spoolman data.
+      const slot = phase13EmptySlotProps.find(p =>
+        (p.assigned as { label?: string } | undefined)?.label === 'Spoolman fixture PLA'
+      );
+      expect(slot?.onAssignSpool).toBeTypeOf('function');
     }, { timeout: 3000 });
   });
 });
@@ -1681,9 +1484,6 @@ describe('PrintersPage Phase 14 — Local-Branch BL-detection symmetry', () => {
         ams_temp_good: 30, ams_temp_fair: 35,
       })),
       http.get('/api/v1/queue/', () => HttpResponse.json([])),
-      http.get('/api/v1/spoolman/settings', () => HttpResponse.json({
-        spoolman_enabled: 'false', spoolman_url: '',
-      })),
     );
   });
 

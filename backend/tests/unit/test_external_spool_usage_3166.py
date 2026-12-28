@@ -126,7 +126,6 @@ def _db(spools: dict[int, MagicMock]):
     archive.file_path = "archives/142/test.3mf"
     archive.extra_data = None
     archive.plate_id = None
-    selected: list = []
 
     async def execute(stmt, *args, **kwargs):
         entity = stmt.column_descriptions[0].get("entity")
@@ -137,7 +136,6 @@ def _db(spools: dict[int, MagicMock]):
         elif entity is Spool:
             spool_id = stmt.whereclause.right.value
             value = spools.get(spool_id)
-            selected.append(spool_id)
         result.scalar_one_or_none.return_value = value
         result.scalars.return_value.first.return_value = None
         result.scalar.return_value = None
@@ -205,13 +203,11 @@ ABS_ONLY = [{"slot_id": 1, "used_g": 225.14, "type": "ABS", "color": "#000000"}]
 
 
 class TestTheTrackerCharges:
-    @pytest.mark.asyncio
     async def test_the_resolved_mapping_charges_the_external_spool(self):
         results, charged = await _track([255], ABS_ONLY)
         assert [r["spool_id"] for r in results] == [4]
         assert charged == [(255, 1)]
 
-    @pytest.mark.asyncio
     async def test_an_unmapped_slot_does_not_fall_back_to_an_ams_tray(self):
         # A two-filament print where the mapping leaves slot 2 unfed. The old
         # fallback handed slot 2 the second loaded tray instead.
@@ -223,7 +219,6 @@ class TestTheTrackerCharges:
         assert [r["spool_id"] for r in results] == [20]
         assert charged == [(0, 0)]
 
-    @pytest.mark.asyncio
     async def test_an_all_unmapped_capture_defers_to_tray_now(self):
         # A command without ams_mapping2 still captures [-1]. That names no
         # tray, so the printer's own tray_now decides -- not AMS slot 1.
@@ -231,7 +226,6 @@ class TestTheTrackerCharges:
         assert (0, 0) not in charged
         assert [r["spool_id"] for r in results] == [4]
 
-    @pytest.mark.asyncio
     async def test_the_right_holder_beats_a_tray_an_earlier_print_loaded(self):
         # #3405: a print from the right holder never updates last_loaded_tray,
         # so it still names AMS slot 1 from the print before.
@@ -239,7 +233,6 @@ class TestTheTrackerCharges:
         assert (0, 0) not in charged
         assert [r["spool_id"] for r in results] == [4]
 
-    @pytest.mark.asyncio
     async def test_a_tray_loaded_during_the_print_still_wins_over_255(self):
         # An H2D reads 255 at start and end of an AMS print; the tray it
         # loaded in between is in the tray-change log.

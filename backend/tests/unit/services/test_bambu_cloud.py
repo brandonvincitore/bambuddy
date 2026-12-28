@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.app.services.bambu_cloud import BambuCloudService
+from backend.app.services.bambu_cloud import BambuCloudService, _detect_cloudflare_challenge
 
 
 @pytest.fixture(autouse=True)
@@ -28,15 +28,15 @@ def _stub_csrf_handshake():
         yield fetch
 
 
+@pytest.fixture
+def cloud_service():
+    """Create a BambuCloudService instance."""
+    return BambuCloudService()
+
+
 class TestBambuCloudLogin:
     """Test login flow detection (email vs TOTP)."""
 
-    @pytest.fixture
-    def cloud_service(self):
-        """Create a BambuCloudService instance."""
-        return BambuCloudService()
-
-    @pytest.mark.asyncio
     async def test_login_detects_email_verification(self, cloud_service):
         """When loginType is verifyCode, should return email verification type."""
         mock_response = MagicMock()
@@ -56,7 +56,6 @@ class TestBambuCloudLogin:
             assert result["tfa_key"] is None
             assert "email" in result["message"].lower()
 
-    @pytest.mark.asyncio
     async def test_login_detects_totp(self, cloud_service):
         """When loginType is tfa, should return TOTP verification type with tfaKey."""
         mock_response = MagicMock()
@@ -77,7 +76,6 @@ class TestBambuCloudLogin:
             assert result["tfa_key"] == "test-tfa-key-123"
             assert "authenticator" in result["message"].lower()
 
-    @pytest.mark.asyncio
     async def test_login_direct_success(self, cloud_service):
         """When accessToken is returned directly, should succeed without verification."""
         mock_response = MagicMock()
@@ -96,7 +94,6 @@ class TestBambuCloudLogin:
             assert result["needs_verification"] is False
             assert cloud_service.access_token == "test-access-token"
 
-    @pytest.mark.asyncio
     async def test_login_failure(self, cloud_service):
         """When login fails, should return error message."""
         mock_response = MagicMock()
@@ -118,12 +115,6 @@ class TestBambuCloudLogin:
 class TestBambuCloudEmailVerification:
     """Test email verification flow."""
 
-    @pytest.fixture
-    def cloud_service(self):
-        """Create a BambuCloudService instance."""
-        return BambuCloudService()
-
-    @pytest.mark.asyncio
     async def test_verify_code_success(self, cloud_service):
         """When email code is correct, should return success with token."""
         mock_response = MagicMock()
@@ -141,7 +132,6 @@ class TestBambuCloudEmailVerification:
             assert result["success"] is True
             assert cloud_service.access_token == "test-access-token"
 
-    @pytest.mark.asyncio
     async def test_verify_code_failure(self, cloud_service):
         """When email code is incorrect, should return failure."""
         mock_response = MagicMock()
@@ -162,12 +152,6 @@ class TestBambuCloudEmailVerification:
 class TestBambuCloudTOTPVerification:
     """Test TOTP verification flow."""
 
-    @pytest.fixture
-    def cloud_service(self):
-        """Create a BambuCloudService instance."""
-        return BambuCloudService()
-
-    @pytest.mark.asyncio
     async def test_verify_totp_success(self, cloud_service):
         """When TOTP code is correct, should return success with token."""
         mock_response = MagicMock()
@@ -186,7 +170,6 @@ class TestBambuCloudTOTPVerification:
             assert result["success"] is True
             assert cloud_service.access_token == "test-access-token"
 
-    @pytest.mark.asyncio
     async def test_verify_totp_uses_correct_endpoint(self, cloud_service):
         """TOTP verification should use bambulab.com, not api.bambulab.com."""
         mock_response = MagicMock()
@@ -206,7 +189,6 @@ class TestBambuCloudTOTPVerification:
             assert "bambulab.com/api/sign-in/tfa" in url
             assert "api.bambulab.com" not in url
 
-    @pytest.mark.asyncio
     async def test_verify_totp_empty_response(self, cloud_service):
         """When TOTP returns empty response, should handle gracefully."""
         mock_response = MagicMock()
@@ -221,7 +203,6 @@ class TestBambuCloudTOTPVerification:
             assert result["success"] is False
             assert "empty response" in result["message"].lower()
 
-    @pytest.mark.asyncio
     async def test_verify_totp_cloudflare_blocked(self, cloud_service):
         """When Cloudflare returns a 'Just a moment...' interstitial instead of
         JSON, surface the actionable CF-specific message (issue #1575) rather
@@ -242,7 +223,6 @@ class TestBambuCloudTOTPVerification:
             assert "Cloudflare" in result["message"]
             assert "bambulab.com" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_verify_totp_uses_honest_bambuddy_user_agent(self, cloud_service):
         """TOTP verification identifies as Bambuddy, not as a browser.
 
@@ -293,7 +273,6 @@ class TestBambuCloudRegion:
         cloud = BambuCloudService(region="china")
         assert cloud.base_url == "https://api.bambulab.cn"
 
-    @pytest.mark.asyncio
     async def test_china_region_login_hits_cn_endpoint(self):
         """A login_request from a China-region instance must POST to api.bambulab.cn."""
         cloud = BambuCloudService(region="china")
@@ -311,7 +290,6 @@ class TestBambuCloudRegion:
             assert "api.bambulab.cn" in url
             assert "api.bambulab.com" not in url
 
-    @pytest.mark.asyncio
     async def test_china_region_totp_hits_cn_tfa_endpoint(self):
         """TOTP verification from a China-region instance uses the CN TFA endpoint."""
         cloud = BambuCloudService(region="china")
@@ -354,8 +332,6 @@ class TestCloudflareChallengeDetection:
     )
 
     def test_just_a_moment_title_in_body(self):
-        from backend.app.services.bambu_cloud import _detect_cloudflare_challenge
-
         response = MagicMock()
         response.text = self._REPORTER_INTERSTITIAL
         response.status_code = 200
@@ -363,8 +339,6 @@ class TestCloudflareChallengeDetection:
         assert _detect_cloudflare_challenge(response) is not None
 
     def test_challenges_cloudflare_com_in_body(self):
-        from backend.app.services.bambu_cloud import _detect_cloudflare_challenge
-
         response = MagicMock()
         response.text = (
             '<html><body><script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script></body></html>'
@@ -374,8 +348,6 @@ class TestCloudflareChallengeDetection:
         assert _detect_cloudflare_challenge(response) is not None
 
     def test_cf_mitigated_403(self):
-        from backend.app.services.bambu_cloud import _detect_cloudflare_challenge
-
         response = MagicMock()
         response.text = ""
         response.status_code = 403
@@ -383,8 +355,6 @@ class TestCloudflareChallengeDetection:
         assert _detect_cloudflare_challenge(response) is not None
 
     def test_cf_ray_503(self):
-        from backend.app.services.bambu_cloud import _detect_cloudflare_challenge
-
         response = MagicMock()
         response.text = "<html>Under attack</html>"
         response.status_code = 503
@@ -395,8 +365,6 @@ class TestCloudflareChallengeDetection:
         """Application-level 400 with the real "Login failed" JSON the API
         normally returns must NOT be misclassified as a CF challenge — that
         would suppress the actionable upstream error."""
-        from backend.app.services.bambu_cloud import _detect_cloudflare_challenge
-
         response = MagicMock()
         response.text = '{"code":5,"error":"Login failed"}'
         response.status_code = 400
@@ -406,8 +374,6 @@ class TestCloudflareChallengeDetection:
     def test_message_mentions_bambu_lab_and_cloudflare(self):
         """The message must clearly attribute the block to Bambu Lab's
         Cloudflare protection — not to Bambuddy — so users know what to do."""
-        from backend.app.services.bambu_cloud import _detect_cloudflare_challenge
-
         response = MagicMock()
         response.text = "<title>Just a moment...</title>"
         response.status_code = 200
@@ -417,7 +383,6 @@ class TestCloudflareChallengeDetection:
         assert "Cloudflare" in msg
         assert "bambulab.com" in msg
 
-    @pytest.mark.asyncio
     async def test_verify_code_surfaces_cf_message_on_interstitial(self):
         """verify_code (email-code path) must surface the CF message when the
         endpoint returns an HTML interstitial — same shape as verify_totp."""
@@ -437,7 +402,6 @@ class TestCloudflareChallengeDetection:
             assert result["success"] is False
             assert "Cloudflare" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_login_request_surfaces_cf_message_on_interstitial(self):
         """login_request must surface the CF message when the endpoint returns
         an HTML interstitial. Previously the parse error bubbled to
@@ -483,7 +447,6 @@ class TestSlicerSettingVersionParam:
         cloud.access_token = "test-token"
         return cloud
 
-    @pytest.mark.asyncio
     async def test_get_setting_detail_sends_version_param(self):
         """`get_setting_detail` must include the version query param — without
         it Bambu Cloud returns HTTP 400 'field version is not set'."""
@@ -504,7 +467,6 @@ class TestSlicerSettingVersionParam:
             params = mock_get.call_args.kwargs.get("params") or {}
             assert params.get("version"), "get_setting_detail must send ?version=… to avoid 400"
 
-    @pytest.mark.asyncio
     async def test_get_setting_detail_error_includes_response_body(self):
         """The 400 body identifies the exact contract violation. Callers include
         it in log warnings so a next contract change is self-diagnostic instead
@@ -526,7 +488,6 @@ class TestSlicerSettingVersionParam:
             assert "400" in str(exc.value)
             assert "field 'version'" in str(exc.value)
 
-    @pytest.mark.asyncio
     async def test_delete_setting_sends_version_param(self):
         """`delete_setting` hits the same subtree; same requirement applies."""
         cloud = self._auth()

@@ -31,11 +31,7 @@ def _clear_class_state():
 
 
 def _client(serial="SER2953"):
-    client = BambuMQTTClient(ip_address="10.0.0.9", serial_number=serial, access_code="12345678")
-    client._stale_reconnecting = False
-    client._last_message_time = 0.0
-    client.last_connect_error = None
-    return client
+    return BambuMQTTClient(ip_address="10.0.0.9", serial_number=serial, access_code="12345678")
 
 
 def _mid_probe(client):
@@ -75,17 +71,7 @@ def test_a_second_drop_disables_it():
 
     assert client._request_topic_supported is False
     assert BambuMQTTClient._request_topic_cache["SER2953"] is False
-
-
-def test_a_new_client_for_a_disabled_printer_does_not_re_probe():
-    """Unchanged: once disabled, later instances skip the subscription
-    entirely rather than reopening the reconnect loop."""
-    client = _client()
-    _mid_probe(client)
-    _drop(client)
-    _mid_probe(client)
-    _drop(client)
-
+    # Later clients must also skip the subscription to avoid reconnect loops.
     assert _client()._request_topic_supported is False
 
 

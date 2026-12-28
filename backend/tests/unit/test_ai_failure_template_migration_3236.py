@@ -4,24 +4,13 @@ from unittest.mock import patch
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from backend.app.core.database import _migrate_ai_failure_detection_template, seed_notification_templates
 from backend.app.models.notification_template import DEFAULT_TEMPLATES, NotificationTemplate
 
 LEGACY_BODY = "{printer}: {task_name}\nConfidence: {confidence}\nAction taken: {action}"
 AI_DEFAULT = next(t for t in DEFAULT_TEMPLATES if t["event_type"] == "ai_failure_detection")
-
-
-@pytest.fixture
-async def engine():
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    async with engine.begin() as conn:
-        await conn.run_sync(NotificationTemplate.__table__.create)
-    try:
-        yield engine
-    finally:
-        await engine.dispose()
 
 
 @pytest.mark.parametrize(
@@ -32,8 +21,10 @@ async def engine():
         ("printer_error", LEGACY_BODY, LEGACY_BODY),
     ],
 )
-async def test_migration_updates_only_legacy_ai_body_and_is_idempotent(engine, event_type, body, expected_body):
-    session_factory = async_sessionmaker(engine)
+async def test_migration_updates_only_legacy_ai_body_and_is_idempotent(
+    notification_template_engine, event_type, body, expected_body
+):
+    session_factory = async_sessionmaker(notification_template_engine)
     async with session_factory() as session:
         session.add(
             NotificationTemplate(
@@ -46,7 +37,7 @@ async def test_migration_updates_only_legacy_ai_body_and_is_idempotent(engine, e
         await session.commit()
 
     for _ in range(2):
-        async with engine.begin() as conn:
+        async with notification_template_engine.begin() as conn:
             await _migrate_ai_failure_detection_template(conn)
 
     async with session_factory() as session:
@@ -56,10 +47,10 @@ async def test_migration_updates_only_legacy_ai_body_and_is_idempotent(engine, e
         assert template.name == "My template"
 
 
-async def test_seed_and_reset_share_the_provider_neutral_default(engine):
+async def test_seed_and_reset_share_the_provider_neutral_default(notification_template_engine):
     from backend.app.api.routes.notification_templates import reset_template
 
-    session_factory = async_sessionmaker(engine)
+    session_factory = async_sessionmaker(notification_template_engine)
     with patch("backend.app.core.database.async_session", session_factory):
         await seed_notification_templates()
 

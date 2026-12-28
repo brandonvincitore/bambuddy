@@ -152,8 +152,6 @@ class TestExtractFilamentDataFromMqtt:
     def test_color_truncation_at_column_limit(self):
         """filament_color column is VARCHAR(200); long multi-color prints
         must not exceed it."""
-        # 16 trays of 6-char colors + 15 commas = 96+15 = 111 chars. Safe.
-        # Construct an oversized synthetic case with many distinct colors.
         trays = [_tray(i, "PLA", f"{i:06X}") for i in range(4)]
         data = {"ams": {"ams": [_ams_unit(u, trays) for u in range(8)]}}
         result = _extract_filament_data_from_mqtt(data)
@@ -180,8 +178,6 @@ class TestExtractFilamentDataFromMqtt:
         }
         result = _extract_filament_data_from_mqtt(data)
         assert result == {"filament_type": "PLA"}
-        # filament_color absent — not empty string.
-        assert "filament_color" not in result
 
     def test_malformed_unit_skipped_without_crash(self):
         """Defensive: unexpected MQTT shapes (non-dict in ams list, missing
@@ -201,9 +197,8 @@ class TestExtractFilamentDataFromMqtt:
         # Only the well-formed entry contributes; no exception.
         assert result.get("filament_type") == "PLA"
 
-    @pytest.mark.parametrize("data", [None, {}, {"ams": "weird-string"}])
-    def test_garbage_top_level_is_empty(self, data):
-        assert _extract_filament_data_from_mqtt(data or {}) == {}
+    def test_malformed_ams_is_empty(self):
+        assert _extract_filament_data_from_mqtt({"ams": "weird-string"}) == {}
 
 
 class TestOnPrintStartCallbackShape:
@@ -241,9 +236,6 @@ class TestOnPrintStartCallbackShape:
             "ams_mapping": [0],
         }
         result = _extract_filament_data_from_mqtt(wrapper, ams_mapping=[0])
-        # The 6-char rgba `FFFFFF` is what the AMS reports (with `FF` alpha
-        # tail trimmed by the catalog) — the helper preserves whatever the
-        # firmware sends.
         assert result == {"filament_type": "PETG", "filament_color": "#FFFFFF"}
 
     def test_wrapper_with_no_ams_mapping_falls_back_to_all_loaded(self):

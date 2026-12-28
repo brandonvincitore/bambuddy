@@ -49,3 +49,13 @@ export function aiDetectionClass(detection?: AiDetection): AiDetectionClass {
 export function hasVerdict(cls: AiDetectionClass): boolean {
   return cls === 'failure' || cls === 'warning' || cls === 'safe';
 }
+
+/** Both failure detection providers use null for all printers and [] for none. */
+export function storedPrinterList(value: string | null | undefined): number[] | null {
+  try {
+    const list = value ? JSON.parse(value) : null;
+    return Array.isArray(list) ? list : null;
+  } catch {
+    return null;
+  }
+}

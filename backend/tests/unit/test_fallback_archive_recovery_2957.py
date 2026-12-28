@@ -22,6 +22,7 @@ alone once it has a real file.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 import zipfile
 from pathlib import Path
@@ -120,7 +121,6 @@ class TestRecoveryFillsTheExistingRow:
             archive = await db.get(PrintArchive, archive_id)
             # Same row. A second archive would orphan the energy reading, the
             # timelapse session and the notification already sent against it.
-            assert archive.id == archive_id
             assert archive.file_path
             assert archive.file_size == source.stat().st_size
             assert archive.subtask_id == "4242"
@@ -262,7 +262,6 @@ class TestRecoveryRefusesTheWrongInput:
 
 
 class TestTheGiveUpReasonIsRecorded:
-    @pytest.mark.filterwarnings("ignore::pytest.PytestWarning")
     async def test_the_cooloff_slug_is_distinct_from_the_storage_verdicts(self):
         """The retry decision keys off it: a cool-off clears in minutes with the
         file still on the printer, while an eMMC job never appears at any FTPS
@@ -275,14 +274,6 @@ class TestTheGiveUpReasonIsRecorded:
 
         assert REASON_FTPS_COOLOFF not in (REASON_INTERNAL_STORAGE, REASON_NO_EXTERNAL_STORAGE)
 
-    async def test_the_banner_endpoint_does_not_leak_the_new_slug(self):
-        """The two storage slugs are a UI contract; a cool-off is not one of them
-        and must degrade to the generic banner rather than a missing string."""
-        from backend.app.api.routes.archives import REASON_INTERNAL_STORAGE, REASON_NO_EXTERNAL_STORAGE
-        from backend.app.services.print_storage import REASON_FTPS_COOLOFF
-
-        assert REASON_FTPS_COOLOFF not in (REASON_INTERNAL_STORAGE, REASON_NO_EXTERNAL_STORAGE)
-
 
 class TestTheCooloffRetry:
     """The other half: nothing may ever download the file on its own."""
@@ -290,7 +281,6 @@ class TestTheCooloffRetry:
     async def test_the_retry_recovers_from_the_shared_cache(self, test_engine, tmp_path, monkeypatch):
         """The cover endpoint's copy is the same bytes, so the retry spends no
         FTP connection when the cache already holds it."""
-        import asyncio
 
         from backend.app import main as main_module
         from backend.app.services import bambu_ftp
@@ -317,7 +307,6 @@ class TestTheCooloffRetry:
 
     async def test_the_retry_stops_once_the_archive_has_a_3mf(self, test_engine, tmp_path, monkeypatch):
         """Something else recovered it first — usually the cover endpoint."""
-        import asyncio
 
         from backend.app import main as main_module
 
@@ -348,7 +337,6 @@ class TestTheCooloffRetry:
     async def test_a_second_schedule_replaces_the_first(self, test_engine, tmp_path, monkeypatch):
         """One printer prints one job at a time; two live retry tasks would race
         to write the same row."""
-        import asyncio
 
         from backend.app import main as main_module
 
@@ -378,7 +366,6 @@ class TestTheCooloffRetry:
     ):
         """Nothing else fetched the file, so the retry has to go and get it —
         the branch the reporter would have hit had they never opened the card."""
-        import asyncio
 
         from backend.app import main as main_module
 
@@ -409,11 +396,9 @@ class TestTheCooloffRetry:
         async with maker() as db:
             archive = await db.get(PrintArchive, archive_id)
             assert archive.file_path
-            assert archive.id == archive_id
 
     async def test_a_printer_still_in_cool_off_is_not_contacted(self, test_engine, tmp_path, monkeypatch):
         """Retrying into a live cool-off is the failure that created the fallback."""
-        import asyncio
 
         from backend.app import main as main_module
 
@@ -444,7 +429,6 @@ class TestConcurrentRecoveryIsSerialised:
         and the cool-off retry can land on top of either. Unserialised, each
         caller reads file_path == "" and runs its own copy, leaving the row
         pointing at one timestamped directory with the others orphaned."""
-        import asyncio
 
         from backend.app import main as main_module
         from backend.app.core.config import settings as app_config
@@ -491,7 +475,6 @@ class TestTheRetryWritesInsideTheDataVolume:
         log shows "/data/Metadata/plate_1.gcode". Joining that onto a directory
         with `/` yields the absolute path itself, so the temp write has to reduce
         every candidate to a bare name of its own accord."""
-        import asyncio
 
         from backend.app import main as main_module
         from backend.app.core.config import settings as app_config

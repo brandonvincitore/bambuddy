@@ -23,6 +23,7 @@ import pytest
 
 from backend.app.api.routes import settings as settings_routes
 from backend.app.core.config import settings as app_settings
+from backend.tests._fixtures.sqlite_backup import create_legacy_backup_schema
 
 STEP_SECONDS = 0.5
 TICK_SECONDS = 0.02
@@ -65,7 +66,7 @@ class _Ticker:
 def _data_dir(monkeypatch, tmp_path):
     db_path = tmp_path / "bambuddy.db"
     with sqlite3.connect(db_path) as db:
-        db.execute("CREATE TABLE backup_marker (id INTEGER PRIMARY KEY)")
+        create_legacy_backup_schema(db)
     (tmp_path / "archive" / "1").mkdir(parents=True)
     (tmp_path / "archive" / "1" / "print.3mf").write_bytes(b"x" * 1024)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
@@ -73,7 +74,6 @@ def _data_dir(monkeypatch, tmp_path):
     monkeypatch.setattr(app_settings, "database_url", f"sqlite+aiosqlite:///{db_path}")
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.sqlite_only  # copies the app's own SQLite database file
 @pytest.mark.parametrize("step", ["_copy_backup_dirs", "_write_backup_zip", "_copy_sqlite_database"])
@@ -94,10 +94,11 @@ async def test_a_slow_backup_step_does_not_block_the_loop(async_client, monkeypa
     assert min(ticker.during_step) >= MIN_TICKS, f"{step} blocked the event loop: {ticker.during_step}"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.sqlite_only  # restores into the app's own SQLite database file
-@pytest.mark.parametrize("step", ["_extract_backup_zip", "_restore_sqlite_db", "_restore_data_dirs"])
+@pytest.mark.parametrize(
+    "step", ["_extract_backup_zip", "_validate_backup_sqlite", "_restore_sqlite_db", "_restore_data_dirs"]
+)
 async def test_a_slow_restore_step_does_not_block_the_loop(async_client, monkeypatch, tmp_path, step):
     _data_dir(monkeypatch, tmp_path)
     out = tmp_path / "out"
@@ -132,7 +133,6 @@ async def test_a_slow_restore_step_does_not_block_the_loop(async_client, monkeyp
     assert min(ticker.during_step) >= MIN_TICKS, f"{step} blocked the event loop: {ticker.during_step}"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_unsafe_path_is_still_refused(async_client):
     buffer = io.BytesIO()
@@ -149,7 +149,6 @@ async def test_an_unsafe_path_is_still_refused(async_client):
     assert "unsafe path" in response.json()["detail"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_file_that_is_not_a_zip_is_still_refused(async_client):
     response = await async_client.post(

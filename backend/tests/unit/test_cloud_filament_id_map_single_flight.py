@@ -25,8 +25,10 @@ def _empty():
     cloud.forget_all_cloud_presets()
 
 
-def _slow_cloud(release: asyncio.Event):
+def _slow_cloud(release: asyncio.Event, entered: asyncio.Event | None = None):
     async def settings():
+        if entered is not None:
+            entered.set()
         await release.wait()
         return {"filament": {"private": [{"setting_id": "S1"}]}}
 
@@ -70,17 +72,20 @@ async def test_views_arriving_together_share_one_build():
 async def test_a_build_running_when_the_account_signs_out_is_not_cached():
     release = asyncio.Event()
 
-    async def build(db, user):
-        return _slow_cloud(release)
-
+    entered = asyncio.Event()
+    build = AsyncMock(return_value=_slow_cloud(release, entered))
     with (
-        patch.object(cloud, "build_authenticated_cloud", new=build),
+        patch.object(cloud, "build_authenticated_cloud", build),
         patch("backend.app.core.database.async_session", new=_own_session),
     ):
         call = asyncio.create_task(cloud.get_filament_id_map(current_user=SimpleNamespace(id=7)))
-        await asyncio.sleep(0.05)
-        cloud._forget_account_presets(7)
-        release.set()
-        await call
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=1)
+            cloud._forget_account_presets(7)
+        finally:
+            release.set()
+            result = await call
+
+    assert result == {"P1": "Mine"}
 
     assert 7 not in cloud._filament_id_name_cache

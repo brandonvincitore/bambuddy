@@ -71,11 +71,7 @@ async def _pending(db, username: str) -> None:
 
 
 async def _kinds(db, username: str) -> list[str]:
-    rows = await db.execute(
-        select(AuthEphemeralToken.token_type)
-        .where(AuthEphemeralToken.username == username)
-        .execution_options(populate_existing=True)
-    )
+    rows = await db.execute(select(AuthEphemeralToken.token_type).where(AuthEphemeralToken.username == username))
     return sorted(rows.scalars().all())
 
 

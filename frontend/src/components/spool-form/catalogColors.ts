@@ -94,7 +94,6 @@ export function matchCatalogColors(
     const mfrLower = manufacturer.toLowerCase();
     // A variant word as the "brand" ("Matte") must not match inside a manufacturer name ("MatterHackers").
     if (brandIsVariantWord) return hasWord(mfrLower, brandLower);
-    // Any significant brand word found in manufacturer name
     return brandWords.some(w => mfrLower.includes(w));
   };
 

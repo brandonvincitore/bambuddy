@@ -104,6 +104,10 @@ def base_fonts(pdf: bytes) -> set[bytes]:
 
 
 def drawn_text(roll: RollLayout, data, fields=DEFAULT_LABEL_FIELDS, draw=_draw_label) -> list[tuple]:
+    return _drawn_text(label_size_mm(roll), data, fields, draw)
+
+
+def _drawn_text(size_mm, data, fields=DEFAULT_LABEL_FIELDS, draw=_draw_label) -> list[tuple]:
     """Every piece of text drawn on one black-and-white label, as
     (x, baseline, text, font, size)."""
     drawn: list[tuple] = []
@@ -113,7 +117,7 @@ def drawn_text(roll: RollLayout, data, fields=DEFAULT_LABEL_FIELDS, draw=_draw_l
         drawn.append((x, y, text, self._fontname, self._fontsize))
         return real(self, x, y, text, *args, **kwargs)
 
-    w_mm, h_mm = label_size_mm(roll)
+    w_mm, h_mm = size_mm
     c = rl_canvas.Canvas(io.BytesIO(), pagesize=(w_mm * mm, h_mm * mm))
     with patch.object(rl_canvas.Canvas, "drawString", record):
         draw(c, 0, 0, w_mm * mm, h_mm * mm, data, True, fields)
@@ -276,19 +280,9 @@ def test_12_mm_tape_keeps_the_hex_code_when_the_name_repeats_the_brand():
 
 def test_a_taller_tight_label_keeps_the_spool_id_under_the_lines():
     """Only a label too low for it moves the ID: at 15 mm it stays below."""
-    w, h = 60 * mm, 15 * mm
-    drawn: list[tuple[float, float, str]] = []
-    real = rl_canvas.Canvas.drawString
-
-    def record(self, x, y, text, *args, **kwargs):
-        drawn.append((x, y, text))
-        return real(self, x, y, text, *args, **kwargs)
-
-    c = rl_canvas.Canvas(io.BytesIO(), pagesize=(w, h))
-    with patch.object(rl_canvas.Canvas, "drawString", record):
-        _draw_label(c, 0, 0, w, h, spool(LONG_NAME), True, DEFAULT_LABEL_FIELDS)
-    assert [text for _x, _y, text in drawn] == ["Brand", "PLA", "#FF0000", "#128"]
-    assert len({x for x, _y, _text in drawn}) == 1  # one column
+    drawn = _drawn_text((60, 15), spool(LONG_NAME))
+    assert [text for _x, _y, text, _font, _size in drawn] == ["Brand", "PLA", "#FF0000", "#128"]
+    assert len({x for x, *_ in drawn}) == 1  # one column
 
 
 @pytest.mark.parametrize("tape", list(TAPES))

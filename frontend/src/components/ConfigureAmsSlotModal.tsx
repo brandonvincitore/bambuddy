@@ -47,7 +47,6 @@ interface ConfigureAmsSlotModalProps {
   printerState?: string | null;
 }
 
-// Known filament material types
 const MATERIAL_TYPES = ['PLA', 'PETG', 'PCTG', 'ABS', 'ASA', 'TPU', 'PC', 'PA', 'NYLON', 'PVA', 'HIPS', 'PP', 'PET'];
 
 // Extract filament type from preset name by finding known material type
@@ -169,13 +168,11 @@ function kProfileNozzleSuffix(
   return ` \u00b7 ${profile.extruder_id === 1 ? t('common.left') : t('common.right')}`;
 }
 
-// Check if a preset is a user preset (not built-in)
 function isUserPreset(settingId: string): boolean {
   // Built-in presets have specific patterns, user presets are UUIDs
   return !settingId.startsWith('GF') && !settingId.startsWith('P1');
 }
 
-// Common color name to hex mapping
 const COLOR_NAME_MAP: Record<string, string> = {
   // Basic colors
   'white': 'FFFFFF',
@@ -266,13 +263,11 @@ const QUICK_COLORS_EXTENDED = [
   { name: 'Cream', hex: 'FFFDD0' },
 ];
 
-// Try to convert color name to hex
 function colorNameToHex(name: string): string | null {
   const normalized = name.toLowerCase().trim();
   return COLOR_NAME_MAP[normalized] || null;
 }
 
-// Escape regex metacharacters and turn whitespace into ``\s+`` so a literal
 export function ConfigureAmsSlotModal({
   isOpen,
   onClose,
@@ -347,7 +342,6 @@ export function ConfigureAmsSlotModal({
     retry: false,
   });
 
-  // Fetch local presets
   const { data: localPresets, isLoading: localLoading } = useQuery({
     queryKey: ['localPresets'],
     queryFn: () => api.getLocalPresets(),
@@ -372,7 +366,6 @@ export function ConfigureAmsSlotModal({
     retry: false,
   });
 
-  // Fetch color catalog
   const { data: colorCatalog } = useQuery({
     queryKey: ['colorCatalog'],
     queryFn: () => api.getColorCatalog(),
@@ -421,7 +414,6 @@ export function ConfigureAmsSlotModal({
     return printerPresetName(printerModel, nozzleDiameter, printerModelsData);
   }, [printerModel, printerModelsData, nozzleDiameter]);
 
-  // Configure slot mutation
   const configureMutation = useMutation({
     mutationFn: async () => {
       if (!selectedPresetId) throw new Error('No filament preset selected');
@@ -438,11 +430,9 @@ export function ConfigureAmsSlotModal({
       const orcaSettingId = selectedPresetId.startsWith('orca_')
         ? selectedPresetId.replace('orca_', '')
         : selectedPresetId;
-      const orcaPresetCandidate = (!isLocal && !isBuiltin)
+      const orcaPreset = (!isLocal && !isBuiltin)
         ? orcaCloudList?.filament.find(p => p.setting_id === orcaSettingId)
         : undefined;
-      const isOrca = !!orcaPresetCandidate;
-      const orcaPreset = orcaPresetCandidate ?? null;
       const localId = isLocal ? parseInt(selectedPresetId.replace('local_', ''), 10) : null;
       const builtinFilamentId = isBuiltin ? selectedPresetId.replace('builtin_', '') : null;
       const localPreset = isLocal
@@ -453,32 +443,28 @@ export function ConfigureAmsSlotModal({
         : null;
 
       // Get the selected cloud preset details (null for local/builtin/orca presets)
-      const selectedPreset = (!isLocal && !isBuiltin && !isOrca)
+      const selectedPreset = (!isLocal && !isBuiltin && !orcaPreset)
         ? cloudSettings?.filament.find(p => p.setting_id === selectedPresetId)
         : null;
 
-      if (!isLocal && !isBuiltin && !isOrca && !selectedPreset) throw new Error('Selected preset not found');
+      if (!isLocal && !isBuiltin && !orcaPreset && !selectedPreset) throw new Error('Selected preset not found');
       if (isLocal && !localPreset) throw new Error('Selected local preset not found');
       if (isBuiltin && !builtinPreset) throw new Error('Selected builtin preset not found');
-      if (isOrca && !orcaPreset) throw new Error('Selected Orca Cloud preset not found');
 
       // Parse the preset name for filament info
       const presetName = isLocal
         ? localPreset!.name
         : isBuiltin
           ? builtinPreset!.name
-          : isOrca
-            ? orcaPreset!.name
+          : orcaPreset
+            ? orcaPreset.name
             : selectedPreset!.name;
       const parsed = parsePresetName(presetName);
 
-      // Get cali_idx from selected K profile's slot_id (-1 = use default 0.020)
       const caliIdx = selectedKProfileRef.current?.slot_id ?? -1;
 
-      // Use custom color if set, otherwise use current slot color or default
       const color = colorHex || slotInfo.trayColor?.slice(0, 6) || 'FFFFFF';
 
-      // Create the tray_sub_brands from preset name (without printer/nozzle suffix)
       const traySubBrands = presetName.replace(/@.+$/, '').trim();
 
       let trayInfoIdx: string;
@@ -515,7 +501,7 @@ export function ConfigureAmsSlotModal({
           || GENERIC_IDS[material.split(/[-\s]/)[0]]
           || '';
         settingId = '';
-      } else if (isOrca) {
+      } else if (orcaPreset) {
         // The slot needs the profile's own filament_id: it is the one value
         // OrcaSlicer's "Sync filaments" matches a slot by, so anything else
         // reaches the slicer as "Generic <material>" (#3003, #3216). The
@@ -583,7 +569,7 @@ export function ConfigureAmsSlotModal({
       let tempMin = isLocal && localPreset?.nozzle_temp_min ? localPreset.nozzle_temp_min : 190;
       let tempMax = isLocal && localPreset?.nozzle_temp_max ? localPreset.nozzle_temp_max : 230;
 
-      if (!isLocal || isBuiltin || isOrca || (!localPreset?.nozzle_temp_min && !localPreset?.nozzle_temp_max)) {
+      if (!isLocal || isBuiltin || orcaPreset || (!localPreset?.nozzle_temp_min && !localPreset?.nozzle_temp_max)) {
         // Fall back to material-based defaults (prefer parsed material for "Support for" handling)
         const material = (isLocal
           ? (MATERIAL_TYPES.includes(parsedMat) ? parsedMat : localPreset?.filament_type || parsed.material || '')
@@ -624,11 +610,10 @@ export function ConfigureAmsSlotModal({
       // patterns correctly) over stored filament_type which may have been parsed with old logic.
       const trayType = isLocal
         ? (MATERIAL_TYPES.includes(parsedMat) ? parsedMat : localPreset?.filament_type || parsed.material || 'PLA')
-        : isOrca
+        : orcaPreset
           ? (MATERIAL_TYPES.includes(parsedMat) ? parsedMat : parsed.material || 'PLA')
           : (parsed.material || 'PLA');
 
-      // Configure the slot via MQTT
       const result = await api.configureAmsSlot(printerId, slotInfo.amsId, slotInfo.trayId, {
         tray_info_idx: trayInfoIdx,
         tray_type: trayType,
@@ -645,14 +630,14 @@ export function ConfigureAmsSlotModal({
         kprofile_setting_id: selectedKProfileRef.current?.setting_id || undefined,
         // Also pass the K value directly for extrusion_cali_set command
         k_value: kValue,
-        orca_profile_id: isOrca ? orcaSettingId : undefined,
+        orca_profile_id: orcaPreset ? orcaSettingId : undefined,
       });
 
       if (result.k_value_unsent) {
         showToast(t('configureAmsSlot.kValueUnsent'), 'warning');
       }
 
-      if (isOrca && result.orca_fallback_reason) {
+      if (orcaPreset && result.orca_fallback_reason) {
         showToast(
           t(`configureAmsSlot.orcaFallback.${result.orca_fallback_reason}`, { material: trayType }),
           'warning',
@@ -662,18 +647,12 @@ export function ConfigureAmsSlotModal({
       // Save the preset mapping so we can display the correct name in the UI
       // This is needed because user presets use filament_id (e.g., P285e239) as tray_info_idx,
       // which can't be resolved to a name via the filamentInfo API
-      const mappingPresetId = isLocal
-        ? `local_${localId}`
-        : isBuiltin
-          ? `builtin_${builtinFilamentId}`
-          : isOrca
-            ? selectedPresetId
-            : selectedPresetId;
+      const mappingPresetId = isLocal ? `local_${localId}` : selectedPresetId;
       const mappingSource = isLocal
         ? 'local'
         : isBuiltin
           ? 'builtin'
-          : isOrca
+          : orcaPreset
             ? 'orca_cloud'
             : 'cloud';
       try {
@@ -698,7 +677,6 @@ export function ConfigureAmsSlotModal({
     },
   });
 
-  // Reset slot mutation
   const resetMutation = useMutation({
     mutationFn: async () => {
       return api.resetAmsSlot(printerId, slotInfo.amsId, slotInfo.trayId);
@@ -882,10 +860,6 @@ export function ConfigureAmsSlotModal({
     };
   }, [selectedPresetId, cloudSettings?.filament, localPresets?.filament, builtinFilaments, orcaCloudList?.filament, slotPresetFilament]);
 
-  // For backwards compatibility with the label
-  const selectedMaterial = selectedPresetInfo?.fullName || '';
-
-  // Filter color catalog entries matching the selected preset's brand + material
   const catalogColors = useMemo(() => {
     if (!colorCatalog || !selectedPresetInfo) return [];
     return catalogColorsForPreset(colorCatalog, selectedPresetInfo.fullName, selectedPresetInfo.brand);
@@ -1252,20 +1226,15 @@ export function ConfigureAmsSlotModal({
     slotInfo.extruderId,
   ]);
 
-  // Escape key handler
-  const handleKeyDown = useCallback((e: KeyboardEvent) => {
-    // Escape in the reset confirm closes only the confirm.
-    if (e.key === 'Escape' && !showResetConfirm) {
-      onClose();
-    }
-  }, [onClose, showResetConfirm]);
-
   useEffect(() => {
-    if (isOpen) {
-      document.addEventListener('keydown', handleKeyDown);
-      return () => document.removeEventListener('keydown', handleKeyDown);
-    }
-  }, [isOpen, handleKeyDown]);
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Escape in the reset confirm closes only the confirm.
+      if (e.key === 'Escape' && !showResetConfirm) onClose();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose, showResetConfirm]);
 
   const isLoading = (settingsLoading && !cloudError) || localLoading || builtinLoading || kprofilesLoading;
 
@@ -1295,9 +1264,286 @@ export function ConfigureAmsSlotModal({
   // always six characters, so only the tray fallback ever carries an alpha (#2912).
   const displayColor = colorHex || slotInfo.trayColor || 'FFFFFF';
 
+  const renderSlotFields = () => {
+    const presetLabel = (
+      <label className="block text-sm text-bambu-gray mb-2">
+        {t('configureAmsSlot.filamentProfile')} <span className="text-red-600 dark:text-red-400">*</span>
+      </label>
+    );
+    const presetSearch = (
+      <>
+        <input
+          type="text"
+          placeholder={t('configureAmsSlot.searchPresets')}
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          className={`w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white placeholder:text-bambu-gray focus:border-bambu-green focus:outline-none mb-2${fullScreen ? ' shrink-0' : ''}`}
+        />
+        <div className={`${fullScreen ? 'flex-1 min-h-0' : 'max-h-48'} overflow-y-auto space-y-1`}>
+          {filteredPresets.length === 0 ? (
+            <p className="text-center py-4 text-bambu-gray">
+              {(cloudSettings?.filament?.length === 0 && !localPresets?.filament?.length)
+                ? t('configureAmsSlot.noPresetsAvailable')
+                : t('configureAmsSlot.noMatchingPresets')}
+            </p>
+          ) : (
+            filteredPresets.map((preset) => (
+              <button
+                key={preset.id}
+                data-preset-id={preset.id}
+                onClick={() => setSelectedPresetId(preset.id)}
+                className={`group w-full p-2 rounded-lg border text-left transition-colors ${
+                  selectedPresetId === preset.id
+                    ? 'bg-bambu-green/20 border-bambu-green'
+                    : 'bg-bambu-dark border-bambu-dark-tertiary hover:border-bambu-gray'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-white text-sm truncate group-hover:whitespace-normal group-hover:break-all" title={preset.name}>{preset.name}</span>
+                  <div className="flex items-center gap-1 flex-shrink-0">
+                    {preset.source === 'local' && (
+                      <span className="text-xs px-1.5 py-0.5 rounded bg-green-100 dark:bg-green-500/20 text-green-700 dark:text-green-400">
+                        {t('profiles.localProfiles.badge')}
+                      </span>
+                    )}
+                    {preset.source === 'orca_cloud' && (
+                      <span className="text-xs px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-400">
+                        {t('configureAmsSlot.orcaCloud')}
+                      </span>
+                    )}
+                    {preset.source === 'cloud' && (
+                      <span className="text-xs px-1.5 py-0.5 rounded bg-bambu-blue/20 text-bambu-blue">
+                        {t('configureAmsSlot.bambuCloud')}
+                      </span>
+                    )}
+                    {preset.source === 'builtin' && (
+                      <span className="text-xs px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400">
+                        {t('configureAmsSlot.builtin')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </button>
+            ))
+          )}
+        </div>
+      </>
+    );
+
+    const kProfilePicker = (
+      <div>
+        <label className="block text-sm text-bambu-gray mb-2">
+          {t('configureAmsSlot.kProfileLabel')}
+          {selectedPresetInfo?.fullName && (
+            <span className="ml-2 text-xs text-bambu-blue">
+              {t('configureAmsSlot.filteringFor', { material: selectedPresetInfo.fullName })}
+            </span>
+          )}
+          {slotHotendLabel && (
+            <span className="ml-2 text-xs text-bambu-gray" data-testid="slot-hotend">
+              {slotHotendLabel}
+            </span>
+          )}
+        </label>
+        {hasAnyKProfile ? (
+          <div className="relative">
+            <select
+              value={selectedKProfile ? kProfileOptionValue(selectedKProfile) : ''}
+              onChange={(e) => selectKProfileByValue(e.target.value)}
+              className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none appearance-none pr-10"
+            >
+              <option value="">{t('configureAmsSlot.noKProfile')}</option>
+              {matchingKProfiles.map((profile) => (
+                <option key={kProfileOptionValue(profile)} value={kProfileOptionValue(profile)}>
+                  {kProfileFlowPrefix(profile)}{profile.name} (K={profile.k_value}){kProfileNozzleSuffix(profile, isDualNozzleProfiles, t)}
+                </option>
+              ))}
+              {otherKProfiles.length > 0 && (
+                <optgroup label={t('configureAmsSlot.otherKProfiles')}>
+                  {otherKProfiles.map((profile) => (
+                    <option key={kProfileOptionValue(profile)} value={kProfileOptionValue(profile)}>
+                      {kProfileFlowPrefix(profile)}{profile.name} (K={profile.k_value}){kProfileNozzleSuffix(profile, isDualNozzleProfiles, t)}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+            <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray pointer-events-none" />
+          </div>
+        ) : kprofilesUnread ? (
+          <p className="text-sm text-amber-700 dark:text-amber-400 py-2">
+            {t('configureAmsSlot.kProfilesUnread')}
+          </p>
+        ) : selectedPresetId ? (
+          <p className="text-sm text-bambu-gray italic py-2">
+            {t('configureAmsSlot.noMatchingKProfiles')}
+          </p>
+        ) : (
+          <span className="inline-block text-xs px-2 py-1 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-300 dark:border-amber-500/30">
+            {t('configureAmsSlot.selectFilamentFirst')}
+          </span>
+        )}
+        {selectedKProfile && (
+          <p className="text-xs text-bambu-green mt-1">
+            {t('configureAmsSlot.kFromCalibration', { value: selectedKProfile.k_value })}
+          </p>
+        )}
+      </div>
+    );
+
+    const colorPicker = (
+      <div>
+        <label className="block text-sm text-bambu-gray mb-2">
+          {t('configureAmsSlot.customColorLabel')}
+        </label>
+        {catalogColors.length > 0 && (
+          <div className="mb-3">
+            <p className="text-xs text-bambu-gray mb-1.5">
+              {t('configureAmsSlot.presetColors', { name: selectedPresetInfo?.fullName })}
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {catalogColors.map((entry) => (
+                <button
+                  key={entry.id}
+                  onClick={() => {
+                    const hex = entry.hex_color.replace('#', '').toUpperCase();
+                    setColorHex(hex);
+                    setColorInput(entry.color_name);
+                  }}
+                  className={`h-7 px-2 rounded-md border-2 transition-all flex items-center gap-1.5 ${
+                    colorHex === entry.hex_color.replace('#', '').toUpperCase()
+                      ? 'border-bambu-green scale-105'
+                      : 'border-white/20 hover:border-white/40'
+                  }`}
+                  title={entry.color_name}
+                >
+                  <span
+                    className="w-4 h-4 rounded-full border border-black/20 flex-shrink-0"
+                    style={{ backgroundColor: entry.hex_color }}
+                  />
+                  <span className="text-xs text-white/80 whitespace-nowrap">{entry.color_name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="flex flex-wrap gap-1.5 mb-2">
+          {QUICK_COLORS_BASIC.map((color) => (
+            <button
+              key={color.hex}
+              onClick={() => {
+                setColorHex(color.hex);
+                setColorInput(color.name);
+              }}
+              className={`w-7 h-7 rounded-md border-2 transition-all ${
+                colorHex === color.hex
+                  ? 'border-bambu-green scale-110'
+                  : 'border-white/20 hover:border-white/40'
+              }`}
+              style={{ backgroundColor: `#${color.hex}` }}
+              title={color.name}
+            />
+          ))}
+          <button
+            onClick={() => setShowExtendedColors(!showExtendedColors)}
+            className="w-7 h-7 rounded-md border-2 border-white/20 hover:border-white/40 flex items-center justify-center text-white/60 hover:text-white/80 transition-all text-xs"
+            title={showExtendedColors ? t('configureAmsSlot.showLessColors') : t('configureAmsSlot.showMoreColors')}
+          >
+            {showExtendedColors ? '−' : '+'}
+          </button>
+        </div>
+        {showExtendedColors && (
+          <div className="flex flex-wrap gap-1.5 mb-2">
+            {QUICK_COLORS_EXTENDED.map((color) => (
+              <button
+                key={color.hex}
+                onClick={() => {
+                  setColorHex(color.hex);
+                  setColorInput(color.name);
+                }}
+                className={`w-7 h-7 rounded-md border-2 transition-all ${
+                  colorHex === color.hex
+                    ? 'border-bambu-green scale-110'
+                    : 'border-white/20 hover:border-white/40'
+                }`}
+                style={{ backgroundColor: `#${color.hex}` }}
+                title={color.name}
+              />
+            ))}
+          </div>
+        )}
+        <div className="flex gap-2 items-center">
+          <div
+            className="w-10 h-10 rounded-lg border-2 border-white/20 flex-shrink-0"
+            style={getSwatchStyle(displayColor)}
+          />
+          <input
+            type="text"
+            placeholder={t('configureAmsSlot.colorPlaceholder')}
+            value={colorInput}
+            onChange={(e) => {
+              const input = e.target.value;
+              setColorInput(input);
+              const nameHex = colorNameToHex(input);
+              if (nameHex) {
+                setColorHex(nameHex);
+              } else {
+                const cleaned = input.replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+                if (cleaned.length === 6) {
+                  setColorHex(cleaned);
+                } else if (cleaned.length === 3) {
+                  setColorHex(cleaned.split('').map(c => c + c).join(''));
+                }
+              }
+            }}
+            className="flex-1 px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white placeholder:text-bambu-gray focus:border-bambu-green focus:outline-none text-sm"
+          />
+          {colorHex && (
+            <button
+              onClick={() => {
+                setColorHex('');
+                setColorInput('');
+              }}
+              className="px-2 py-1 text-xs text-bambu-gray hover:text-white bg-bambu-dark-tertiary rounded"
+              title={t('configureAmsSlot.clearCustomColor')}
+            >
+              {t('configureAmsSlot.clear')}
+            </button>
+          )}
+        </div>
+        {colorHex && (
+          <p className="text-xs text-bambu-gray mt-1.5">
+            {t('configureAmsSlot.hexLabel', { hex: colorHex })}
+          </p>
+        )}
+      </div>
+    );
+
+    return fullScreen ? (
+      <div className="flex gap-4 h-full">
+        <div className="w-1/2 flex flex-col min-h-0">
+          {presetLabel}
+          {presetSearch}
+        </div>
+        <div className="w-1/2 flex flex-col gap-4 min-h-0 overflow-y-auto">
+          {kProfilePicker}
+          {colorPicker}
+        </div>
+      </div>
+    ) : (
+      <>
+        <div>
+          {presetLabel}
+          <div className="relative">{presetSearch}</div>
+        </div>
+        {kProfilePicker}
+        {colorPicker}
+      </>
+    );
+  };
+
   return (
     <div className={`fixed inset-0 z-50 flex ${fullScreen ? '' : 'items-center justify-center'}`}>
-      {/* Backdrop */}
       {!fullScreen && (
         <div
           className="absolute inset-0 bg-black/60 backdrop-blur-sm"
@@ -1305,12 +1551,10 @@ export function ConfigureAmsSlotModal({
         />
       )}
 
-      {/* Modal */}
       <div className={fullScreen
         ? 'relative w-full h-full bg-bambu-dark-secondary flex flex-col'
         : 'relative w-full max-w-lg mx-4 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl shadow-2xl'
       }>
-        {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary shrink-0">
           <div className="flex items-center gap-2">
             <Settings2 className="w-5 h-5 text-bambu-blue" />
@@ -1342,9 +1586,7 @@ export function ConfigureAmsSlotModal({
           </button>
         </div>
 
-        {/* Content */}
         <div className={`p-4 overflow-y-auto ${fullScreen ? 'flex-1 min-h-0' : 'space-y-4 max-h-[60vh]'}`}>
-          {/* Success overlay */}
           {showSuccess && (
             <div className="absolute inset-0 bg-bambu-dark-secondary/95 z-10 flex items-center justify-center rounded-xl">
               <div className="text-center space-y-3">
@@ -1355,7 +1597,6 @@ export function ConfigureAmsSlotModal({
             </div>
           )}
 
-          {/* Slot info */}
           {!fullScreen && (
             <div className="p-3 bg-bambu-dark rounded-lg border border-bambu-dark-tertiary">
               <p className="text-xs text-bambu-gray mb-1">{t('configureAmsSlot.configuringSlot')}</p>
@@ -1380,528 +1621,10 @@ export function ConfigureAmsSlotModal({
             <div className="flex justify-center py-8">
               <Loader2 className="w-6 h-6 text-bambu-green animate-spin" />
             </div>
-          ) : fullScreen ? (
-            /* Two-column layout for kiosk display */
-            <div className="flex gap-4 h-full">
-              {/* Left column: Filament preset list (takes full height) */}
-              <div className="w-1/2 flex flex-col min-h-0">
-                <label className="block text-sm text-bambu-gray mb-2">
-                  {t('configureAmsSlot.filamentProfile')} <span className="text-red-600 dark:text-red-400">*</span>
-                </label>
-                <input
-                  type="text"
-                  placeholder={t('configureAmsSlot.searchPresets')}
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white placeholder:text-bambu-gray focus:border-bambu-green focus:outline-none mb-2 shrink-0"
-                />
-                <div className="flex-1 min-h-0 overflow-y-auto space-y-1">
-                  {filteredPresets.length === 0 ? (
-                    <p className="text-center py-4 text-bambu-gray">
-                      {(cloudSettings?.filament?.length === 0 && !localPresets?.filament?.length)
-                        ? t('configureAmsSlot.noPresetsAvailable')
-                        : t('configureAmsSlot.noMatchingPresets')}
-                    </p>
-                  ) : (
-                    filteredPresets.map((preset) => (
-                      <button
-                        key={preset.id}
-                        data-preset-id={preset.id}
-                        onClick={() => setSelectedPresetId(preset.id)}
-                        className={`group w-full p-2 rounded-lg border text-left transition-colors ${
-                          selectedPresetId === preset.id
-                            ? 'bg-bambu-green/20 border-bambu-green'
-                            : 'bg-bambu-dark border-bambu-dark-tertiary hover:border-bambu-gray'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="text-white text-sm truncate group-hover:whitespace-normal group-hover:break-all" title={preset.name}>{preset.name}</span>
-                          <div className="flex items-center gap-1 flex-shrink-0">
-                            {preset.source === 'local' && (
-                              <span className="text-xs px-1.5 py-0.5 rounded bg-green-100 dark:bg-green-500/20 text-green-700 dark:text-green-400">
-                                {t('profiles.localProfiles.badge')}
-                              </span>
-                            )}
-                            {preset.source === 'orca_cloud' && (
-                              <span className="text-xs px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-400">
-                                {t('configureAmsSlot.orcaCloud')}
-                              </span>
-                            )}
-                            {preset.source === 'cloud' && (
-                              <span className="text-xs px-1.5 py-0.5 rounded bg-bambu-blue/20 text-bambu-blue">
-                                {t('configureAmsSlot.bambuCloud')}
-                              </span>
-                            )}
-                            {preset.source === 'builtin' && (
-                              <span className="text-xs px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400">
-                                {t('configureAmsSlot.builtin')}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </button>
-                    ))
-                  )}
-                </div>
-              </div>
-
-              {/* Right column: K Profile + Color */}
-              <div className="w-1/2 flex flex-col gap-4 min-h-0 overflow-y-auto">
-                {/* K Profile Select */}
-                <div>
-                  <label className="block text-sm text-bambu-gray mb-2">
-                    {t('configureAmsSlot.kProfileLabel')}
-                    {selectedMaterial && (
-                      <span className="ml-2 text-xs text-bambu-blue">
-                        {t('configureAmsSlot.filteringFor', { material: selectedMaterial })}
-                      </span>
-                    )}
-                    {slotHotendLabel && (
-                      <span className="ml-2 text-xs text-bambu-gray" data-testid="slot-hotend">
-                        {slotHotendLabel}
-                      </span>
-                    )}
-                  </label>
-                  {hasAnyKProfile ? (
-                    <div className="relative">
-                      <select
-                        value={selectedKProfile ? kProfileOptionValue(selectedKProfile) : ''}
-                        onChange={(e) => selectKProfileByValue(e.target.value)}
-                        className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none appearance-none pr-10"
-                      >
-                        <option value="">{t('configureAmsSlot.noKProfile')}</option>
-                        {matchingKProfiles.map((profile) => (
-                          <option key={kProfileOptionValue(profile)} value={kProfileOptionValue(profile)}>
-                            {kProfileFlowPrefix(profile)}{profile.name} (K={profile.k_value}){kProfileNozzleSuffix(profile, isDualNozzleProfiles, t)}
-                          </option>
-                        ))}
-                        {otherKProfiles.length > 0 && (
-                          <optgroup label={t('configureAmsSlot.otherKProfiles')}>
-                            {otherKProfiles.map((profile) => (
-                              <option key={kProfileOptionValue(profile)} value={kProfileOptionValue(profile)}>
-                                {kProfileFlowPrefix(profile)}{profile.name} (K={profile.k_value}){kProfileNozzleSuffix(profile, isDualNozzleProfiles, t)}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                      </select>
-                      <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray pointer-events-none" />
-                    </div>
-                  ) : kprofilesUnread ? (
-                    <p className="text-sm text-amber-700 dark:text-amber-400 py-2">
-                      {t('configureAmsSlot.kProfilesUnread')}
-                    </p>
-                  ) : selectedPresetId ? (
-                    <p className="text-sm text-bambu-gray italic py-2">
-                      {t('configureAmsSlot.noMatchingKProfiles')}
-                    </p>
-                  ) : (
-                    <span className="inline-block text-xs px-2 py-1 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-300 dark:border-amber-500/30">
-                      {t('configureAmsSlot.selectFilamentFirst')}
-                    </span>
-                  )}
-                  {selectedKProfile && (
-                    <p className="text-xs text-bambu-green mt-1">
-                      {t('configureAmsSlot.kFromCalibration', { value: selectedKProfile.k_value })}
-                    </p>
-                  )}
-                </div>
-
-                {/* Custom color */}
-                <div>
-                  <label className="block text-sm text-bambu-gray mb-2">
-                    {t('configureAmsSlot.customColorLabel')}
-                  </label>
-                  {catalogColors.length > 0 && (
-                    <div className="mb-3">
-                      <p className="text-xs text-bambu-gray mb-1.5">
-                        {t('configureAmsSlot.presetColors', { name: selectedPresetInfo?.fullName })}
-                      </p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {catalogColors.map((entry) => (
-                          <button
-                            key={entry.id}
-                            onClick={() => {
-                              const hex = entry.hex_color.replace('#', '').toUpperCase();
-                              setColorHex(hex);
-                              setColorInput(entry.color_name);
-                            }}
-                            className={`h-7 px-2 rounded-md border-2 transition-all flex items-center gap-1.5 ${
-                              colorHex === entry.hex_color.replace('#', '').toUpperCase()
-                                ? 'border-bambu-green scale-105'
-                                : 'border-white/20 hover:border-white/40'
-                            }`}
-                            title={entry.color_name}
-                          >
-                            <span
-                              className="w-4 h-4 rounded-full border border-black/20 flex-shrink-0"
-                              style={{ backgroundColor: entry.hex_color }}
-                            />
-                            <span className="text-xs text-white/80 whitespace-nowrap">{entry.color_name}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  <div className="flex flex-wrap gap-1.5 mb-2">
-                    {QUICK_COLORS_BASIC.map((color) => (
-                      <button
-                        key={color.hex}
-                        onClick={() => {
-                          setColorHex(color.hex);
-                          setColorInput(color.name);
-                        }}
-                        className={`w-7 h-7 rounded-md border-2 transition-all ${
-                          colorHex === color.hex
-                            ? 'border-bambu-green scale-110'
-                            : 'border-white/20 hover:border-white/40'
-                        }`}
-                        style={{ backgroundColor: `#${color.hex}` }}
-                        title={color.name}
-                      />
-                    ))}
-                    <button
-                      onClick={() => setShowExtendedColors(!showExtendedColors)}
-                      className="w-7 h-7 rounded-md border-2 border-white/20 hover:border-white/40 flex items-center justify-center text-white/60 hover:text-white/80 transition-all text-xs"
-                      title={showExtendedColors ? t('configureAmsSlot.showLessColors') : t('configureAmsSlot.showMoreColors')}
-                    >
-                      {showExtendedColors ? '−' : '+'}
-                    </button>
-                  </div>
-                  {showExtendedColors && (
-                    <div className="flex flex-wrap gap-1.5 mb-2">
-                      {QUICK_COLORS_EXTENDED.map((color) => (
-                        <button
-                          key={color.hex}
-                          onClick={() => {
-                            setColorHex(color.hex);
-                            setColorInput(color.name);
-                          }}
-                          className={`w-7 h-7 rounded-md border-2 transition-all ${
-                            colorHex === color.hex
-                              ? 'border-bambu-green scale-110'
-                              : 'border-white/20 hover:border-white/40'
-                          }`}
-                          style={{ backgroundColor: `#${color.hex}` }}
-                          title={color.name}
-                        />
-                      ))}
-                    </div>
-                  )}
-                  <div className="flex gap-2 items-center">
-                    <div
-                      className="w-10 h-10 rounded-lg border-2 border-white/20 flex-shrink-0"
-                      style={getSwatchStyle(displayColor)}
-                    />
-                    <input
-                      type="text"
-                      placeholder={t('configureAmsSlot.colorPlaceholder')}
-                      value={colorInput}
-                      onChange={(e) => {
-                        const input = e.target.value;
-                        setColorInput(input);
-                        const nameHex = colorNameToHex(input);
-                        if (nameHex) {
-                          setColorHex(nameHex);
-                        } else {
-                          const cleaned = input.replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
-                          if (cleaned.length === 6) {
-                            setColorHex(cleaned);
-                          } else if (cleaned.length === 3) {
-                            setColorHex(cleaned.split('').map(c => c + c).join(''));
-                          }
-                        }
-                      }}
-                      className="flex-1 px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white placeholder:text-bambu-gray focus:border-bambu-green focus:outline-none text-sm"
-                    />
-                    {colorHex && (
-                      <button
-                        onClick={() => {
-                          setColorHex('');
-                          setColorInput('');
-                        }}
-                        className="px-2 py-1 text-xs text-bambu-gray hover:text-white bg-bambu-dark-tertiary rounded"
-                        title={t('configureAmsSlot.clearCustomColor')}
-                      >
-                        {t('configureAmsSlot.clear')}
-                      </button>
-                    )}
-                  </div>
-                  {colorHex && (
-                    <p className="text-xs text-bambu-gray mt-1.5">
-                      {t('configureAmsSlot.hexLabel', { hex: colorHex })}
-                    </p>
-                  )}
-                </div>
-              </div>
-            </div>
-          ) : (
-            <>
-              {/* Filament Profile Select */}
-              <div>
-                <label className="block text-sm text-bambu-gray mb-2">
-                  {t('configureAmsSlot.filamentProfile')} <span className="text-red-600 dark:text-red-400">*</span>
-                </label>
-                <div className="relative">
-                  <input
-                    type="text"
-                    placeholder={t('configureAmsSlot.searchPresets')}
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white placeholder:text-bambu-gray focus:border-bambu-green focus:outline-none mb-2"
-                  />
-                  <div className="max-h-48 overflow-y-auto space-y-1">
-                    {filteredPresets.length === 0 ? (
-                      <p className="text-center py-4 text-bambu-gray">
-                        {(cloudSettings?.filament?.length === 0 && !localPresets?.filament?.length)
-                          ? t('configureAmsSlot.noPresetsAvailable')
-                          : t('configureAmsSlot.noMatchingPresets')}
-                      </p>
-                    ) : (
-                      filteredPresets.map((preset) => (
-                        <button
-                          key={preset.id}
-                          data-preset-id={preset.id}
-                          onClick={() => setSelectedPresetId(preset.id)}
-                          className={`group w-full p-2 rounded-lg border text-left transition-colors ${
-                            selectedPresetId === preset.id
-                              ? 'bg-bambu-green/20 border-bambu-green'
-                              : 'bg-bambu-dark border-bambu-dark-tertiary hover:border-bambu-gray'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="text-white text-sm truncate group-hover:whitespace-normal group-hover:break-all" title={preset.name}>{preset.name}</span>
-                            <div className="flex items-center gap-1 flex-shrink-0">
-                              {preset.source === 'local' && (
-                                <span className="text-xs px-1.5 py-0.5 rounded bg-green-100 dark:bg-green-500/20 text-green-700 dark:text-green-400">
-                                  {t('profiles.localProfiles.badge')}
-                                </span>
-                              )}
-                              {preset.source === 'orca_cloud' && (
-                                <span className="text-xs px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-400">
-                                  {t('configureAmsSlot.orcaCloud')}
-                                </span>
-                              )}
-                              {preset.source === 'cloud' && (
-                                <span className="text-xs px-1.5 py-0.5 rounded bg-bambu-blue/20 text-bambu-blue">
-                                  {t('configureAmsSlot.bambuCloud')}
-                                </span>
-                              )}
-                              {preset.source === 'builtin' && (
-                                <span className="text-xs px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400">
-                                  {t('configureAmsSlot.builtin')}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* K Profile Select */}
-              <div>
-                <label className="block text-sm text-bambu-gray mb-2">
-                  {t('configureAmsSlot.kProfileLabel')}
-                  {selectedMaterial && (
-                    <span className="ml-2 text-xs text-bambu-blue">
-                      {t('configureAmsSlot.filteringFor', { material: selectedMaterial })}
-                    </span>
-                  )}
-                  {slotHotendLabel && (
-                    <span className="ml-2 text-xs text-bambu-gray" data-testid="slot-hotend">
-                      {slotHotendLabel}
-                    </span>
-                  )}
-                </label>
-                {hasAnyKProfile ? (
-                  <div className="relative">
-                    <select
-                      value={selectedKProfile ? kProfileOptionValue(selectedKProfile) : ''}
-                      onChange={(e) => selectKProfileByValue(e.target.value)}
-                      className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none appearance-none pr-10"
-                    >
-                      <option value="">{t('configureAmsSlot.noKProfile')}</option>
-                      {matchingKProfiles.map((profile) => (
-                        <option key={kProfileOptionValue(profile)} value={kProfileOptionValue(profile)}>
-                          {kProfileFlowPrefix(profile)}{profile.name} (K={profile.k_value}){kProfileNozzleSuffix(profile, isDualNozzleProfiles, t)}
-                        </option>
-                      ))}
-                      {otherKProfiles.length > 0 && (
-                        <optgroup label={t('configureAmsSlot.otherKProfiles')}>
-                          {otherKProfiles.map((profile) => (
-                            <option key={kProfileOptionValue(profile)} value={kProfileOptionValue(profile)}>
-                              {kProfileFlowPrefix(profile)}{profile.name} (K={profile.k_value}){kProfileNozzleSuffix(profile, isDualNozzleProfiles, t)}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </select>
-                    <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray pointer-events-none" />
-                  </div>
-                ) : kprofilesUnread ? (
-                  <p className="text-sm text-amber-700 dark:text-amber-400 py-2">
-                    {t('configureAmsSlot.kProfilesUnread')}
-                  </p>
-                ) : selectedPresetId ? (
-                  <p className="text-sm text-bambu-gray italic py-2">
-                    {t('configureAmsSlot.noMatchingKProfiles')}
-                  </p>
-                ) : (
-                  <span className="inline-block text-xs px-2 py-1 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-300 dark:border-amber-500/30">
-                    {t('configureAmsSlot.selectFilamentFirst')}
-                  </span>
-                )}
-                {selectedKProfile && (
-                  <p className="text-xs text-bambu-green mt-1">
-                    {t('configureAmsSlot.kFromCalibration', { value: selectedKProfile.k_value })}
-                  </p>
-                )}
-              </div>
-
-              {/* Optional: Custom color */}
-              <div>
-                <label className="block text-sm text-bambu-gray mb-2">
-                  {t('configureAmsSlot.customColorLabel')}
-                </label>
-                {/* Catalog colors matching selected preset */}
-                {catalogColors.length > 0 && (
-                  <div className="mb-3">
-                    <p className="text-xs text-bambu-gray mb-1.5">
-                      {t('configureAmsSlot.presetColors', { name: selectedPresetInfo?.fullName })}
-                    </p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {catalogColors.map((entry) => (
-                        <button
-                          key={entry.id}
-                          onClick={() => {
-                            const hex = entry.hex_color.replace('#', '').toUpperCase();
-                            setColorHex(hex);
-                            setColorInput(entry.color_name);
-                          }}
-                          className={`h-7 px-2 rounded-md border-2 transition-all flex items-center gap-1.5 ${
-                            colorHex === entry.hex_color.replace('#', '').toUpperCase()
-                              ? 'border-bambu-green scale-105'
-                              : 'border-white/20 hover:border-white/40'
-                          }`}
-                          title={entry.color_name}
-                        >
-                          <span
-                            className="w-4 h-4 rounded-full border border-black/20 flex-shrink-0"
-                            style={{ backgroundColor: entry.hex_color }}
-                          />
-                          <span className="text-xs text-white/80 whitespace-nowrap">{entry.color_name}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {/* Quick color buttons */}
-                <div className="flex flex-wrap gap-1.5 mb-2">
-                  {QUICK_COLORS_BASIC.map((color) => (
-                    <button
-                      key={color.hex}
-                      onClick={() => {
-                        setColorHex(color.hex);
-                        setColorInput(color.name);
-                      }}
-                      className={`w-7 h-7 rounded-md border-2 transition-all ${
-                        colorHex === color.hex
-                          ? 'border-bambu-green scale-110'
-                          : 'border-white/20 hover:border-white/40'
-                      }`}
-                      style={{ backgroundColor: `#${color.hex}` }}
-                      title={color.name}
-                    />
-                  ))}
-                  <button
-                    onClick={() => setShowExtendedColors(!showExtendedColors)}
-                    className="w-7 h-7 rounded-md border-2 border-white/20 hover:border-white/40 flex items-center justify-center text-white/60 hover:text-white/80 transition-all text-xs"
-                    title={showExtendedColors ? t('configureAmsSlot.showLessColors') : t('configureAmsSlot.showMoreColors')}
-                  >
-                    {showExtendedColors ? '−' : '+'}
-                  </button>
-                </div>
-                {/* Extended colors (collapsible) */}
-                {showExtendedColors && (
-                  <div className="flex flex-wrap gap-1.5 mb-2">
-                    {QUICK_COLORS_EXTENDED.map((color) => (
-                      <button
-                        key={color.hex}
-                        onClick={() => {
-                          setColorHex(color.hex);
-                          setColorInput(color.name);
-                        }}
-                        className={`w-7 h-7 rounded-md border-2 transition-all ${
-                          colorHex === color.hex
-                            ? 'border-bambu-green scale-110'
-                            : 'border-white/20 hover:border-white/40'
-                        }`}
-                        style={{ backgroundColor: `#${color.hex}` }}
-                        title={color.name}
-                      />
-                    ))}
-                  </div>
-                )}
-                {/* Color input: name or hex */}
-                <div className="flex gap-2 items-center">
-                  <div
-                    className="w-10 h-10 rounded-lg border-2 border-white/20 flex-shrink-0"
-                    style={getSwatchStyle(displayColor)}
-                  />
-                  <input
-                    type="text"
-                    placeholder={t('configureAmsSlot.colorPlaceholder')}
-                    value={colorInput}
-                    onChange={(e) => {
-                      const input = e.target.value;
-                      setColorInput(input);
-
-                      // Try to parse as color name first
-                      const nameHex = colorNameToHex(input);
-                      if (nameHex) {
-                        setColorHex(nameHex);
-                      } else {
-                        // Try to parse as hex code
-                        const cleaned = input.replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
-                        if (cleaned.length === 6) {
-                          setColorHex(cleaned);
-                        } else if (cleaned.length === 3) {
-                          // Expand shorthand hex (e.g., F00 -> FF0000)
-                          setColorHex(cleaned.split('').map(c => c + c).join(''));
-                        }
-                      }
-                    }}
-                    className="flex-1 px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white placeholder:text-bambu-gray focus:border-bambu-green focus:outline-none text-sm"
-                  />
-                  {colorHex && (
-                    <button
-                      onClick={() => {
-                        setColorHex('');
-                        setColorInput('');
-                      }}
-                      className="px-2 py-1 text-xs text-bambu-gray hover:text-white bg-bambu-dark-tertiary rounded"
-                      title={t('configureAmsSlot.clearCustomColor')}
-                    >
-                      {t('configureAmsSlot.clear')}
-                    </button>
-                  )}
-                </div>
-                {colorHex && (
-                  <p className="text-xs text-bambu-gray mt-1.5">
-                    {t('configureAmsSlot.hexLabel', { hex: colorHex })}
-                  </p>
-                )}
-              </div>
-            </>
-          )}
+          ) : renderSlotFields()}
         </div>
 
-        {/* Footer */}
         <div className="flex justify-between p-4 border-t border-bambu-dark-tertiary shrink-0">
-          {/* Reset button on the left */}
           <Button
             variant="secondary"
             onClick={() => setShowResetConfirm(true)}
@@ -1921,7 +1644,6 @@ export function ConfigureAmsSlotModal({
               </>
             )}
           </Button>
-          {/* Cancel and Configure buttons on the right */}
           <div className="flex gap-2">
             <Button variant="secondary" onClick={onClose}>
               {t('configureAmsSlot.cancel')}
@@ -1945,7 +1667,6 @@ export function ConfigureAmsSlotModal({
           </div>
         </div>
 
-        {/* Error */}
         {(configureMutation.isError || resetMutation.isError) && (
           <div className="mx-4 mb-4 p-2 bg-red-100 dark:bg-red-500/20 border border-red-300 dark:border-red-500/50 rounded text-sm text-red-700 dark:text-red-400">
             {(configureMutation.error as Error)?.message || (resetMutation.error as Error)?.message}

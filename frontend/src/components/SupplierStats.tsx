@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { api } from '../api/client';
+import { InventoryStatsTable } from './MaterialNumberStats';
 
 // Consumption, cost and stock grouped by the purchase-source supplier
 // (#2988) — "how much did we run through supplier X" straight from the
@@ -13,11 +14,6 @@ interface SupplierStatsProps {
   // honours. It scopes consumption and cost; stock is point-in-time.
   dateFrom?: string;
   dateTo?: string;
-}
-
-function formatGrams(g: number): string {
-  if (Math.abs(g) >= 1000) return `${(g / 1000).toFixed(2)} kg`;
-  return `${Math.round(g)} g`;
 }
 
 export function SupplierStats({ currency, dateFrom, dateTo }: SupplierStatsProps) {
@@ -52,31 +48,16 @@ export function SupplierStats({ currency, dateFrom, dateTo }: SupplierStatsProps
   }
 
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm">
-        <thead>
-          <tr className="text-left text-xs text-bambu-gray border-b border-bambu-dark-tertiary">
-            <th className="py-2 pr-4 font-medium">{t('stats.suppliers.supplier')}</th>
-            <th className="py-2 pr-4 font-medium text-right">{t('stats.suppliers.spools')}</th>
-            <th className="py-2 pr-4 font-medium text-right">{t('stats.suppliers.remaining')}</th>
-            <th className="py-2 pr-4 font-medium text-right">{t('stats.suppliers.consumed')}</th>
-            <th className="py-2 font-medium text-right">{t('stats.suppliers.cost')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data.map((row) => (
-            <tr key={row.supplier_id} className="border-b border-bambu-dark-tertiary/50 last:border-b-0">
-              <td className="py-2 pr-4 text-white font-medium">{row.supplier_name}</td>
-              <td className="py-2 pr-4 text-bambu-gray text-right">{row.spool_count}</td>
-              <td className="py-2 pr-4 text-bambu-gray text-right">{formatGrams(row.remaining_g)}</td>
-              <td className="py-2 pr-4 text-bambu-gray text-right">{formatGrams(row.consumed_g)}</td>
-              <td className="py-2 text-bambu-gray text-right">
-                {currency} {row.cost.toFixed(2)}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <InventoryStatsTable
+      rows={data.map(row => ({ ...row, id: row.supplier_id, name: row.supplier_name }))}
+      currency={currency}
+      labels={{
+        name: t('stats.suppliers.supplier'),
+        spools: t('stats.suppliers.spools'),
+        remaining: t('stats.suppliers.remaining'),
+        consumed: t('stats.suppliers.consumed'),
+        cost: t('stats.suppliers.cost'),
+      }}
+    />
   );
 }

@@ -137,17 +137,13 @@ class TestExtraction:
             "wall_loops",
         ]
         by_key = {o.key: o for o in overrides}
+        # Copying a printer-slot override could apply the designer's start
+        # G-code to a different printer.
+        assert "machine_start_gcode" not in by_key
         assert by_key["wall_loops"].value == "5"
         assert by_key["sparse_infill_density"].value == "100%"
         assert by_key["wall_loops"].printer_coupled is False
         assert by_key["outer_wall_speed"].printer_coupled is True
-
-    def test_never_surfaces_the_printer_slot(self):
-        # machine_start_gcode is listed in the printer entry, not the process
-        # one. Carrying it would push the designer's start G-code onto another
-        # machine — the exact failure the length check exists to prevent.
-        overrides = extract_design_process_overrides(_3mf(_config()))
-        assert "machine_start_gcode" not in {o.key for o in overrides}
 
     def test_rejects_an_array_whose_length_contradicts_the_filament_count(self):
         # Three entries for two filaments: the layout is not the one we know,

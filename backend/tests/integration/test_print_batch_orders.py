@@ -9,32 +9,18 @@ from datetime import datetime
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
+
+from backend.app.models.print_queue import PrintQueueItem
 
 
-@pytest.fixture
-async def printer_factory(db_session):
-    _counter = [0]
-
-    async def _create_printer(**kwargs):
-        from backend.app.models.printer import Printer
-
-        _counter[0] += 1
-        counter = _counter[0]
-        defaults = {
-            "name": f"Batch Printer {counter}",
-            "ip_address": f"192.168.9.{100 + counter}",
-            "serial_number": f"BATCHSERIAL{counter:04d}",
-            "access_code": "12345678",
-            "model": "X1C",
-        }
-        defaults.update(kwargs)
-        printer = Printer(**defaults)
-        db_session.add(printer)
-        await db_session.commit()
-        await db_session.refresh(printer)
-        return printer
-
-    return _create_printer
+async def _set_batch_items_status(db_session, batch_id, status):
+    items = (
+        (await db_session.execute(select(PrintQueueItem).where(PrintQueueItem.batch_id == batch_id))).scalars().all()
+    )
+    for item in items:
+        item.status = status
+    await db_session.commit()
 
 
 @pytest.fixture
@@ -58,7 +44,6 @@ async def archive_factory(db_session):
         archive = PrintArchive(**defaults)
         db_session.add(archive)
         await db_session.commit()
-        await db_session.refresh(archive)
         return archive
 
     return _create_archive
@@ -81,14 +66,11 @@ async def _queue_item(async_client: AsyncClient, printer_id: int, archive_id: in
 
 
 async def _set_status(db_session, item_id: int, status: str):
-    from backend.app.models.print_queue import PrintQueueItem
-
     item = await db_session.get(PrintQueueItem, item_id)
     item.status = status
     await db_session.commit()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestBatchOrderTargets:
     async def test_order_reports_per_plate_targets(self, async_client, archive_factory):
@@ -167,7 +149,6 @@ class TestBatchOrderTargets:
         assert "whole file" in response.json()["detail"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestBatchOrderProgress:
     async def test_failed_run_leaves_the_work_owed(self, async_client, printer_factory, archive_factory, db_session):
@@ -235,7 +216,6 @@ class TestBatchOrderProgress:
         assert result["target_count"] == 3
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestBatchOrderCompletion:
     async def test_status_flips_to_completed_when_targets_met(
@@ -247,8 +227,6 @@ class TestBatchOrderCompletion:
         item = await _queue_item(async_client, printer.id, archive.id, order["id"], plate_id=1)
         await _set_status(db_session, item["id"], "completed")
 
-        # Reading the order re-evaluates it; the PATCH path and the print
-        # completion hook do the same.
         patched = await async_client.patch(f"/api/v1/queue/batches/{order['id']}", json={})
         assert patched.status_code == 200
         assert patched.json()["status"] == "completed"
@@ -291,18 +269,7 @@ class TestBatchOrderCompletion:
         )
         batch_id = response.json()["batch_id"]
 
-        from sqlalchemy import select
-
-        from backend.app.models.print_queue import PrintQueueItem
-
-        items = (
-            (await db_session.execute(select(PrintQueueItem).where(PrintQueueItem.batch_id == batch_id)))
-            .scalars()
-            .all()
-        )
-        for item in items:
-            item.status = "cancelled"
-        await db_session.commit()
+        await _set_batch_items_status(db_session, batch_id, "cancelled")
 
         patched = await async_client.patch(f"/api/v1/queue/batches/{batch_id}", json={})
         assert patched.status_code == 200
@@ -343,7 +310,6 @@ class TestBatchOrderCompletion:
         assert result["status"] == "cancelled"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestBatchBacklog:
     """The Batches tab must not open on months of stale rows.
@@ -365,18 +331,7 @@ class TestBatchBacklog:
         )
         batch_id = response.json()["batch_id"]
 
-        from sqlalchemy import select
-
-        from backend.app.models.print_queue import PrintQueueItem
-
-        items = (
-            (await db_session.execute(select(PrintQueueItem).where(PrintQueueItem.batch_id == batch_id)))
-            .scalars()
-            .all()
-        )
-        for item in items:
-            item.status = "completed"
-        await db_session.commit()
+        await _set_batch_items_status(db_session, batch_id, "completed")
 
         assert (await async_client.get(f"/api/v1/queue/batches/{batch_id}")).json()["status"] == "active"
 
@@ -425,7 +380,6 @@ class TestBatchBacklog:
         shell = PrintBatch(name="Orphaned grouping", quantity=1, status="active")
         db_session.add(shell)
         await db_session.commit()
-        await db_session.refresh(shell)
 
         listed = (await async_client.get("/api/v1/queue/batches")).json()
         assert all(b["id"] != shell.id for b in listed)
@@ -441,7 +395,6 @@ class TestBatchBacklog:
         assert any(b["id"] == order["id"] for b in listed)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestBatchOrderDispatch:
     async def test_dispatch_clones_the_print_configuration(
@@ -467,10 +420,6 @@ class TestBatchOrderDispatch:
         assert response.json()["remaining_count"] == 0
         assert response.json()["pending_count"] == 3
 
-        from sqlalchemy import select
-
-        from backend.app.models.print_queue import PrintQueueItem
-
         rows = (
             (
                 await db_session.execute(
@@ -490,7 +439,6 @@ class TestBatchOrderDispatch:
             assert clone.bed_levelling == "off"
             assert clone.ams_mapping == "[3, -1]"
             assert clone.status == "pending"
-            # Lifecycle state is not copied.
             assert clone.started_at is None
             assert clone.completed_at is None
             assert clone.dispatch_attempts == 0
@@ -519,10 +467,6 @@ class TestBatchOrderDispatch:
             await async_client.post("/api/v1/queue/", json={"printer_id": printer_b.id, "archive_id": archive.id})
         await _queue_item(async_client, printer_a.id, archive.id, order["id"], plate_id=1)
         await _queue_item(async_client, printer_b.id, archive.id, order["id"], plate_id=2)
-
-        from sqlalchemy import select
-
-        from backend.app.models.print_queue import PrintQueueItem
 
         async def pending():
             return (
@@ -556,8 +500,6 @@ class TestBatchOrderDispatch:
         and on real hardware. This fails when that happens.
         """
         from sqlalchemy import inspect, select
-
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         archive = await archive_factory()
@@ -793,7 +735,6 @@ class TestBatchOrderDispatch:
         assert result["status"] == "active"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestBatchOrderHeader:
     async def test_header_fields_round_trip(self, async_client, archive_factory):
@@ -880,7 +821,6 @@ class TestBatchOrderHeader:
         assert patched["target_count"] == 5
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestBatchOrderCost:
     async def test_cost_rolls_up_from_logged_runs(self, async_client, printer_factory, archive_factory, db_session):
@@ -936,7 +876,6 @@ class TestBatchOrderCost:
         assert result["estimated_remaining_cost"] is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestOrderSourcePreservation:
     """Deleting an order's last run for a plate must not strand it (#2960).
@@ -949,8 +888,6 @@ class TestOrderSourcePreservation:
     async def test_last_run_for_a_plate_is_cancelled_not_deleted(
         self, async_client, printer_factory, archive_factory, db_session
     ):
-        from backend.app.models.print_queue import PrintQueueItem
-
         printer = await printer_factory()
         archive = await archive_factory()
         order = await _create_order(async_client, archive.id, [{"plate_id": 1, "quantity_target": 3}])
@@ -960,7 +897,6 @@ class TestOrderSourcePreservation:
         assert response.status_code == 200
         assert response.json()["deleted"] is False
 
-        db_session.expire_all()
         survivor = await db_session.get(PrintQueueItem, item["id"])
         assert survivor is not None
         assert survivor.status == "cancelled"
@@ -986,7 +922,6 @@ class TestOrderSourcePreservation:
         self, async_client, printer_factory, archive_factory, db_session
     ):
         """Only the *last* source is protected — nothing else changes."""
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         archive = await archive_factory()
@@ -996,15 +931,11 @@ class TestOrderSourcePreservation:
 
         response = await async_client.delete(f"/api/v1/queue/{first['id']}")
         assert response.json()["deleted"] is True
-        db_session.expire_all()
         assert await db_session.get(PrintQueueItem, first["id"]) is None
 
     async def test_a_completed_run_is_never_rewritten_as_cancelled(
         self, async_client, printer_factory, archive_factory, db_session
     ):
-        """Deleting history is the user's call; falsifying it is not."""
-        from backend.app.models.print_queue import PrintQueueItem
-
         printer = await printer_factory()
         archive = await archive_factory()
         order = await _create_order(async_client, archive.id, [{"plate_id": 1, "quantity_target": 3}])
@@ -1020,26 +951,22 @@ class TestOrderSourcePreservation:
         self, async_client, printer_factory, archive_factory, db_session
     ):
         """A grouping owes nothing, so nothing about it can be stranded."""
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         archive = await archive_factory()
         response = await async_client.post(
             "/api/v1/queue/", json={"printer_id": printer.id, "archive_id": archive.id, "quantity": 2}
         )
-        items = response.json()
-        first = items[0] if isinstance(items, list) else items
+        first = response.json()
 
         deleted = await async_client.delete(f"/api/v1/queue/{first['id']}")
         assert deleted.json()["deleted"] is True
-        db_session.expire_all()
         assert await db_session.get(PrintQueueItem, first["id"]) is None
 
     async def test_a_cancelled_order_lets_its_leftover_rows_be_deleted(
         self, async_client, printer_factory, archive_factory, db_session
     ):
         """Nothing to protect once the order is closed — and tidying up is why you delete."""
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         archive = await archive_factory()
@@ -1049,14 +976,12 @@ class TestOrderSourcePreservation:
 
         deleted = await async_client.delete(f"/api/v1/queue/{item['id']}")
         assert deleted.json()["deleted"] is True
-        db_session.expire_all()
         assert await db_session.get(PrintQueueItem, item["id"]) is None
 
     async def test_a_plate_the_order_has_no_target_for_deletes_as_before(
         self, async_client, printer_factory, archive_factory, db_session
     ):
         """Grouped in by hand after the fact: it owes nothing, so delete means delete."""
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         archive = await archive_factory()
@@ -1065,7 +990,6 @@ class TestOrderSourcePreservation:
 
         deleted = await async_client.delete(f"/api/v1/queue/{stray['id']}")
         assert deleted.json()["deleted"] is True
-        db_session.expire_all()
         assert await db_session.get(PrintQueueItem, stray["id"]) is None
 
 

@@ -1,9 +1,7 @@
-"""Models for a Slicer Pipeline run (#1425 PR B).
+"""Models for a Slicer Pipeline run.
 
-A PipelineRun is one "Run pipeline" click: slice the source file once with the
-pipeline's four preset slots, then enqueue a single print on the pipeline's
-pinned target printer (PR B = single-target dispatch). PR C extends this with
-copies > 1 and class targeting + fanout strategies.
+A PipelineRun records one invocation: slice the source file using the
+pipeline's presets, then dispatch the requested copies as jobs.
 
 Status on a PipelineRun is mostly COMPUTED from the underlying slice_job
 (in-memory) + the linked queue_entry's state at read time — see
@@ -22,8 +20,7 @@ from backend.app.core.database import Base
 
 
 class PipelineRun(Base):
-    """One run-pipeline invocation. PR B always carries exactly one
-    PipelineJob (copies=1); PR C will allow N."""
+    """One pipeline invocation with its associated print jobs."""
 
     __tablename__ = "pipeline_runs"
 
@@ -83,7 +80,7 @@ class PipelineRun(Base):
 
 
 class PipelineJob(Base):
-    """One copy within a PipelineRun. PR B: always exactly one per run.
+    """One copy within a PipelineRun.
 
     Each job binds the run to one queue entry (``queue_entry_id``). The
     queue entry's status drives this job's status; this row mostly carries

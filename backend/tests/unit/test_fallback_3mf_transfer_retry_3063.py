@@ -167,15 +167,6 @@ def _fallback(added):
 
 
 class TestATimedOutTransferIsWorthComingBackFor:
-    @pytest.mark.asyncio
-    async def test_the_archive_records_the_transfer_as_the_cause(self):
-        """Not `None`, which is the slug for "the slicer left nothing on the
-        card" and sends this reporter to a setting that was already on."""
-        added, _schedule = await _run_print_start(AsyncMock(return_value=False))
-
-        assert _fallback(added).extra_data["no_3mf_reason"] == REASON_FTP_TRANSFER_FAILED
-
-    @pytest.mark.asyncio
     async def test_a_retry_is_scheduled_with_the_names_the_sweep_just_tried(self):
         added, schedule = await _run_print_start(AsyncMock(return_value=False))
 
@@ -183,9 +174,9 @@ class TestATimedOutTransferIsWorthComingBackFor:
         kwargs = schedule.call_args.kwargs
         assert kwargs["reason"] == REASON_FTP_TRANSFER_FAILED
         assert f"{SUBTASK}.gcode.3mf" in kwargs["filenames"]
-        assert _fallback(added) is not None
+        # A missing reason would imply the slicer left nothing on the card.
+        assert _fallback(added).extra_data["no_3mf_reason"] == REASON_FTP_TRANSFER_FAILED
 
-    @pytest.mark.asyncio
     async def test_a_connection_error_counts_as_a_failed_transfer_too(self):
         """A refused or dropped connection is not the printer saying the file
         is absent, and it does not last any longer than a timeout does."""
@@ -196,7 +187,6 @@ class TestATimedOutTransferIsWorthComingBackFor:
 
 
 class TestAFileThatIsNotThereIsStillSettled:
-    @pytest.mark.asyncio
     async def test_a_550_from_every_path_schedules_nothing(self):
         """The regression guard on the whole change. 550 is the printer
         answering the question, and no amount of waiting changes the answer --
@@ -209,7 +199,6 @@ class TestAFileThatIsNotThereIsStillSettled:
         assert _fallback(added).extra_data["no_3mf_reason"] is None
         schedule.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_a_download_that_produced_the_wrong_plate_schedules_nothing(self):
         """A 3MF arrived, so the transport is not what failed here -- it was the
         wrong plate, and #2957 discards it rather than archive another plate's
@@ -234,7 +223,6 @@ class TestAFileThatIsNotThereIsStillSettled:
 class TestTheRetryActuallyFillsTheArchiveIn:
     """The ladder is only half of it -- the pass it schedules has to land."""
 
-    @pytest.mark.asyncio
     async def test_the_reporters_sequence_end_to_end(self, test_engine, tmp_path, monkeypatch):
         """Give up on the transfer, then let the same file turn up a minute
         later exactly as it did for the reporter, and the empty row is filled
@@ -342,7 +330,6 @@ class TestTheLadderSuitsTheCause:
         assert _FALLBACK_3MF_TRANSFER_RETRY_DELAYS_SECONDS[0] < _FALLBACK_3MF_RETRY_DELAYS_SECONDS[0]
         assert _FALLBACK_3MF_TRANSFER_RETRY_DELAYS_SECONDS[0] <= 60.0
 
-    @pytest.mark.asyncio
     async def test_each_cause_gets_its_own_ladder(self, monkeypatch):
         """One scheduler, two callers. Passing the wrong reason would make a
         cool-off retry fire while the cool-off is still running, which the task

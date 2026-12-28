@@ -160,7 +160,6 @@ class TestFullUidScan:
     async def test_an_archived_spool_neither_matches_nor_makes_it_ambiguous(self, async_client, spoolman_on):
         client = _client(
             [_spool(1, extra_tag=NTAG_LEVEL1, archived=True), _spool(7, extra_tag=NTAG_LEVEL1)],
-            current=_spool(7, tags=[NTAG_UID], extra_tag=NTAG_UID),
         )
 
         with serving(client):

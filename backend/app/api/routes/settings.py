@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -85,10 +86,6 @@ def setting_is_true(value: object) -> bool:
     A bool is tolerated for the case of a row written before values were
     normalised, where SQLite coerced a raw bool into the VARCHAR column.
     """
-    if isinstance(value, bool):
-        return value
-    if value is None:
-        return False
     return str(value).strip().lower() == "true"
 
 
@@ -104,8 +101,6 @@ def normalize_bool_setting(key: str, value: object) -> str:
     raw bool was written into a VARCHAR column, which SQLite silently coerces
     to 1/0 while asyncpg rejects outright. Both surfaced as an opaque 500.
     """
-    if isinstance(value, bool):  # must precede the int branch — bool is an int
-        return "true" if value else "false"
     if isinstance(value, int):
         if value in (0, 1):
             return "true" if value else "false"
@@ -153,7 +148,6 @@ async def get_external_base_url(db: AsyncSession) -> str:
     (#1898), whose Telegram/ntfy buttons are dropped for a relative URL — falls
     back to APP_URL and finally to the dev origin.
     """
-    import os
 
     external_url = await get_setting(db, "external_url")
     if external_url:
@@ -407,8 +401,6 @@ def _as_stored_setting(value: object) -> str:
     """The text the settings writer below stores for ``value``."""
     if isinstance(value, bool):
         return "true" if value else "false"
-    if value is None:
-        return "None"
     return str(value)
 
 
@@ -536,7 +528,6 @@ async def update_settings(
                     detail="Cannot disable local login: your account has no OIDC link, so you would lock yourself out.",
                 )
 
-    # Check if any MQTT settings are being updated
     mqtt_keys = {
         "mqtt_enabled",
         "mqtt_broker",
@@ -561,8 +552,7 @@ async def update_settings(
 
         async def _effective(key: str) -> str:
             if key in update_data:
-                value = update_data[key]
-                return ("true" if value else "false") if isinstance(value, bool) else str(value)
+                return _as_stored_setting(update_data[key])
             return await get_setting(db, key) or ""
 
         discovery_prefix = normalize_prefix(await _effective("mqtt_ha_discovery_prefix"), DEFAULT_DISCOVERY_PREFIX)
@@ -593,7 +583,6 @@ async def update_settings(
             price_source_changed = True
 
     for key, value in update_data.items():
-        # Convert value to string for storage
         await set_setting(db, key, _as_stored_setting(value))
 
     await db.commit()
@@ -627,7 +616,6 @@ async def update_settings(
         except Exception as e:
             logger.warning("Could not read the electricity price after saving its source: %s", e)
 
-    # Reconfigure MQTT relay if any MQTT settings changed
     if mqtt_updated:
         try:
             from backend.app.services.mqtt_relay import mqtt_relay
@@ -730,7 +718,6 @@ async def reset_settings(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.SETTINGS_UPDATE),
 ):
     """Reset all settings to defaults."""
-    # Delete all settings
     result = await db.execute(select(Settings))
     for setting in result.scalars().all():
         await db.delete(setting)
@@ -1012,7 +999,6 @@ async def update_spoolman_settings(
         if await maybe_sync_spoolman_locations(db):
             await db.commit()
 
-    # Return updated settings
     return await get_spoolman_settings(db)
 
 
@@ -1021,18 +1007,14 @@ async def get_homeassistant_settings(db: AsyncSession) -> dict:
     Get Home Assistant integration settings.
     Environment variables (HA_URL, HA_TOKEN) take precedence over database settings.
     """
-    import os
 
-    # Check environment variables first
     ha_url_env = os.environ.get("HA_URL")
     ha_token_env = os.environ.get("HA_TOKEN")
 
-    # Fall back to database values
     ha_url = ha_url_env or await get_setting(db, "ha_url") or ""
     ha_token = ha_token_env or await get_setting(db, "ha_token") or ""
     ha_enabled_db = await get_setting(db, "ha_enabled") or "false"
 
-    # Track which settings come from environment
     ha_url_from_env = bool(ha_url_env)
     ha_token_from_env = bool(ha_token_env)
     ha_env_managed = ha_url_from_env and ha_token_from_env
@@ -1099,6 +1081,17 @@ def _copy_backup_file(source: str, destination: str) -> str:
         # it before copytree applies the source folder's (possibly read-only) mode.
         Path(destination).unlink(missing_ok=True)
         raise
+
+
+def _backup_data_dirs(base_dir: Path) -> list[tuple[str, Path]]:
+    return [
+        ("archive", base_dir / "archive"),
+        ("virtual_printer", base_dir / "virtual_printer"),
+        ("plate_calibration", app_settings.plate_calibration_dir),
+        ("icons", base_dir / "icons"),
+        ("projects", base_dir / "projects"),
+        ("overlay-branding", base_dir / "overlay-branding"),
+    ]
 
 
 def _copy_backup_dirs(dirs_to_backup: list[tuple[str, Path]], temp_path: Path) -> tuple[list[str], list[str]]:
@@ -1170,7 +1163,6 @@ def _extract_backup_zip(content: bytes, temp_path: Path) -> None:
 
     Raises HTTPException(400) for an unsafe path or a file that is not a ZIP.
     """
-    from fastapi import HTTPException
 
     try:
         with zipfile.ZipFile(io.BytesIO(content), "r") as zf:
@@ -1256,7 +1248,6 @@ def _restore_data_dirs(
                                 skipped_dirs.append(name)
                 else:
                     dest_dir.mkdir(parents=True, exist_ok=True)
-                # Copy contents from backup
                 for item in src_dir.iterdir():
                     dest_item = dest_dir / item.name
                     if item.is_dir():
@@ -1270,23 +1261,33 @@ def _restore_data_dirs(
     return skipped_dirs
 
 
-def _restore_sqlite_db(backup_db: Path, db_path: Path) -> None:
+@dataclass
+class _StagedMfaKey:
+    pending: Path
+    destination: Path
+    published: bool = False
+    keep_for_recovery: bool = False
+
+    @property
+    def previous(self) -> Path:
+        return self.pending.with_name("previous-key")
+
+
+def _restore_sqlite_db(backup_db: Path, db_path: Path, staged_mfa_key: _StagedMfaKey | None = None) -> None:
     """Copy the backup into the live SQLite database with the online backup API."""
     import sqlite3
 
-    src_conn = sqlite3.connect(str(backup_db))
-    try:
-        dst_conn = sqlite3.connect(str(db_path))
-        try:
-            src_conn.backup(dst_conn)
-        finally:
-            dst_conn.close()
-    finally:
-        src_conn.close()
+    with (
+        contextlib.closing(sqlite3.connect(f"{backup_db.as_uri()}?mode=ro", uri=True)) as src_conn,
+        contextlib.closing(sqlite3.connect(str(db_path))) as dst_conn,
+        _rollback_restored_mfa_key_on_error(staged_mfa_key),
+    ):
+        _publish_restored_mfa_key(staged_mfa_key)
+        src_conn.backup(dst_conn)
 
 
 async def _wait_for_worker(worker: asyncio.Future | None) -> None:
-    """Wait until a backup step's worker thread has finished.
+    """Wait until a running backup or restore worker has finished.
 
     Cancelling the await does not stop the thread. The clean-up after a cancel
     must not delete the staging folder while a copy still writes into it, so it
@@ -1397,7 +1398,6 @@ async def _build_backup_zip(output_path: Path | None) -> tuple[Path, str, list[s
             async with engine.begin() as conn:
                 await conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
 
-            # Copy database file
             await in_thread(_copy_sqlite_database, db_path, temp_path / "bambuddy.db")
         else:
             # PostgreSQL: export to a portable SQLite file via SQLAlchemy.
@@ -1433,7 +1433,6 @@ async def _build_backup_zip(output_path: Path | None) -> tuple[Path, str, list[s
             # so the connection must not be tied to the thread that opened it.
             dst = sqlite3.connect(str(backup_db_path), check_same_thread=False)
             try:
-                # Export data from Postgres to SQLite
                 async with engine.connect() as conn:
                     for table in metadata.sorted_tables:
                         result = await conn.execute(table.select())
@@ -1454,15 +1453,7 @@ async def _build_backup_zip(output_path: Path | None) -> tuple[Path, str, list[s
                 await in_thread(dst.close)
             logger.info("PostgreSQL backup exported to portable SQLite format")
 
-        # Copy data directories (if they exist)
-        dirs_to_backup = [
-            ("archive", base_dir / "archive"),
-            ("virtual_printer", base_dir / "virtual_printer"),
-            ("plate_calibration", app_settings.plate_calibration_dir),
-            ("icons", base_dir / "icons"),
-            ("projects", base_dir / "projects"),
-            ("overlay-branding", base_dir / "overlay-branding"),
-        ]
+        dirs_to_backup = _backup_data_dirs(base_dir)
 
         captured_dirs, copy_warnings = await in_thread(_copy_backup_dirs, dirs_to_backup, temp_path)
 
@@ -1470,7 +1461,6 @@ async def _build_backup_zip(output_path: Path | None) -> tuple[Path, str, list[s
         # name the versions rather than a list of columns. Backups from before
         # this existed simply have no manifest, and restore treats the version
         # as unknown.
-        import json as _json
 
         manifest = {
             "format": 1,
@@ -1479,7 +1469,7 @@ async def _build_backup_zip(output_path: Path | None) -> tuple[Path, str, list[s
             "created_at": datetime.now().isoformat(timespec="seconds"),
             "database": "sqlite" if is_sqlite() else "postgresql",
         }
-        (temp_path / "manifest.json").write_text(_json.dumps(manifest, indent=2) + "\n")
+        (temp_path / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
         # Include the MFA encryption key as a ZIP top-level entry alongside
         # bambuddy.db. Without it, encrypted client_secret / TOTP secret rows
@@ -1499,7 +1489,6 @@ async def _build_backup_zip(output_path: Path | None) -> tuple[Path, str, list[s
                 )
                 raise
 
-        # Create ZIP
         if output_path is not None:
             zip_file = (
                 output_path / filename
@@ -1589,10 +1578,8 @@ class BackupSchemaIncompatible(Exception):
     backup never heard of -- either because that version is older and still has
     a column since removed (``user_wallets.currency``, dropped in #3123), or
     because it is newer and has added one. Most such columns have a default and
-    can simply be filled. The ones that cannot are what this reports, and it has
-    to be reported BEFORE the restore drops anything: the Postgres import wipes
-    every table in the first transaction, so a failure halfway leaves the
-    install with an empty schema and the previous data gone.
+    can simply be filled. The preflight reports the ones that cannot before
+    the restore stops services.
     """
 
 
@@ -1627,6 +1614,31 @@ def _missing_required_columns(pg_table, src_columns: set[str]):
             unfillable.append(col.name)
 
     return injectable, db_filled, unfillable
+
+
+def _validate_backup_sqlite(sqlite_path: Path) -> None:
+    """Check the staged backup's SQLite schema and data pages without modifying it."""
+    import sqlite3
+
+    # These columns date back to the original schema. Newer tables, data rows
+    # and a manifest are all optional, since an older or fresh install can
+    # produce a valid backup without them.
+    required = {
+        "settings": {"id", "key", "value"},
+        "printers": {"id", "serial_number"},
+        "print_archives": {"id", "filename", "file_path"},
+    }
+    with contextlib.closing(sqlite3.connect(f"{sqlite_path.as_uri()}?mode=ro", uri=True)) as src:
+        tables = {row[0] for row in src.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        for table, columns in required.items():
+            if table not in tables or not columns.issubset(
+                row[0] for row in src.execute("SELECT name FROM pragma_table_info(?)", (table,))
+            ):
+                raise HTTPException(400, "Invalid backup: bambuddy.db does not contain the Bambuddy schema")
+        (integrity,) = src.execute("PRAGMA integrity_check(1)").fetchone()
+        if integrity != "ok":
+            logger.warning("Backup SQLite integrity check failed: %s", integrity)
+            raise HTTPException(400, "Invalid backup: bambuddy.db failed its SQLite integrity check")
 
 
 def check_backup_schema_compatible(sqlite_path: Path, backup_version: str | None = None) -> None:
@@ -1681,7 +1693,6 @@ def check_backup_schema_compatible(sqlite_path: Path, backup_version: str | None
 
 def _read_backup_manifest(temp_path: Path) -> dict:
     """The backup's manifest.json, or {} for a backup made before it existed."""
-    import json
 
     path = temp_path / "manifest.json"
     if not path.is_file():
@@ -1708,11 +1719,11 @@ def _restored_value_fixes(table_name: str) -> dict[str, tuple[tuple[str, ...], s
     return {"priority": (PROJECT_PRIORITIES, "normal"), "status": (PROJECT_STATUSES, "active")}
 
 
-async def _import_sqlite_to_postgres(sqlite_path: Path):
+async def _import_sqlite_to_postgres(sqlite_path: Path, staged_mfa_key: _StagedMfaKey | None = None):
     """Import data from a SQLite database file into the current PostgreSQL database.
 
-    Used for cross-database restore (SQLite backup → PostgreSQL).
-    Reads all tables from the SQLite file and bulk-inserts into Postgres.
+    Rebuild the destination and import data in the same transaction, so an
+    incompatible row leaves the existing database in place.
     """
     import sqlite3
 
@@ -1727,10 +1738,10 @@ async def _import_sqlite_to_postgres(sqlite_path: Path):
 
     # Create a temporary engine for the import (current engine was disposed)
     pg_engine = _create_engine()
+    src = None
 
     try:
-        # Open SQLite file directly (sync — it's a local file read)
-        src = sqlite3.connect(str(sqlite_path))
+        src = sqlite3.connect(f"{sqlite_path.as_uri()}?mode=ro", uri=True)
         src.row_factory = sqlite3.Row
 
         # Get list of tables from SQLite (skip internal/FTS tables)
@@ -1745,18 +1756,16 @@ async def _import_sqlite_to_postgres(sqlite_path: Path):
         if src.execute("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_sequence'").fetchone():
             src_counters = {row["name"]: row["seq"] for row in src.execute("SELECT name, seq FROM sqlite_sequence")}
 
-        # Get Postgres tables from our ORM models
         metadata = Base.metadata
         pg_tables = set(metadata.tables.keys())
 
-        # Only import tables that exist in both source and destination
         tables_to_import = src_tables & pg_tables
         sorted_tables = [t.name for t in metadata.sorted_tables if t.name in tables_to_import]
 
-        # Phase 1: Drop all tables and recreate WITHOUT foreign keys.
+        # Drop all tables and recreate WITHOUT foreign keys.
         # This avoids all FK ordering/orphan issues during import; the
         # constraints go back on at the end, once every row has landed.
-        async with pg_engine.begin() as conn:
+        async with _restore_postgres_transaction(pg_engine, staged_mfa_key) as conn:
             # Cap how long DROP TABLE will wait for AccessExclusiveLock so
             # any residual concurrent writer (per-printer MQTT clients
             # writing reactively, an AMS history recorder firing on its
@@ -1821,15 +1830,12 @@ async def _import_sqlite_to_postgres(sqlite_path: Path):
                 )
             )
 
-        # Phase 2: Import data (no FKs to worry about)
-        async with pg_engine.begin() as conn:
             # Import each table in dependency order (parents before children)
             for table_name in sorted_tables:
                 rows = src.execute(f"SELECT * FROM {table_name}").fetchall()  # noqa: S608  # nosec B608
                 if not rows:
                     continue
 
-                # Filter to columns that exist in the Postgres table
                 src_columns = rows[0].keys()
                 pg_table = metadata.tables.get(table_name)
                 pg_columns = {c.name for c in pg_table.columns} if pg_table is not None else set()
@@ -1951,47 +1957,128 @@ async def _import_sqlite_to_postgres(sqlite_path: Path):
                 except Exception:
                     pass  # Table may not have an id column or sequence
 
-        src.close()
-        logger.info("Cross-database import complete: %d tables imported", len(tables_to_import))
+            # Recreate FKs with savepoints so orphaned SQLite data doesn't
+            # block valid constraints or discard the imported data.
+            from sqlalchemy.schema import AddConstraint
 
-        # Recreate FK constraints from ORM metadata, which Phase 1 left intact.
-        # Use individual transactions so orphaned SQLite data doesn't block valid FKs.
-        from sqlalchemy.schema import AddConstraint
-
-        failed_fks = []
-        for table in metadata.sorted_tables:
-            for fk in table.foreign_key_constraints:
-                try:
-                    async with pg_engine.begin() as fk_conn:
-                        await fk_conn.execute(AddConstraint(fk))
-                except Exception as e:
-                    # Name the constraint by what it links, not by `fk.name`:
-                    # these are unnamed in the ORM, so that field is None and
-                    # the warning used to read "print_archives.None" for every
-                    # one of the five keys on that table -- unusable for
-                    # working out which rows to go and look at.
-                    cols = ", ".join(c.name for c in fk.columns)
-                    target = fk.elements[0].target_fullname if fk.elements else "unknown"
-                    failed_fks.append(f"{table.name}({cols}) -> {target}")
-                    # Postgres puts the offending key in a DETAIL line; it
-                    # names the exact orphan value, which is the one thing
-                    # that turns this into an actionable report.
-                    detail = next(
-                        (ln.strip() for ln in str(e).splitlines() if ln.startswith("DETAIL:")),
-                        str(e).splitlines()[0] if str(e) else e.__class__.__name__,
-                    )
-                    logger.info("FK %s(%s) -> %s not restored: %s", table.name, cols, target, detail)
-        if failed_fks:
-            logger.warning(
-                "Could not restore %d FK constraints (orphaned data in the backup): %s. "
-                "The data is restored and usable; those columns are simply no longer "
-                "enforced. See the INFO lines above for the offending key in each case.",
-                len(failed_fks),
-                ", ".join(failed_fks),
-            )
+            failed_fks = []
+            for table in metadata.sorted_tables:
+                for fk in table.foreign_key_constraints:
+                    try:
+                        async with conn.begin_nested():
+                            # Keep the key inline for future create_all calls on the shared metadata.
+                            await conn.execute(AddConstraint(fk, isolate_from_table=False))
+                    except Exception as e:
+                        # The ORM leaves FK names unset. Report the columns
+                        # and PostgreSQL's offending key for each orphan.
+                        cols = ", ".join(c.name for c in fk.columns)
+                        target = fk.elements[0].target_fullname if fk.elements else "unknown"
+                        failed_fks.append(f"{table.name}({cols}) -> {target}")
+                        detail = next(
+                            (ln.strip() for ln in str(e).splitlines() if ln.startswith("DETAIL:")),
+                            str(e).splitlines()[0] if str(e) else e.__class__.__name__,
+                        )
+                        logger.info("FK %s(%s) -> %s not restored: %s", table.name, cols, target, detail)
 
     finally:
+        if src is not None:
+            src.close()
         await pg_engine.dispose()
+
+    logger.info("Cross-database import complete: %d tables imported", len(tables_to_import))
+    if failed_fks:
+        logger.warning(
+            "Could not restore %d FK constraints (orphaned data in the backup): %s. "
+            "The data is restored and usable; those columns are simply no longer "
+            "enforced. See the INFO lines above for the offending key in each case.",
+            len(failed_fks),
+            ", ".join(failed_fks),
+        )
+
+
+def _restore_mfa_key_error(destination: Path) -> HTTPException:
+    logger.exception("Could not install restored MFA key file at %s", destination)
+    return HTTPException(
+        500,
+        "Restore aborted because the MFA key write failed. Database is unchanged. "
+        "Check server logs and restart Bambuddy to resume paused services.",
+    )
+
+
+@contextlib.contextmanager
+def _stage_restored_mfa_key(source: Path):
+    """Write the backup key beside its destination, ready for an atomic rename."""
+    from backend.app.core.paths import resolve_data_dir
+
+    if not source.is_file():
+        yield None
+        return
+
+    destination = resolve_data_dir() / ".mfa_encryption_key"
+    staging_dir = None
+    staged_key = None
+    try:
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            staging_dir = Path(tempfile.mkdtemp(prefix=".mfa-restore-", dir=destination.parent))
+            pending = staging_dir / ".mfa_encryption_key.restore-tmp"
+            fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as key_file:
+                key_file.write(source.read_bytes())
+            staged_key = _StagedMfaKey(pending, destination)
+        except OSError as exc:
+            raise _restore_mfa_key_error(destination) from exc
+        yield staged_key
+    finally:
+        if staging_dir is not None and (staged_key is None or not staged_key.keep_for_recovery):
+            shutil.rmtree(staging_dir, ignore_errors=True)
+
+
+def _publish_restored_mfa_key(key: _StagedMfaKey | None) -> None:
+    if key is None:
+        return
+    try:
+        if key.destination.exists():
+            shutil.copy2(key.destination, key.previous)
+        actual_mode = key.pending.stat().st_mode & 0o777
+        key.pending.replace(key.destination)
+        key.published = True
+    except OSError as exc:
+        raise _restore_mfa_key_error(key.destination) from exc
+    if actual_mode != 0o600:
+        logger.warning(
+            "Restored MFA key file %s: filesystem did not enforce 0o600 (actual: 0o%o)", key.destination, actual_mode
+        )
+    logger.info("Restored .mfa_encryption_key from backup")
+
+
+@contextlib.contextmanager
+def _rollback_restored_mfa_key_on_error(key: _StagedMfaKey | None):
+    try:
+        yield
+    except BaseException:
+        if key is not None and key.published:
+            try:
+                if key.previous.exists():
+                    key.previous.replace(key.destination)
+                else:
+                    key.destination.unlink(missing_ok=True)
+            except OSError:
+                key.keep_for_recovery = True
+                logger.exception(
+                    "Could not roll back MFA key at %s. Recovery files are in %s", key.destination, key.pending.parent
+                )
+        raise
+
+
+@contextlib.asynccontextmanager
+async def _restore_postgres_transaction(engine, staged_mfa_key: _StagedMfaKey | None):
+    with _rollback_restored_mfa_key_on_error(staged_mfa_key):
+        async with engine.begin() as conn:
+            yield conn
+            # The rows have landed. A key rename failure can still roll back
+            # the database, and a failed commit can still restore the old key.
+            _publish_restored_mfa_key(staged_mfa_key)
 
 
 @router.post("/restore")
@@ -2024,7 +2111,16 @@ async def restore_backup(
     _restore_running = True
     try:
         async with _backup_lock:
-            return await _restore_backup_zip(file, db)
+            # Keep the upload, staging files and lock alive through finalization
+            # even if the client disconnects during a restore.
+            worker = asyncio.create_task(_restore_backup_zip(file, db))
+            try:
+                return await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                await _wait_for_worker(worker)
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    worker.result()
+                raise
     finally:
         _restore_running = False
         _backup_claims -= 1
@@ -2032,8 +2128,6 @@ async def restore_backup(
 
 async def _restore_backup_zip(file: UploadFile, db: AsyncSession):
     """The work of restore_backup, which holds the backup lock around it."""
-
-    from fastapi import HTTPException
 
     from backend.app.core.database import close_all_connections, init_db, reinitialize_database
     from backend.app.core.db_dialect import is_sqlite
@@ -2047,7 +2141,6 @@ async def _restore_backup_zip(file: UploadFile, db: AsyncSession):
         # 1. Read and extract ZIP
         content = await file.read()
 
-        # Check if it's a valid ZIP
         if not file.filename or not file.filename.endswith(".zip"):
             raise HTTPException(400, "Invalid backup file: must be a .zip file")
 
@@ -2058,15 +2151,8 @@ async def _restore_backup_zip(file: UploadFile, db: AsyncSession):
         if not backup_db.exists():
             raise HTTPException(400, "Invalid backup: missing bambuddy.db")
 
-        # 2b. Can this version import this backup at all?
-        #
-        # Deliberately here: everything below has a side effect. The virtual
-        # printer stops, background services stop, the MFA key file is
-        # overwritten with the backup's -- and then the Postgres import drops
-        # every table in its first transaction. A backup rejected at the INSERT
-        # took the install's data with it and left the encrypted secrets under a
-        # key that no longer matches. Nothing above this line has touched
-        # anything.
+        # Validate the backup before stopping services, replacing the MFA key
+        # or overwriting the live database and data directories.
         import sqlite3
 
         manifest = _read_backup_manifest(temp_path)
@@ -2078,14 +2164,16 @@ async def _restore_backup_zip(file: UploadFile, db: AsyncSession):
         backup_version = manifest.get("app_version")
         if backup_version:
             logger.info("Backup was created by Bambuddy %s; this install runs %s", backup_version, APP_VERSION)
-        if not is_sqlite():
-            try:
-                check_backup_schema_compatible(backup_db, backup_version)
-            except BackupSchemaIncompatible as exc:
-                logger.error("Refusing backup: %s", exc)
-                raise HTTPException(400, str(exc)) from exc
-            except sqlite3.DatabaseError as exc:
-                raise HTTPException(400, f"Invalid backup: bambuddy.db is not readable ({exc})") from exc
+        restore_to_sqlite = is_sqlite()
+        try:
+            await asyncio.to_thread(_validate_backup_sqlite, backup_db)
+            if not restore_to_sqlite:
+                await asyncio.to_thread(check_backup_schema_compatible, backup_db, backup_version)
+        except BackupSchemaIncompatible as exc:
+            logger.error("Refusing backup: %s", exc)
+            raise HTTPException(400, str(exc)) from exc
+        except sqlite3.DatabaseError as exc:
+            raise HTTPException(400, f"Invalid backup: bambuddy.db is not readable ({exc})") from exc
 
         try:
             # 3. Stop the virtual printers if running (releases file locks).
@@ -2133,95 +2221,41 @@ async def _restore_backup_zip(file: UploadFile, db: AsyncSession):
             logger.info("Closing database connections...")
             await close_all_connections()
 
-            # B1: Restore the MFA encryption key file BEFORE the database swap.
-            # If the key write fails (OSError, RO disk, full disk, EACCES) we
-            # can still abort while the live DB is intact. Doing this AFTER the
-            # DB swap would leave the database with rows encrypted under the
-            # backup's key but the running install holding only the old key —
-            # every encrypted secret becomes unrecoverable.
-            from backend.app.core.paths import resolve_data_dir
-
-            mfa_key_src = temp_path / ".mfa_encryption_key"
-            if mfa_key_src.exists() and mfa_key_src.is_file():
-                dst_key = resolve_data_dir() / ".mfa_encryption_key"
-                tmp_key = dst_key.parent / ".mfa_encryption_key.restore-tmp"
-                try:
-                    dst_key.parent.mkdir(parents=True, exist_ok=True)
-                    # S1: atomic write with restrictive mode from creation.
-                    # O_TRUNC because a stale tmp may exist from a prior
-                    # failed restore attempt — we want to overwrite it.
-                    fd = os.open(str(tmp_key), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                    try:
-                        os.write(fd, mfa_key_src.read_bytes())
-                    finally:
-                        os.close(fd)
-                    # POSIX rename(2) — atomic when source/dest are on the
-                    # same filesystem (we're staying inside dst_key.parent).
-                    os.replace(str(tmp_key), str(dst_key))
-                    # S9: warn if the FS doesn't enforce 0o600
-                    actual_mode = dst_key.stat().st_mode & 0o777
-                    if actual_mode != 0o600:
-                        logger.warning(
-                            "Restored MFA key file %s: filesystem did not enforce 0o600 "
-                            "(actual: 0o%o). Key may be world-readable on Windows / SMB / FUSE.",
-                            dst_key,
-                            actual_mode,
-                        )
-                    logger.info("Restored .mfa_encryption_key from backup")
-                except OSError as e:
-                    logger.error(
-                        "Could not write restored MFA key file to %s: %s — "
-                        "aborting BEFORE database swap (DB unchanged).",
-                        dst_key,
-                        e,
-                        exc_info=True,
-                    )
-                    raise HTTPException(
-                        status_code=500,
-                        detail=("Restore aborted: MFA key write failed. Database is unchanged. Check server logs."),
-                    ) from e
-
-            # 5. Replace database
-            logger.info("Restoring database from backup...")
-            if is_sqlite():
-                db_path = Path(app_settings.database_url.replace("sqlite+aiosqlite:///", ""))
-                # Use SQLite's online backup API instead of shutil.copy2.
-                # The pragma at database.py:19 runs the live DB in WAL mode,
-                # which means a naive file copy is unsafe: anything written
-                # to the live DB before this call that hasn't been
-                # checkpointed yet (seed_default_groups + init_db on first
-                # start, plus whatever background heartbeats wrote during
-                # the request window) sits in bambuddy.db-wal with valid
-                # checksums. The route handler's own `db: Depends(get_db, scope="function")`
-                # session also keeps a connection checked out across
-                # engine.dispose(), holding fds to the WAL inode. With
-                # `shutil.copy2` SQLite finds the stale WAL on the next
-                # open and silently re-applies those page-level writes on
-                # top of the restored DB, partially clobbering it with
-                # fresh-install state — the user sees a "successful"
-                # restore where most rows and settings have reverted to
-                # defaults (#1211 / #668). The page-by-page backup API
-                # opens both DBs as real SQLite connections, takes the
-                # right locks, and routes new pages through the live DB's
-                # own WAL — so concurrent open sessions see their own
-                # snapshot until they close (transaction isolation) but
-                # can't corrupt the restored state.
-                await asyncio.to_thread(_restore_sqlite_db, backup_db, db_path)
-            else:
-                # Import SQLite backup into PostgreSQL
-                logger.info("Importing SQLite backup into PostgreSQL...")
-                await _import_sqlite_to_postgres(backup_db)
+            with _stage_restored_mfa_key(temp_path / ".mfa_encryption_key") as staged_mfa_key:
+                # 5. Replace database
+                logger.info("Restoring database from backup...")
+                if restore_to_sqlite:
+                    db_path = Path(app_settings.database_url.replace("sqlite+aiosqlite:///", ""))
+                    # Use SQLite's online backup API instead of shutil.copy2.
+                    # The pragma at database.py:19 runs the live DB in WAL mode,
+                    # which means a naive file copy is unsafe: anything written
+                    # to the live DB before this call that hasn't been
+                    # checkpointed yet (seed_default_groups + init_db on first
+                    # start, plus whatever background heartbeats wrote during
+                    # the request window) sits in bambuddy.db-wal with valid
+                    # checksums. The route handler's own `db: Depends(get_db, scope="function")`
+                    # session also keeps a connection checked out across
+                    # engine.dispose(), holding fds to the WAL inode. With
+                    # `shutil.copy2` SQLite finds the stale WAL on the next
+                    # open and silently re-applies those page-level writes on
+                    # top of the restored DB, partially clobbering it with
+                    # fresh-install state — the user sees a "successful"
+                    # restore where most rows and settings have reverted to
+                    # defaults (#1211 / #668). The page-by-page backup API
+                    # opens both DBs as real SQLite connections, takes the
+                    # right locks, and routes new pages through the live DB's
+                    # own WAL — so concurrent open sessions see their own
+                    # snapshot until they close (transaction isolation) but
+                    # can't corrupt the restored state.
+                    await asyncio.to_thread(_restore_sqlite_db, backup_db, db_path, staged_mfa_key)
+                else:
+                    # Import SQLite backup into PostgreSQL
+                    logger.info("Importing SQLite backup into PostgreSQL...")
+                    await _import_sqlite_to_postgres(backup_db, staged_mfa_key)
 
             # 6. Replace data directories
             # For Docker compatibility: clear contents then copy (don't delete mount points)
-            dirs_to_restore = [
-                ("archive", base_dir / "archive"),
-                ("virtual_printer", base_dir / "virtual_printer"),
-                ("plate_calibration", app_settings.plate_calibration_dir),
-                ("icons", base_dir / "icons"),
-                ("projects", base_dir / "projects"),
-                ("overlay-branding", base_dir / "overlay-branding"),
-            ]
+            dirs_to_restore = _backup_data_dirs(base_dir)
 
             skipped_dirs = await asyncio.to_thread(_restore_data_dirs, dirs_to_restore, temp_path, captured_dirs)
 
@@ -2303,7 +2337,13 @@ async def _restore_backup_zip(file: UploadFile, db: AsyncSession):
             logger.error("Restore failed: %s", e, exc_info=True)
             return JSONResponse(
                 status_code=500,
-                content={"success": False, "message": "Restore failed. Check server logs for details."},
+                content={
+                    "success": False,
+                    "message": (
+                        "Restore failed. Check server logs and verify your data. "
+                        "Restart Bambuddy to resume paused services."
+                    ),
+                },
             )
 
 
@@ -2385,7 +2425,6 @@ async def update_virtual_printer_settings(
     ``PUT /virtual-printers/{id}``; the rest of this route's parameters are
     refused (vp-3).
     """
-    from sqlalchemy import select
 
     from backend.app.models.virtual_printer import VirtualPrinter as FirstVP
 

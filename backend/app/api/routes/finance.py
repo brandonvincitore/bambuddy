@@ -132,7 +132,6 @@ async def _get_cost_center_usage_maps(
         select(WalletTransaction.cost_center_id, func.coalesce(func.sum(spend_expr), 0.0))
         .where(
             WalletTransaction.cost_center_id.in_(cost_center_ids),
-            WalletTransaction.cost_center_id.is_not(None),
             WalletTransaction.is_voided.is_(False),
         )
         .group_by(WalletTransaction.cost_center_id)
@@ -144,7 +143,6 @@ async def _get_cost_center_usage_maps(
         select(WalletTransaction.cost_center_id, func.coalesce(func.sum(spend_expr), 0.0))
         .where(
             WalletTransaction.cost_center_id.in_(cost_center_ids),
-            WalletTransaction.cost_center_id.is_not(None),
             WalletTransaction.is_voided.is_(False),
             WalletTransaction.created_at >= budget_window_start_utc,
         )
@@ -167,19 +165,11 @@ async def _get_cost_center_balance_map(
         select(WalletTransaction.cost_center_id, func.coalesce(func.sum(WalletTransaction.amount), 0.0))
         .where(
             WalletTransaction.cost_center_id.in_(cost_center_ids),
-            WalletTransaction.cost_center_id.is_not(None),
             WalletTransaction.is_voided.is_(False),
         )
         .group_by(WalletTransaction.cost_center_id)
     )
     return {int(center_id): float(value) for center_id, value in rows.all() if center_id is not None}
-
-
-async def _get_cost_center_reserved_map(
-    db: AsyncSession,
-    cost_center_ids: list[int],
-) -> dict[int, float]:
-    return await get_cost_center_reserved_map(db, cost_center_ids)
 
 
 def _budget_mode_and_limit(center: CostCenter) -> tuple[str, float | None]:
@@ -354,7 +344,6 @@ async def _create_wallet_adjustment(
     wallet = await _get_or_create_wallet(db, target_user_id)
     affects_personal_wallet = await is_personal_transaction(db, target_user_id, cost_center_id)
 
-    # Calculate balance_after for this specific transaction context
     if cost_center_id is None:
         # Personal transaction: validate and update user wallet
         new_balance = wallet.balance + amount
@@ -393,10 +382,8 @@ async def _create_wallet_adjustment(
     await db.refresh(wallet)
     await db.refresh(tx)
 
-    # Return appropriate balance based on transaction type
     currency = await resolve_configured_currency(db)
     if affects_personal_wallet:
-        # Personal transaction: return user wallet balance
         response_balance = _to_balance_response(wallet, currency)
     else:
         # Cost-center transaction: return cost-center balance as if it were a wallet
@@ -498,13 +485,6 @@ async def get_all_transactions(
     )
 
 
-async def _rebuild_wallet_ledger_for_user(db: AsyncSession, user_id: int | None) -> None:
-    """Rebuild through the same canonical ledger repair used at startup."""
-    from backend.app.core.database import repair_wallet_ledger_internal
-
-    await repair_wallet_ledger_internal(db)
-
-
 @router.delete("/transactions/{transaction_id}")
 async def delete_transaction(
     transaction_id: int,
@@ -524,8 +504,6 @@ async def delete_transaction(
     if tx is None:
         raise HTTPException(status_code=404, detail="Transaction not found")
 
-    user_id = tx.user_id
-
     # Keep a hidden, zero-effect tombstone for the billing_run_id. A delayed
     # duplicate completion therefore cannot recreate this deliberately removed
     # charge, while a later reprint of the same archive has its own run ID and
@@ -533,7 +511,9 @@ async def delete_transaction(
     tx.is_voided = True
     await db.flush()
 
-    await _rebuild_wallet_ledger_for_user(db, user_id)
+    from backend.app.core.database import repair_wallet_ledger_internal
+
+    await repair_wallet_ledger_internal(db)
 
     return {"status": "success"}
 
@@ -558,7 +538,6 @@ async def edit_transaction(
     if tx is None:
         raise HTTPException(status_code=404, detail="Transaction not found")
 
-    # Apply edits
     if request.user_id is not None:
         await _get_user_or_404(db, request.user_id)
         tx.user_id = request.user_id
@@ -572,7 +551,6 @@ async def edit_transaction(
         tx.amount = request.amount
 
     if request.description is not None:
-        # Append "(Admin edit)" marker if not already present
         new_desc = request.description
         if not new_desc.endswith("(Admin edit)"):
             new_desc = f"{new_desc} (Admin edit)"
@@ -581,7 +559,6 @@ async def edit_transaction(
     db.add(tx)
     await db.flush()
 
-    # Rebuild full ledger using the current session
     from backend.app.core.database import repair_wallet_ledger_internal
 
     await repair_wallet_ledger_internal(db)
@@ -601,9 +578,6 @@ async def create_manual_print(
     await _get_user_or_404(db, request.user_id)
     await _get_cost_center_or_404(db, request.cost_center_id)
 
-    from datetime import timezone
-
-    # Use provided created_at or current time
     created_at = request.created_at or datetime.now(timezone.utc)
 
     # Ensure manual print charges are negative amounts (charges reduce wallet)
@@ -611,7 +585,6 @@ async def create_manual_print(
     if amount > 0:
         amount = -abs(amount)
 
-    # Create transaction
     tx = WalletTransaction(
         user_id=request.user_id,
         cost_center_id=request.cost_center_id,
@@ -625,7 +598,6 @@ async def create_manual_print(
     db.add(tx)
     await db.flush()
 
-    # Rebuild full ledger using the current session
     from backend.app.core.database import repair_wallet_ledger_internal
 
     await repair_wallet_ledger_internal(db)
@@ -674,7 +646,7 @@ async def get_my_cost_centers(
     center_ids = [center.id for center in centers_only]
     total_usage_map, month_usage_map = await _get_cost_center_usage_maps(db, center_ids)
     total_balance_map = await _get_cost_center_balance_map(db, center_ids)
-    reserved_map = await _get_cost_center_reserved_map(db, center_ids)
+    reserved_map = await get_cost_center_reserved_map(db, center_ids)
 
     centers: list[CostCenterSummaryResponse] = []
     for center, can_print in rows:
@@ -812,7 +784,7 @@ async def list_cost_centers(
     center_ids = [center.id for center in centers]
     total_usage_map, month_usage_map = await _get_cost_center_usage_maps(db, center_ids)
     total_balance_map = await _get_cost_center_balance_map(db, center_ids)
-    reserved_map = await _get_cost_center_reserved_map(db, center_ids)
+    reserved_map = await get_cost_center_reserved_map(db, center_ids)
 
     return [
         _to_cost_center_summary(
@@ -839,8 +811,6 @@ async def create_cost_center(
     monthly_budget = body.monthly_budget
     if monthly_budget is not None:
         total_budget = None
-    elif total_budget is not None:
-        monthly_budget = None
 
     center = CostCenter(
         name=body.name.strip(),
@@ -858,6 +828,20 @@ async def create_cost_center(
     return _to_cost_center_summary(center, can_print=True, total_usage=0.0, month_usage=0.0, total_balance=0.0)
 
 
+async def _get_single_center_summary(db: AsyncSession, center: CostCenter) -> CostCenterSummaryResponse:
+    total_usage_map, month_usage_map = await _get_cost_center_usage_maps(db, [center.id])
+    total_balance_map = await _get_cost_center_balance_map(db, [center.id])
+    reserved_map = await get_cost_center_reserved_map(db, [center.id])
+    return _to_cost_center_summary(
+        center,
+        can_print=True,
+        total_usage=total_usage_map.get(center.id, 0.0),
+        month_usage=month_usage_map.get(center.id, 0.0),
+        total_balance=total_balance_map.get(center.id, 0.0),
+        reserved=reserved_map.get(center.id, 0.0),
+    )
+
+
 @router.get("/cost-centers/{cost_center_id}", response_model=CostCenterDetailResponse)
 async def get_cost_center(
     cost_center_id: int,
@@ -867,17 +851,7 @@ async def get_cost_center(
     """Get one cost center with its memberships."""
     await _require_cost_center_admin_access(current_user)
     center = await _get_cost_center_or_404(db, cost_center_id)
-    total_usage_map, month_usage_map = await _get_cost_center_usage_maps(db, [center.id])
-    total_balance_map = await _get_cost_center_balance_map(db, [center.id])
-    reserved_map = await _get_cost_center_reserved_map(db, [center.id])
-    summary = _to_cost_center_summary(
-        center,
-        can_print=True,
-        total_usage=total_usage_map.get(center.id, 0.0),
-        month_usage=month_usage_map.get(center.id, 0.0),
-        total_balance=total_balance_map.get(center.id, 0.0),
-        reserved=reserved_map.get(center.id, 0.0),
-    )
+    summary = await _get_single_center_summary(db, center)
     return CostCenterDetailResponse(
         **summary.model_dump(),
         members=[CostCenterMemberResponse.model_validate(m) for m in center.members],
@@ -908,17 +882,7 @@ async def update_cost_center(
 
     await db.flush()
 
-    total_usage_map, month_usage_map = await _get_cost_center_usage_maps(db, [center.id])
-    total_balance_map = await _get_cost_center_balance_map(db, [center.id])
-    reserved_map = await _get_cost_center_reserved_map(db, [center.id])
-    return _to_cost_center_summary(
-        center,
-        can_print=True,
-        total_usage=total_usage_map.get(center.id, 0.0),
-        month_usage=month_usage_map.get(center.id, 0.0),
-        total_balance=total_balance_map.get(center.id, 0.0),
-        reserved=reserved_map.get(center.id, 0.0),
-    )
+    return await _get_single_center_summary(db, center)
 
 
 @router.patch("/cost-centers/{cost_center_id}/budgets", response_model=CostCenterSummaryResponse)
@@ -943,17 +907,7 @@ async def update_cost_center_budgets(
         center.monthly_budget = None
     await db.flush()
 
-    total_usage_map, month_usage_map = await _get_cost_center_usage_maps(db, [center.id])
-    total_balance_map = await _get_cost_center_balance_map(db, [center.id])
-    reserved_map = await _get_cost_center_reserved_map(db, [center.id])
-    return _to_cost_center_summary(
-        center,
-        can_print=True,
-        total_usage=total_usage_map.get(center.id, 0.0),
-        month_usage=month_usage_map.get(center.id, 0.0),
-        total_balance=total_balance_map.get(center.id, 0.0),
-        reserved=reserved_map.get(center.id, 0.0),
-    )
+    return await _get_single_center_summary(db, center)
 
 
 @router.post("/cost-centers/{cost_center_id}/members", response_model=CostCenterMemberResponse)

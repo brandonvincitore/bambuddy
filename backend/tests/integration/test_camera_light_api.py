@@ -7,9 +7,15 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi import Response
 from httpx import AsyncClient
 
 from backend.app.services import camera_light as light_svc
+
+
+async def _snapshot(printer_id, _printer):
+    return Response(content=b"\xff\xd8", media_type="image/jpeg")
+
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -78,13 +84,11 @@ async def test_a_snapshot_is_taken_with_the_light_on(async_client: AsyncClient, 
     fake_jpeg = b"\xff\xd8\xff\xe0snap"
     seen = {}
 
-    async def _snapshot(printer_id, _printer):
+    async def snapshot_with_light(printer_id, _printer):
         seen["calls"] = list(light_client.set_chamber_light.call_args_list)
-        from fastapi import Response
-
         return Response(content=fake_jpeg, media_type="image/jpeg")
 
-    with patch("backend.app.api.routes.camera._snapshot_response", _snapshot):
+    with patch("backend.app.api.routes.camera._snapshot_response", snapshot_with_light):
         response = await async_client.get(f"/api/v1/printers/{printer.id}/camera/snapshot")
 
     assert response.status_code == 200
@@ -94,11 +98,6 @@ async def test_a_snapshot_is_taken_with_the_light_on(async_client: AsyncClient, 
 
 async def test_a_snapshot_leaves_the_light_alone_by_default(async_client: AsyncClient, printer_factory, light_client):
     printer = await printer_factory()
-
-    async def _snapshot(printer_id, _printer):
-        from fastapi import Response
-
-        return Response(content=b"\xff\xd8", media_type="image/jpeg")
 
     with patch("backend.app.api.routes.camera._snapshot_response", _snapshot):
         await async_client.get(f"/api/v1/printers/{printer.id}/camera/snapshot")
@@ -110,11 +109,6 @@ async def test_selected_mode_lights_only_the_picked_printers(async_client: Async
     await _set_light(async_client, camera_light_mode="selected", camera_light_delay=0)
     picked = await printer_factory(camera_light_auto=True)
     other = await printer_factory(serial_number="00M09A999999999")
-
-    async def _snapshot(printer_id, _printer):
-        from fastapi import Response
-
-        return Response(content=b"\xff\xd8", media_type="image/jpeg")
 
     with patch("backend.app.api.routes.camera._snapshot_response", _snapshot):
         await async_client.get(f"/api/v1/printers/{other.id}/camera/snapshot")

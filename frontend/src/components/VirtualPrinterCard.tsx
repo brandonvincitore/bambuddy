@@ -141,13 +141,11 @@ export function VirtualPrinterCard({ printer, models, modelSerialPrefixes = {}, 
     }
   }, [printer, pendingAction]);
 
-  // Fetch printers for dropdown
   const { data: printers } = useQuery({
     queryKey: ['printers'],
     queryFn: api.getPrinters,
   });
 
-  // Fetch network interfaces
   const { data: networkInterfaces } = useQuery({
     queryKey: ['network-interfaces'],
     queryFn: () => api.getNetworkInterfaces().then(res => res.interfaces),
@@ -376,12 +374,10 @@ export function VirtualPrinterCard({ printer, models, modelSerialPrefixes = {}, 
           </div>
         </div>
 
-        {/* Expanded content */}
         {expanded && (
           <CardContent className="pt-0 space-y-4">
             <div className="border-t border-bambu-dark-tertiary" />
 
-            {/* Name + delete */}
             <div className="flex items-center gap-2">
               <input
                 type="text"
@@ -432,7 +428,6 @@ export function VirtualPrinterCard({ printer, models, modelSerialPrefixes = {}, 
               <span className="text-xs text-bambu-gray font-mono ml-auto flex-shrink-0">{printer.serial}</span>
             </div>
 
-            {/* Mode */}
             <div>
               <div className="text-white text-sm font-medium mb-2">{t('virtualPrinter.mode.title')}</div>
               <div className="grid grid-cols-2 gap-2">
@@ -493,7 +488,6 @@ export function VirtualPrinterCard({ printer, models, modelSerialPrefixes = {}, 
               </div>
             )}
 
-            {/* Remove-after-print toggle - only for queue mode */}
             {localMode === 'queue' && (
               <div className="pt-2 border-t border-bambu-dark-tertiary">
                 <div className="flex items-center justify-between gap-3">
@@ -526,7 +520,6 @@ export function VirtualPrinterCard({ printer, models, modelSerialPrefixes = {}, 
               </div>
             )}
 
-            {/* Auto-dispatch toggle - only for queue mode */}
             {localMode === 'queue' && (
               <div className="pt-2 border-t border-bambu-dark-tertiary">
                 <div className="flex items-center justify-between gap-3">
@@ -586,7 +579,6 @@ export function VirtualPrinterCard({ printer, models, modelSerialPrefixes = {}, 
               </div>
             )}
 
-            {/* Save-AMS-mapping toggle - only for queue mode */}
             {localMode === 'queue' && (
               <div className="pt-2 border-t border-bambu-dark-tertiary">
                 <div className="flex items-center justify-between gap-3">
@@ -646,7 +638,6 @@ export function VirtualPrinterCard({ printer, models, modelSerialPrefixes = {}, 
               </div>
             )}
 
-            {/* Tailscale toggle */}
             <div className="pt-2 border-t border-bambu-dark-tertiary">
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
@@ -674,7 +665,6 @@ export function VirtualPrinterCard({ printer, models, modelSerialPrefixes = {}, 
               </div>
             </div>
 
-            {/* Printer Model - for non-proxy modes */}
             {localMode !== 'proxy' && (
               <div className="pt-2 border-t border-bambu-dark-tertiary">
                 <div className="text-white text-sm font-medium mb-1">{t('virtualPrinter.model.title')}</div>
@@ -716,7 +706,6 @@ export function VirtualPrinterCard({ printer, models, modelSerialPrefixes = {}, 
               </div>
             )}
 
-            {/* Access Code - only for non-proxy modes */}
             {localMode !== 'proxy' && (
               <div className="pt-2 border-t border-bambu-dark-tertiary">
                 <div className="flex items-center gap-2 mb-2">
@@ -801,7 +790,6 @@ export function VirtualPrinterCard({ printer, models, modelSerialPrefixes = {}, 
               </div>
             )}
 
-            {/* Target Printer */}
             <div className="pt-2 border-t border-bambu-dark-tertiary">
               <div className="text-white text-sm font-medium mb-2">{t('virtualPrinter.targetPrinter.title')}</div>
               <div className="relative">
@@ -841,7 +829,6 @@ export function VirtualPrinterCard({ printer, models, modelSerialPrefixes = {}, 
               )}
             </div>
 
-            {/* Bind Interface */}
             <div className="pt-2 border-t border-bambu-dark-tertiary">
               <div className="text-white text-sm font-medium mb-1">{t('virtualPrinter.bindIp.title')}</div>
               <div className="relative">

@@ -45,10 +45,8 @@ _LAMBDA = math.log(2) / _HALF_LIFE_DAYS
 DEFAULT_SAFETY_MARGIN_VALUE = 14
 DEFAULT_SAFETY_MARGIN_UNIT = "days"
 
-# With no measured spread the panel assumes 20 % of the rate, and with no rate at
-# all it assumes 5 g/day so a margin given in days still means something.
+# With no measured spread the panel assumes 20 % of the rate.
 _FALLBACK_SIGMA_FRACTION = 0.2
-_FALLBACK_RATE_G_PER_DAY = 5
 
 _SECONDS_PER_DAY = 86400.0
 
@@ -286,16 +284,15 @@ def forecast_sku(
         first_use = {spool.id: min(r.created_at for r in own[spool.id]) for spool in rate_spools if own[spool.id]}
         rate = delta_rate(rate_spools, now, first_use, used_before)
 
-    sigma = std_dev if std_dev is not None else (rate * _FALLBACK_SIGMA_FRACTION if rate is not None else 0.0)
-    statistical_safety_g = Z_95 * sigma * math.sqrt(lead_time)
-    if settings.safety_margin_unit == "g":
+    reorder_point_g = 0.0
+    if rate is not None:
+        sigma = std_dev if std_dev is not None else rate * _FALLBACK_SIGMA_FRACTION
+        statistical_safety_g = Z_95 * sigma * math.sqrt(lead_time)
         margin_g = settings.safety_margin_value
-    elif rate is not None:
-        margin_g = rate * settings.safety_margin_value
-    else:
-        margin_g = settings.safety_margin_value * _FALLBACK_RATE_G_PER_DAY
-    safety_stock_g = statistical_safety_g + margin_g
-    reorder_point_g = rate * lead_time + safety_stock_g if rate is not None else 0.0
+        if settings.safety_margin_unit != "g":
+            margin_g *= rate
+        safety_stock_g = statistical_safety_g + margin_g
+        reorder_point_g = rate * lead_time + safety_stock_g
 
     days_remaining: int | None = None
     days_until_rop: int | None = None

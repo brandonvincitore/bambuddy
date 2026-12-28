@@ -21,7 +21,6 @@ export function PlatePickerModal({ plates, onSelect, onClose }: PlatePickerModal
         className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-lg bg-bambu-dark-secondary border border-bambu-dark-tertiary/60"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex-shrink-0 flex items-start justify-between gap-3 px-4 pt-4 pb-3 border-b border-bambu-dark-tertiary/40">
           <div className="min-w-0">
             <h3 className="text-white font-medium">{t('archives.platePicker.title')}</h3>
@@ -35,7 +34,6 @@ export function PlatePickerModal({ plates, onSelect, onClose }: PlatePickerModal
             <X className="w-5 h-5" />
           </button>
         </div>
-        {/* Grid */}
         <div className="flex-1 overflow-y-auto p-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {plates.map((plate) => (

@@ -1,7 +1,7 @@
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone, tzinfo
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import NotNullable, and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.printer_scope import PrinterScope
@@ -67,18 +67,11 @@ class FailureAnalysisService:
             # this the failure rate for a project still counts prints the user
             # deleted from it — and disagrees with the project's own numbers,
             # which now exclude them (#2731).
-            project_archive_ids = await self.db.execute(
-                select(PrintArchive.id).where(
-                    PrintArchive.project_id == project_id,
-                    PrintArchive.deleted_at.is_(None),
-                )
+            archive_ids = select(PrintArchive.id).where(
+                PrintArchive.project_id == project_id,
+                PrintArchive.deleted_at.is_(None),
             )
-            archive_ids = [row[0] for row in project_archive_ids.fetchall()]
-            if archive_ids:
-                non_date_filter.append(PrintLogEntry.archive_id.in_(archive_ids))
-            else:
-                # No archives in this project → nothing to count
-                non_date_filter.append(PrintLogEntry.id.is_(None))
+            non_date_filter.append(PrintLogEntry.archive_id.in_(archive_ids))
         if created_by_id is not None:
             if created_by_id == -1:
                 non_date_filter.append(PrintLogEntry.created_by_id.is_(None))
@@ -212,7 +205,7 @@ class FailureAnalysisService:
 
         # Failures by hour of day
         failed_events_result = await self.db.execute(
-            select(PrintLogEntry.started_at).where(
+            select(NotNullable(PrintLogEntry.started_at)).where(
                 and_(
                     *base_filter,
                     PrintLogEntry.status.in_(["failed", "aborted"]),
@@ -222,9 +215,7 @@ class FailureAnalysisService:
         )
         failures_by_hour = defaultdict(int)
         for (started_at,) in failed_events_result.fetchall():
-            if started_at:
-                hour = started_at.hour
-                failures_by_hour[hour] += 1
+            failures_by_hour[started_at.hour] += 1
         failures_by_hour_complete = {h: failures_by_hour.get(h, 0) for h in range(24)}
 
         # Recent failures

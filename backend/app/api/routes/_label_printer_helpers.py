@@ -52,10 +52,7 @@ async def load_label_printer_config(
             validate_label_printer_value(key, values[key])
         except ValueError as exc:
             raise HTTPException(400, f"The saved label printer settings are not valid: {exc}") from exc
-    try:
-        host, port = parse_printer_address(values["label_printer_host"])
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    host, port = parse_printer_address(values["label_printer_host"])
     return LabelPrinterConfig(
         type=values["label_printer_type"],
         host=host,

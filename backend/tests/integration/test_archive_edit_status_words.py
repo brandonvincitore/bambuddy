@@ -12,7 +12,6 @@ from sqlalchemy import select
 from backend.app.models.print_log import PrintLogEntry
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("status", ["completed", "failed", "aborted", "cancelled"])
 async def test_a_finished_outcome_is_set_and_mirrored(
@@ -30,7 +29,6 @@ async def test_a_finished_outcome_is_set_and_mirrored(
     assert run.status == status
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("status", ["printing", "archived", "stopped", "bogus"])
 async def test_any_other_status_is_refused(

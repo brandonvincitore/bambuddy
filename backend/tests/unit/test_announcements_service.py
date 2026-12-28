@@ -186,7 +186,6 @@ async def _serial(db) -> str | None:
 
 
 class TestApply:
-    @pytest.mark.asyncio
     async def test_stores_only_what_targets_this_install(self, db_session):
         p = payload(
             entry("everyone"),
@@ -199,7 +198,6 @@ class TestApply:
         assert await _stored(db_session) == ["everyone"]
         assert await _serial(db_session) == "1"
 
-    @pytest.mark.asyncio
     async def test_withdrawn_upstream_goes_with_its_read_markers(self, db_session):
         await svc.apply_payload(db_session, payload(entry("keep"), entry("drop")), STABLE_DOCKER)
         await db_session.commit()
@@ -211,7 +209,6 @@ class TestApply:
         assert await _stored(db_session) == ["keep"]
         assert (await db_session.execute(select(AnnouncementRead))).scalars().all() == []
 
-    @pytest.mark.asyncio
     async def test_an_edit_keeps_the_read_state(self, db_session):
         await svc.apply_payload(db_session, payload(entry("a1")), STABLE_DOCKER)
         await db_session.commit()
@@ -224,7 +221,6 @@ class TestApply:
         assert item["texts"]["en"]["title"] == "Fixed typo"
         assert item["read"] is True
 
-    @pytest.mark.asyncio
     async def test_an_older_serial_is_refused_and_changes_nothing(self, db_session):
         await svc.apply_payload(db_session, payload(entry("new"), serial=5), STABLE_DOCKER)
         await db_session.commit()
@@ -234,7 +230,6 @@ class TestApply:
         assert await _stored(db_session) == ["new"]
         assert await _serial(db_session) == "5"
 
-    @pytest.mark.asyncio
     async def test_the_same_serial_again_is_fine(self, db_session):
         await svc.apply_payload(db_session, payload(entry("a1"), serial=3), STABLE_DOCKER)
         await svc.apply_payload(db_session, payload(entry("a1"), serial=3), STABLE_DOCKER)
@@ -243,7 +238,6 @@ class TestApply:
 
 
 class TestReadState:
-    @pytest.mark.asyncio
     async def test_expired_ones_are_history(self, db_session):
         past = (datetime.now(timezone.utc) - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         future = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -253,14 +247,12 @@ class TestReadState:
         listed = {i["id"]: i["archived"] for i in await svc.list_for(db_session, None)}
         assert listed == {"gone": True, "live": False, "forever": False}
 
-    @pytest.mark.asyncio
     async def test_archived_in_the_feed_is_history_even_without_an_expiry(self, db_session):
         await svc.apply_payload(db_session, payload(entry("old", archived=True)), STABLE_DOCKER)
         await db_session.commit()
         [item] = await svc.list_for(db_session, None)
         assert item["archived"] is True
 
-    @pytest.mark.asyncio
     async def test_history_dropped_by_the_feed_is_deleted(self, db_session):
         past = (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
         await svc.apply_payload(db_session, payload(entry("old", expires_at=past, archived=True)), STABLE_DOCKER)
@@ -269,7 +261,6 @@ class TestReadState:
         await db_session.commit()
         assert await svc.list_for(db_session, None) == []
 
-    @pytest.mark.asyncio
     async def test_reading_twice_with_auth_off_records_once(self, db_session):
         await svc.apply_payload(db_session, payload(entry("a1")), STABLE_DOCKER)
         await db_session.commit()
@@ -279,13 +270,11 @@ class TestReadState:
         await db_session.commit()
         assert len((await db_session.execute(select(AnnouncementRead))).scalars().all()) == 1
 
-    @pytest.mark.asyncio
     async def test_unknown_id_is_not_marked(self, db_session):
         assert not await svc.mark_read(db_session, "nope", None)
 
 
 class TestRefresh:
-    @pytest.mark.asyncio
     async def test_switched_off_fetches_nothing(self, db_session):
         db_session.add(Settings(key=svc.ENABLED_KEY, value="false"))
         await db_session.commit()
@@ -293,7 +282,6 @@ class TestRefresh:
             assert await svc.refresh(db_session) is None
         download.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_a_good_feed_is_stored(self, db_session):
         with (
             patch.object(svc, "_download", AsyncMock(return_value=signed(payload(entry("a1"))))),
@@ -303,7 +291,6 @@ class TestRefresh:
             assert await svc.refresh(db_session) == 1
         assert await _stored(db_session) == ["a1"]
 
-    @pytest.mark.asyncio
     async def test_open_pages_are_told_only_when_the_feed_moved_on(self, db_session):
         feed = signed(payload(entry("a1"), serial=3))
         with (
@@ -318,7 +305,6 @@ class TestRefresh:
             await svc.refresh(db_session)
             assert broadcast.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_a_bad_feed_keeps_the_last_good_list(self, db_session):
         with (
             patch.object(svc, "TRUSTED_KEYS", TRUSTED),
@@ -331,7 +317,6 @@ class TestRefresh:
                 assert await svc.refresh(db_session) is None
         assert await _stored(db_session) == ["a1"]
 
-    @pytest.mark.asyncio
     async def test_offline_is_quiet_and_harmless(self, db_session):
         import httpx
 

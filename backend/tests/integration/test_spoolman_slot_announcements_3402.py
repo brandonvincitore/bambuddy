@@ -33,13 +33,8 @@ async def spoolman_settings(db_session):
 @pytest.fixture
 def client():
     c = MagicMock()
-    c.base_url = "http://localhost:7912"
     c.health_check = AsyncMock(return_value=True)
     c.has_tag_api = AsyncMock(return_value=False)
-    c.add_native_tags = AsyncMock(return_value=0)
-    c.unlink_all_native_tags = AsyncMock()
-    c.ensure_tag_extra_field = AsyncMock(return_value=True)
-    c.ensure_extra_field = AsyncMock(return_value=True)
     c.get_spools = AsyncMock(return_value=[])
     c.get_spool = AsyncMock(return_value={"id": 5, "archived": False, "extra": {}})
     c.merge_spool_extra = AsyncMock(return_value={"id": 5, "extra": {"tag": f'"{TAG}"'}})
@@ -135,7 +130,6 @@ async def test_unlink_announces_the_slots_it_cleared(
 ):
     printer = await printer_factory()
     await _row(db_session, printer.id, 0, 2)
-    client.merge_spool_extra = AsyncMock(return_value={"id": 5, "extra": {"tag": '""'}})
 
     response = await async_client.post("/api/v1/spoolman/spools/5/unlink")
 

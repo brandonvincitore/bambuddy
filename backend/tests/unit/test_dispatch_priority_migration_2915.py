@@ -6,16 +6,9 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from backend.app.core.database import run_migrations
+from backend.app.core.database import load_all_models, run_migrations
 
-
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    from backend.app.core import database as database_module, db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
+pytestmark = pytest.mark.usefixtures("force_sqlite_dialect")
 
 
 async def _columns(engine) -> list[str]:
@@ -23,24 +16,17 @@ async def _columns(engine) -> list[str]:
         return [row[1] for row in (await conn.execute(text("PRAGMA table_info(printers)"))).all()]
 
 
-@pytest.mark.asyncio
 async def test_the_column_is_added_once_and_existing_printers_keep_no_priority():
     import importlib
     import pkgutil
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    import backend.app.models as models_pkg
-    from backend.app.core.database import Base
-
-    # Every table the migrations touch, not just those the package imports.
-    for module in pkgutil.iter_modules(models_pkg.__path__):
-        importlib.import_module(f"backend.app.models.{module.name}")
     from backend.app.models.printer import Printer
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(load_all_models().create_all)
     async with AsyncSession(engine) as db:
         db.add(Printer(name="P", serial_number="S", ip_address="1.2.3.4", access_code="x"))
         await db.commit()

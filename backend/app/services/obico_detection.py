@@ -126,16 +126,8 @@ class ObicoDetectionService:
 
     def forget_printer(self, printer_id: int) -> None:
         """A deleted printer's verdict and score, not the next printer's given its id."""
-        for state in (
-            self._states,
-            self._state_keys,
-            self._print_ids,
-            self._baselines,
-            self._last_class,
-            self._errors,
-            self._action_fired,
-        ):
-            state.pop(printer_id, None)
+        self._end_print(printer_id)
+        self._baselines.pop(printer_id, None)
 
     # ---- lifecycle ----
 

@@ -14,8 +14,7 @@ import pytest
 
 from backend.app import main as main_module
 from backend.app.services.archive import ArchiveService
-from backend.tests.integration.test_external_print_confirmation_1898 import (  # noqa: F401
-    _clear_print_state,
+from backend.tests.integration.test_external_print_confirmation_1898 import (
     _drive_print_start,
 )
 
@@ -69,7 +68,6 @@ async def _complete(printer_id, status, update):
                 pass
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("reported", ["failed", "aborted"])
 async def test_a_kill_switch_stop_is_a_cancel_with_its_reason(reported):
     main_module._active_prints[(7, "Kill_Me.3mf")] = 55
@@ -83,7 +81,6 @@ async def test_a_kill_switch_stop_is_a_cancel_with_its_reason(reported):
     assert 7 not in main_module._kill_switch_stopped
 
 
-@pytest.mark.asyncio
 async def test_a_print_that_failed_on_its_own_stays_failed():
     main_module._active_prints[(7, "Kill_Me.3mf")] = 55
     update = AsyncMock()
@@ -93,7 +90,6 @@ async def test_a_print_that_failed_on_its_own_stays_failed():
     assert update.await_args.kwargs["status"] == "failed"
 
 
-@pytest.mark.asyncio
 async def test_the_next_print_starts_without_the_flag(test_engine, printer_factory, monkeypatch):
     """A stop whose completion never arrived must not mark the next print."""
     monkeypatch.setattr(main_module.printer_manager, "get_current_print_user", lambda printer_id: None)

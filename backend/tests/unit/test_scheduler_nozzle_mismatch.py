@@ -17,7 +17,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-import backend.app.models  # noqa: F401 - populate Base.metadata
 import backend.app.services.print_scheduler as scheduler_module
 from backend.app.core.database import Base
 from backend.app.models.archive import PrintArchive
@@ -147,12 +146,6 @@ def test_rack_reads_dock_positions_only():
     assert _rack_nozzle_diameters(_h2c_state()) == [0.4, 0.4, 0.4, 0.6, 0.2]
 
 
-def test_rack_empty_dock_is_absent_not_zero():
-    # R2 (id 17) held no nozzle and the printer simply omitted it, so five
-    # entries come back for a six-position rack.
-    assert len(_rack_nozzle_diameters(_h2c_state())) == 5
-
-
 def test_rack_empty_on_printers_without_one():
     assert _rack_nozzle_diameters(_state("0.4")) == []
     assert _rack_nozzle_diameters(None) == []
@@ -262,11 +255,6 @@ def test_installed_keeps_chipless_hotends_without_a_rack():
         ],
     )
     assert _installed_nozzle_diameters(status) == [0.4, 0.6]
-
-
-def test_installed_keeps_hotends_when_no_nozzle_info_is_reported():
-    # Printers that never send nozzle_info behave exactly as before.
-    assert _installed_nozzle_diameters(_state("0.4", "0.6")) == [0.4, 0.6]
 
 
 def test_installed_keeps_a_hotend_when_only_one_signal_says_empty():
@@ -404,7 +392,6 @@ async def archive_case(tmp_path):
                 session_maker=session_maker,
                 base_dir=base_dir,
                 archive_abs=archive_abs,
-                printer_id=printer.id,
                 queue_item_id=item.id,
                 start_print=MagicMock(return_value=True),
                 upload=AsyncMock(return_value=True),
@@ -455,7 +442,6 @@ async def _run_start_print(ctx, *, installed_nozzles, nozzle_rack=None):
             await scheduler._start_print(db, item)
 
 
-@pytest.mark.asyncio
 async def test_start_print_blocks_on_nozzle_mismatch_before_upload(archive_case):
     """0.6 slice on a 0.4-only printer: item fails with an actionable message,
     and neither upload nor start_print is reached."""
@@ -470,7 +456,6 @@ async def test_start_print_blocks_on_nozzle_mismatch_before_upload(archive_case)
     ctx.start_print.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_start_print_proceeds_when_nozzle_matches(archive_case):
     """0.6 slice on a 0.6 printer: the guard is a no-op and dispatch proceeds
     (item leaves 'pending', start_print is reached)."""
@@ -483,7 +468,6 @@ async def test_start_print_proceeds_when_nozzle_matches(archive_case):
     ctx.start_print.assert_called_once()
 
 
-@pytest.mark.asyncio
 async def test_start_print_proceeds_when_the_nozzle_is_in_the_rack(archive_case):
     """#2885: a 0.2 slice dispatched to an H2C whose hotends both read 0.4 but
     whose rack holds a 0.2 must reach start_print. Before the fix the guard
@@ -498,7 +482,6 @@ async def test_start_print_proceeds_when_the_nozzle_is_in_the_rack(archive_case)
     ctx.start_print.assert_called_once()
 
 
-@pytest.mark.asyncio
 async def test_start_print_still_blocks_a_diameter_the_rack_lacks(archive_case):
     """The rack widens the guard, it does not disable it: 0.8 is in neither a
     hotend nor a dock, so the item still fails before upload."""

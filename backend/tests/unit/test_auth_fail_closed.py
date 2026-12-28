@@ -16,6 +16,7 @@ These tests pin the fail-closed contract:
 3. ``setting.value == "true"`` still returns True.
 """
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -23,7 +24,6 @@ import pytest
 from backend.app.core.auth import is_auth_enabled
 
 
-@pytest.mark.asyncio
 async def test_is_auth_enabled_propagates_db_exception_instead_of_failing_open():
     """The core regression for GHSA-6mf4-q26m-47pv. A DB error during the
     auth-enabled probe must propagate — fail closed — instead of returning
@@ -36,46 +36,20 @@ async def test_is_auth_enabled_propagates_db_exception_instead_of_failing_open()
         await is_auth_enabled(db)
 
 
-@pytest.mark.asyncio
-async def test_is_auth_enabled_returns_false_when_settings_row_absent():
-    """Legitimate 'auth was never configured' path: the settings row simply
-    does not exist. ``scalar_one_or_none`` returns None, no exception, and
-    the function returns False — system is auth-disabled by configuration,
-    not because the DB blew up."""
-
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(None, False, id="auth-never-configured"),
+        pytest.param("true", True, id="enabled"),
+        pytest.param("false", False, id="disabled"),
+    ],
+)
+async def test_is_auth_enabled_with_settings_query_result(value, expected):
+    # A missing row legitimately means auth has never been configured.
+    setting = None if value is None else SimpleNamespace(value=value)
     result = MagicMock()
-    result.scalar_one_or_none = MagicMock(return_value=None)
+    result.scalar_one_or_none.return_value = setting
     db = AsyncMock()
-    db.execute = AsyncMock(return_value=result)
+    db.execute.return_value = result
 
-    assert await is_auth_enabled(db) is False
-
-
-@pytest.mark.asyncio
-async def test_is_auth_enabled_returns_true_when_setting_value_is_true():
-    """Happy path: the settings row exists and its value is "true" → auth
-    is enabled and the caller must require credentials."""
-
-    setting = MagicMock()
-    setting.value = "true"
-    result = MagicMock()
-    result.scalar_one_or_none = MagicMock(return_value=setting)
-    db = AsyncMock()
-    db.execute = AsyncMock(return_value=result)
-
-    assert await is_auth_enabled(db) is True
-
-
-@pytest.mark.asyncio
-async def test_is_auth_enabled_returns_false_when_setting_value_is_false():
-    """Happy path: the settings row exists and its value is "false" → auth
-    is disabled by configuration (legitimate, not exception)."""
-
-    setting = MagicMock()
-    setting.value = "false"
-    result = MagicMock()
-    result.scalar_one_or_none = MagicMock(return_value=setting)
-    db = AsyncMock()
-    db.execute = AsyncMock(return_value=result)
-
-    assert await is_auth_enabled(db) is False
+    assert await is_auth_enabled(db) is expected

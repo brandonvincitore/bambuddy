@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -34,6 +35,7 @@ from sqlalchemy import delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.api.routes.cloud import resolve_api_key_cloud_owner
+from backend.app.api.routes.slicer_pipelines import _load_pipeline
 from backend.app.api.routes.slicer_presets import listed_ref, load_stock_aliases
 from backend.app.core.auth import (
     ApiKeyActor,
@@ -58,9 +60,7 @@ from backend.app.models.slicer_pipeline import SlicerPipeline
 from backend.app.models.user import User
 from backend.app.schemas.pipeline_run import (
     CheckEligibilityRequest,
-    EligibilityIssueResponse,
     EligibilityReportResponse,
-    PerPrinterReport as PerPrinterReportResponse,
     PipelineJobResponse,
     PipelineRunCreateRequest,
     PipelineRunListResponse,
@@ -88,60 +88,11 @@ pipeline_run_router = APIRouter(prefix="/pipeline-runs", tags=["Slicer Pipelines
 
 
 def _serialise_status(report: EligibilityReport) -> EligibilityReportResponse:
-    return EligibilityReportResponse(
-        ok=report.ok,
-        target_kind=report.target_kind,
-        target_printer_id=report.target_printer_id,
-        target_printer_name=report.target_printer_name,
-        target_model_class=report.target_model_class,
-        issues=[
-            EligibilityIssueResponse(
-                kind=issue.kind,
-                slot_index=issue.slot_index,
-                expected=issue.expected,
-                actual=issue.actual,
-            )
-            for issue in report.issues
-        ],
-        printer_reports=[
-            PerPrinterReportResponse(
-                printer_id=r.printer_id,
-                printer_name=r.printer_name,
-                ok=r.ok,
-                issues=[
-                    EligibilityIssueResponse(
-                        kind=i.kind,
-                        slot_index=i.slot_index,
-                        expected=i.expected,
-                        actual=i.actual,
-                    )
-                    for i in r.issues
-                ],
-            )
-            for r in report.printer_reports
-        ],
-    )
+    return EligibilityReportResponse.model_validate(asdict(report))
 
 
-async def _load_pipeline(db: AsyncSession, pipeline_id: int) -> SlicerPipeline:
-    pipeline = (
-        await db.execute(
-            select(SlicerPipeline).where(
-                SlicerPipeline.id == pipeline_id,
-                SlicerPipeline.is_deleted.is_(False),
-            )
-        )
-    ).scalar_one_or_none()
-    if pipeline is None:
-        raise HTTPException(404, "Pipeline not found")
-    return pipeline
-
-
-async def _load_printer_status(printer_id: int | None) -> dict | None:
-    """Snapshot the printer_manager's live PrinterState for the eligibility
-    matcher. Returns ``None`` when the printer has no MQTT client."""
-    if printer_id is None:
-        return None
+def _lookup_printer_status(printer_id: int) -> dict | None:
+    """Read live state for one candidate printer."""
     from backend.app.services.printer_manager import printer_manager
 
     state = printer_manager.get_status(printer_id)
@@ -150,20 +101,18 @@ async def _load_printer_status(printer_id: int | None) -> dict | None:
     return {"connected": state.connected, "raw_data": state.raw_data}
 
 
-def _make_status_lookup():
-    """Closure that snapshots the printer_manager once per printer_id call.
-    Passed to the matcher's class-targeting branch so it can read live state
-    for every candidate printer."""
+async def _load_printer_status(printer_id: int | None) -> dict | None:
+    """Snapshot a single printer's live state for eligibility."""
+    if printer_id is None:
+        return None
+    return _lookup_printer_status(printer_id)
 
-    def _lookup(printer_id: int) -> dict | None:
-        from backend.app.services.printer_manager import printer_manager
 
-        state = printer_manager.get_status(printer_id)
-        if state is None:
-            return None
-        return {"connected": state.connected, "raw_data": state.raw_data}
-
-    return _lookup
+async def _check_live_eligibility(db: AsyncSession, pipeline: SlicerPipeline) -> EligibilityReport:
+    if pipeline.target_kind == "printer_class" and pipeline.target_printer_id is None:
+        return await check_pipeline_eligibility(db, pipeline, status_lookup=_lookup_printer_status)
+    status = await _load_printer_status(pipeline.target_printer_id)
+    return await check_pipeline_eligibility(db, pipeline, status)
 
 
 def _slice_request_from_pipeline(
@@ -762,11 +711,7 @@ async def check_eligibility(
         user=actor,
         printer_scope=printer_scope,
     )
-    if pipeline.target_kind == "printer_class" and pipeline.target_printer_id is None:
-        report = await check_pipeline_eligibility(db, pipeline, status_lookup=_make_status_lookup())
-    else:
-        status = await _load_printer_status(pipeline.target_printer_id)
-        report = await check_pipeline_eligibility(db, pipeline, status)
+    report = await _check_live_eligibility(db, pipeline)
     return _serialise_status(report)
 
 
@@ -818,7 +763,6 @@ async def run_pipeline(
     if pipeline.target_printer_id is None:
         ensure_model_target_allowed(current_user, printer_scope)
 
-    # Cap copies against the configured ceiling.
     raw_cap = await get_setting(db, "pipeline_max_copies")
     try:
         cap = int(raw_cap) if raw_cap else 50
@@ -830,12 +774,7 @@ async def run_pipeline(
             f"copies={body.copies} exceeds pipeline_max_copies setting ({cap})",
         )
 
-    # Eligibility pre-flight.
-    if pipeline.target_kind == "printer_class" and pipeline.target_printer_id is None:
-        report = await check_pipeline_eligibility(db, pipeline, status_lookup=_make_status_lookup())
-    else:
-        status = await _load_printer_status(pipeline.target_printer_id)
-        report = await check_pipeline_eligibility(db, pipeline, status)
+    report = await _check_live_eligibility(db, pipeline)
 
     if not report.ok and not body.force:
         raise HTTPException(status_code=409, detail=_serialise_status(report).model_dump())
@@ -982,26 +921,20 @@ async def list_all_runs(
     offset = max(0, offset)
 
     stmt = select(PipelineRun)
-    count_stmt = select(func.count()).select_from(PipelineRun)
     if (clause := _run_scope_clause(printer_scope)) is not None:
         stmt = stmt.where(clause)
-        count_stmt = count_stmt.where(clause)
     if pipeline_id is not None:
         stmt = stmt.where(PipelineRun.pipeline_id == pipeline_id)
-        count_stmt = count_stmt.where(PipelineRun.pipeline_id == pipeline_id)
     if status:
         stmt = stmt.where(PipelineRun.status == status)
-        count_stmt = count_stmt.where(PipelineRun.status == status)
     if target_printer_id is not None or target_model_class is not None:
         stmt = stmt.join(SlicerPipeline, SlicerPipeline.id == PipelineRun.pipeline_id)
-        count_stmt = count_stmt.join(SlicerPipeline, SlicerPipeline.id == PipelineRun.pipeline_id)
         if target_printer_id is not None:
             stmt = stmt.where(SlicerPipeline.target_printer_id == target_printer_id)
-            count_stmt = count_stmt.where(SlicerPipeline.target_printer_id == target_printer_id)
         if target_model_class is not None:
             stmt = stmt.where(SlicerPipeline.target_model_class == target_model_class)
-            count_stmt = count_stmt.where(SlicerPipeline.target_model_class == target_model_class)
 
+    count_stmt = select(func.count()).select_from(stmt.with_only_columns(PipelineRun.id).subquery())
     rows = (await db.execute(stmt.order_by(desc(PipelineRun.id)).offset(offset).limit(limit))).scalars().all()
     total = (await db.execute(count_stmt)).scalar() or 0
 
@@ -1143,7 +1076,6 @@ async def retry_failed(
     if parent.source_library_file_id is None and parent.source_archive_id is None:
         raise HTTPException(400, "Original source was deleted; cannot retry")
 
-    # Count the parent's failed + cancelled jobs.
     parent_jobs = (
         (await db.execute(select(PipelineJob).where(PipelineJob.pipeline_run_id == parent.id))).scalars().all()
     )
@@ -1185,7 +1117,6 @@ async def retry_failed(
         db=db,
     )
 
-    # Stamp parent_run_id on the freshly-created run.
     new_row = (await db.execute(select(PipelineRun).where(PipelineRun.id == new_run_response.id))).scalar_one_or_none()
     if new_row is not None:
         new_row.parent_run_id = parent.id

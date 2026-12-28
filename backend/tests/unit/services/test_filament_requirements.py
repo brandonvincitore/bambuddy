@@ -11,43 +11,13 @@ import zipfile
 from pathlib import Path
 
 from backend.app.services.filament_requirements import extract_filament_requirements
-
-
-def _make_3mf(
-    file_path: Path,
-    *,
-    plates: list[tuple[int, list[dict]]] | None = None,
-    flat_filaments: list[dict] | None = None,
-) -> None:
-    """Build a minimal 3MF zip. Either ``plates`` (list of
-    ``(plate_index, filaments)``) or ``flat_filaments`` (no plate wrapper)
-    drives the slice_info.config shape."""
-
-    def _filament_xml(filaments: list[dict]) -> str:
-        return "".join(
-            f'<filament id="{f["id"]}" type="{f["type"]}" color="{f["color"]}" '
-            f'used_g="{f["used_g"]}" tray_info_idx="{f.get("tray_info_idx", "")}"/>'
-            for f in filaments
-        )
-
-    if plates is not None:
-        plate_xml = "".join(
-            f'<plate><metadata key="index" value="{idx}"/>{_filament_xml(fs)}</plate>' for idx, fs in plates
-        )
-        body = plate_xml
-    elif flat_filaments is not None:
-        body = _filament_xml(flat_filaments)
-    else:
-        body = ""
-    config = f'<?xml version="1.0" encoding="utf-8"?><config>{body}</config>'
-    with zipfile.ZipFile(file_path, "w") as zf:
-        zf.writestr("Metadata/slice_info.config", config)
+from backend.tests._fixtures.filament_3mf import write_filament_3mf
 
 
 class TestExtractFilamentRequirements:
     def test_returns_per_slot_dicts_for_plate(self, tmp_path: Path):
         f = tmp_path / "model.3mf"
-        _make_3mf(
+        write_filament_3mf(
             f,
             plates=[
                 (
@@ -69,7 +39,7 @@ class TestExtractFilamentRequirements:
         """Slot present in slice_info.config but `used_g <= 0` means the
         plate doesn't actually consume that filament — must not show up."""
         f = tmp_path / "model.3mf"
-        _make_3mf(
+        write_filament_3mf(
             f,
             plates=[
                 (
@@ -87,7 +57,7 @@ class TestExtractFilamentRequirements:
 
     def test_filters_to_requested_plate(self, tmp_path: Path):
         f = tmp_path / "multi.3mf"
-        _make_3mf(
+        write_filament_3mf(
             f,
             plates=[
                 (1, [{"id": "1", "type": "PLA", "color": "#FFF", "used_g": "5"}]),
@@ -101,7 +71,7 @@ class TestExtractFilamentRequirements:
         """When the slice_info.config has no plate wrapper (some older
         Studio versions), we still pick up flat ``./filament`` children."""
         f = tmp_path / "flat.3mf"
-        _make_3mf(
+        write_filament_3mf(
             f,
             flat_filaments=[{"id": "1", "type": "PLA", "color": "#FFF", "used_g": "5"}],
         )
@@ -113,7 +83,7 @@ class TestExtractFilamentRequirements:
         """Modern BambuStudio wraps filaments inside <plate> elements.  When
         plate_id=None, every plate's filaments must be returned (deduplicated)."""
         f = tmp_path / "multi.3mf"
-        _make_3mf(
+        write_filament_3mf(
             f,
             plates=[
                 (1, [{"id": "1", "type": "PLA", "color": "#FFFFFF", "used_g": "5"}]),
@@ -130,7 +100,7 @@ class TestExtractFilamentRequirements:
         """Same slot_id on multiple plates keeps only the entry with the
         highest used_grams (the plate that actually consumes more)."""
         f = tmp_path / "shared.3mf"
-        _make_3mf(
+        write_filament_3mf(
             f,
             plates=[
                 (1, [{"id": "1", "type": "PLA", "color": "#FFFFFF", "used_g": "5"}]),
@@ -147,7 +117,7 @@ class TestExtractFilamentRequirements:
         when plate_id=None — this is the common queue scenario where no specific
         plate is targeted."""
         f = tmp_path / "single.3mf"
-        _make_3mf(
+        write_filament_3mf(
             f,
             plates=[(1, [{"id": "1", "type": "PLA", "color": "#CBC6B8", "used_g": "0.12"}])],
         )
@@ -175,7 +145,7 @@ class TestExtractFilamentRequirements:
 
     def test_results_are_sorted_by_slot_id(self, tmp_path: Path):
         f = tmp_path / "unordered.3mf"
-        _make_3mf(
+        write_filament_3mf(
             f,
             plates=[
                 (

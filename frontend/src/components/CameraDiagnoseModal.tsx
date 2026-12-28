@@ -84,7 +84,6 @@ export function CameraDiagnoseModal({ printerId, printerName, onClose }: CameraD
 
           {result && (
             <>
-              {/* Per-stage results */}
               <ol className="space-y-2">
                 {result.stages.map((stage) => (
                   <li

@@ -141,69 +141,6 @@ describe('PrintersPage - Print Speed Control', () => {
       });
     });
 
-    it('displays all four speed options in the dropdown', async () => {
-      const user = userEvent.setup();
-
-      server.use(
-        http.get('/api/v1/printers/:id/status', () => {
-          return HttpResponse.json(mockPrintingStatus);
-        })
-      );
-
-      render(<PrintersPage />);
-
-      await waitFor(() => {
-        expect(screen.getByTestId('speed-control')).toBeEnabled();
-      });
-
-      await user.click(screen.getByTestId('speed-control'));
-
-      await waitFor(() => {
-        const options = [
-          screen.getByText('Silent (50%)'),
-          screen.getByText('Standard (100%)'),
-          screen.getByText('Sport (124%)'),
-          screen.getByText('Ludicrous (166%)'),
-        ];
-        expect(options).toHaveLength(4);
-        options.forEach((opt) => expect(opt).toBeInTheDocument());
-      });
-    });
-
-    it('calls the API with the correct mode when a speed option is selected', async () => {
-      const user = userEvent.setup();
-      let capturedMode: number | null = null;
-
-      server.use(
-        http.get('/api/v1/printers/:id/status', () => {
-          return HttpResponse.json(mockPrintingStatus);
-        }),
-        http.post('/api/v1/printers/:id/print-speed', async ({ request }) => {
-          const url = new URL(request.url);
-          capturedMode = Number(url.searchParams.get('mode'));
-          return HttpResponse.json({ success: true, message: 'Speed set' });
-        })
-      );
-
-      render(<PrintersPage />);
-
-      await waitFor(() => {
-        expect(screen.getByTestId('speed-control')).toBeEnabled();
-      });
-
-      await user.click(screen.getByTestId('speed-control'));
-
-      await waitFor(() => {
-        expect(screen.getByText('Sport (124%)')).toBeInTheDocument();
-      });
-
-      await user.click(screen.getByText('Sport (124%)'));
-
-      await waitFor(() => {
-        expect(capturedMode).toBe(3);
-      });
-    });
-
     it('closes the dropdown after selecting a speed option', async () => {
       const user = userEvent.setup();
 

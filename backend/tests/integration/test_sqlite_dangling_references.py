@@ -40,7 +40,6 @@ async def _reload(db_session, model, row_id):
     return (await db_session.execute(statement)).scalar_one_or_none()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_deleting_a_user_clears_their_print_log_entries(async_client: AsyncClient, db_session):
     user = await _user(db_session)
@@ -52,7 +51,6 @@ async def test_deleting_a_user_clears_their_print_log_entries(async_client: Asyn
     assert (await _reload(db_session, PrintLogEntry, entry.id)).created_by_id is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_deleting_a_user_with_their_items_clears_the_log_entries_of_their_archives(
     async_client: AsyncClient, db_session, printer_factory, archive_factory
@@ -71,7 +69,6 @@ async def test_deleting_a_user_with_their_items_clears_the_log_entries_of_their_
     assert reloaded.created_by_id is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_deleting_a_user_with_their_items_clears_archives_of_their_library_files(
     async_client: AsyncClient, db_session, printer_factory, archive_factory
@@ -91,7 +88,6 @@ async def test_deleting_a_user_with_their_items_clears_archives_of_their_library
     assert (await _reload(db_session, PrintArchive, archive.id)).library_file_id is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_deleting_a_printer_with_its_archives_clears_their_log_entries(
     async_client: AsyncClient, db_session, printer_factory, archive_factory
@@ -111,7 +107,6 @@ async def test_deleting_a_printer_with_its_archives_clears_their_log_entries(
     assert reloaded.thumbnail_path == "archive/1/thumb.png"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_deleting_a_library_file_clears_the_archives_printed_from_it(
     async_client: AsyncClient, db_session, printer_factory, archive_factory
@@ -131,7 +126,6 @@ async def test_deleting_a_library_file_clears_the_archives_printed_from_it(
     assert (await _reload(db_session, PrintArchive, archive.id)).library_file_id is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_any_library_file_delete_clears_the_archives_printed_from_it(
     db_session, printer_factory, archive_factory
@@ -149,7 +143,6 @@ async def test_any_library_file_delete_clears_the_archives_printed_from_it(
     assert (await _reload(db_session, PrintArchive, archive.id)).library_file_id is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_deleting_a_user_with_their_items_releases_other_users_queue_jobs(
     async_client: AsyncClient, db_session, printer_factory, archive_factory
@@ -184,7 +177,6 @@ async def test_deleting_a_user_with_their_items_releases_other_users_queue_jobs(
     assert await _reload(db_session, PrintQueueItem, on_archive_id) is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_rescan_that_drops_a_vanished_external_file_clears_its_archives(
     async_client: AsyncClient, db_session, printer_factory, archive_factory, tmp_path, monkeypatch
@@ -218,7 +210,6 @@ async def test_a_rescan_that_drops_a_vanished_external_file_clears_its_archives(
     assert (await _reload(db_session, PrintArchive, archive.id)).library_file_id is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_deleting_a_user_with_their_items_applies_the_rules_to_their_jobs_and_batches(
     async_client: AsyncClient, db_session, printer_factory, archive_factory
@@ -268,7 +259,6 @@ async def _printing_reprint(db_session, printer_factory, archive_factory):
     return printer_a.id, archive, item.id
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_deleting_a_printer_with_its_archives_waits_for_a_running_reprint(
     async_client: AsyncClient, db_session, printer_factory, archive_factory
@@ -287,7 +277,6 @@ async def test_deleting_a_printer_with_its_archives_waits_for_a_running_reprint(
     assert await _reload(db_session, PrintQueueItem, item_id) is not None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("purge_stats", [False, True])
 async def test_the_archive_purge_skips_an_archive_that_is_being_printed(
@@ -312,7 +301,6 @@ async def test_the_archive_purge_skips_an_archive_that_is_being_printed(
     assert await _reload(db_session, PrintQueueItem, item_id) is not None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_deleting_a_printer_unassigns_its_spools(async_client: AsyncClient, db_session, printer_factory):
     """SA-1: the spools of a deleted printer stayed "assigned" to it on SQLite."""

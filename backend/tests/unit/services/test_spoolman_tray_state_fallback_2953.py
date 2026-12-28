@@ -21,14 +21,13 @@ bundle.
 """
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
-
-import pytest
+from unittest.mock import patch
 
 from backend.app.services.spoolman_tracking import (
     _resolve_slot_to_tray_fallback,
     _single_slot_tray_from_state,
 )
+from backend.tests.unit.services.test_spoolman_slot_mapping_fallback import _patched_pm, _report_usage
 
 # The reporter's AMS at completion: tray 1 is empty, and no tray is #000000.
 REPORTER_AMS = [
@@ -45,17 +44,6 @@ REPORTER_AMS = [
 REPORTER_USAGE = [{"slot_id": 1, "used_g": 2.17, "type": "PLA+", "color": "#000000"}]
 
 
-class _AsyncCtx:
-    def __init__(self, db):
-        self._db = db
-
-    async def __aenter__(self):
-        return self._db
-
-    async def __aexit__(self, *exc):
-        return False
-
-
 def _state(tray_change_log=None, tray_now=255, last_loaded_tray=-1, **raw):
     """An A1 as it looks at completion: no mapping field, nothing loaded."""
     return SimpleNamespace(
@@ -66,12 +54,6 @@ def _state(tray_change_log=None, tray_now=255, last_loaded_tray=-1, **raw):
         tray_now=tray_now,
         last_loaded_tray=last_loaded_tray,
     )
-
-
-def _patched_pm(state):
-    pm = MagicMock()
-    pm.get_status.return_value = state
-    return pm
 
 
 class TestSingleSlotTrayFromState:
@@ -207,47 +189,6 @@ class TestReportUsageChargesTheRightSpool:
     """The reporter's archive 12, end to end."""
 
     @staticmethod
-    def _run(tracking, state, spool_by_tag, archive):
-        rows = iter([tracking])
-
-        def _next_row(*_args, **_kwargs):
-            result = MagicMock()
-            result.scalar_one_or_none.return_value = next(rows, archive)
-            return result
-
-        db = AsyncMock()
-        db.execute = AsyncMock(side_effect=_next_row)
-        db.delete = AsyncMock()
-        db.commit = AsyncMock()
-
-        client = AsyncMock()
-        client.find_spool_by_tag = AsyncMock(side_effect=lambda tag: spool_by_tag.get(tag))
-        client.use_spool = AsyncMock()
-
-        pm = _patched_pm(state)
-
-        async def _go():
-            from backend.app.services.spoolman_tracking import report_usage
-
-            with (
-                patch("backend.app.services.spoolman_tracking.async_session", lambda: _AsyncCtx(db)),
-                patch("backend.app.api.routes.settings.get_setting", AsyncMock(return_value="true")),
-                patch(
-                    "backend.app.services.spoolman_tracking._get_spoolman_client_with_fallback",
-                    AsyncMock(return_value=client),
-                ),
-                patch("backend.app.services.spoolman_tracking._get_printer_serial", AsyncMock(return_value="SER")),
-                patch(
-                    "backend.app.services.spoolman_tracking._resolve_spool_id_via_slot_assignment",
-                    AsyncMock(return_value=None),
-                ),
-                patch("backend.app.services.printer_manager.printer_manager", pm),
-            ):
-                await report_usage(printer_id=1, archive_id=12)
-
-        return _go, client
-
-    @staticmethod
     def _tracking():
         return SimpleNamespace(
             filament_usage=list(REPORTER_USAGE),
@@ -270,17 +211,14 @@ class TestReportUsageChargesTheRightSpool:
         "TRAY3": {"id": 46, "filament": {"color_hex": "111111", "material": "PLA+"}},
     }
 
-    @pytest.mark.asyncio
     async def test_the_tray_the_printer_named_is_charged(self):
         archive = SimpleNamespace(filament_color="#000000", filament_type="PLA+")
         state = _state(tray_change_log=[(3, 0)], tray_now=255, last_loaded_tray=3, ams=REPORTER_AMS)
 
-        run, client = self._run(self._tracking(), state, self.SPOOLS, archive)
-        await run()
+        client = await _report_usage(self._tracking(), state, self.SPOOLS, archive, archive_id=12)
 
         client.use_spool.assert_awaited_once_with(46, 2.17)
 
-    @pytest.mark.asyncio
     async def test_the_archive_is_not_restamped_from_a_positional_guess(self):
         """Nothing named a tray, so slot 1 is charged by position. The grams
         can be put back; overwriting what the slicer recorded cannot, so the
@@ -288,21 +226,18 @@ class TestReportUsageChargesTheRightSpool:
         archive = SimpleNamespace(filament_color="#000000", filament_type="PLA+")
         state = _state(tray_change_log=[], tray_now=255, last_loaded_tray=-1, ams=REPORTER_AMS)
 
-        run, client = self._run(self._tracking(), state, self.SPOOLS, archive)
-        await run()
+        client = await _report_usage(self._tracking(), state, self.SPOOLS, archive, archive_id=12)
 
         client.use_spool.assert_awaited_once_with(41, 2.17)
         assert archive.filament_color == "#000000"
         assert archive.filament_type == "PLA+"
 
-    @pytest.mark.asyncio
     async def test_a_resolved_mapping_still_restamps_the_archive(self):
         """#1494 and #2563 are unchanged when the mapping is actually known."""
         archive = SimpleNamespace(filament_color="#000000", filament_type="PLA+")
         state = _state(tray_change_log=[(3, 0)], tray_now=255, last_loaded_tray=3, ams=REPORTER_AMS)
 
-        run, _client = self._run(self._tracking(), state, self.SPOOLS, archive)
-        await run()
+        await _report_usage(self._tracking(), state, self.SPOOLS, archive, archive_id=12)
 
         assert archive.filament_color == "#111111"
 
@@ -315,10 +250,7 @@ class TestTraySplitIsNotAPositionalGuess:
     is best supported, and log a warning naming a mechanism that did not run.
     """
 
-    @pytest.mark.asyncio
     async def test_a_runout_switch_without_a_mapping_still_restamps_the_archive(self):
-        from backend.app.services.spoolman_tracking import report_usage
-
         tracking = SimpleNamespace(
             filament_usage=[{"slot_id": 1, "used_g": 72.56, "type": "PLA+", "color": "#000000"}],
             ams_trays={
@@ -347,37 +279,7 @@ class TestTraySplitIsNotAPositionalGuess:
         }
         archive = SimpleNamespace(filament_color="#000000", filament_type="PLA+")
 
-        rows = iter([tracking])
-
-        def _next_row(*_args, **_kwargs):
-            result = MagicMock()
-            result.scalar_one_or_none.return_value = next(rows, archive)
-            return result
-
-        db = AsyncMock()
-        db.execute = AsyncMock(side_effect=_next_row)
-        db.delete = AsyncMock()
-        db.commit = AsyncMock()
-
-        client = AsyncMock()
-        client.find_spool_by_tag = AsyncMock(side_effect=lambda tag: spools.get(tag))
-        client.use_spool = AsyncMock()
-
-        with (
-            patch("backend.app.services.spoolman_tracking.async_session", lambda: _AsyncCtx(db)),
-            patch("backend.app.api.routes.settings.get_setting", AsyncMock(return_value="true")),
-            patch(
-                "backend.app.services.spoolman_tracking._get_spoolman_client_with_fallback",
-                AsyncMock(return_value=client),
-            ),
-            patch("backend.app.services.spoolman_tracking._get_printer_serial", AsyncMock(return_value="SER")),
-            patch(
-                "backend.app.services.spoolman_tracking._resolve_spool_id_via_slot_assignment",
-                AsyncMock(return_value=None),
-            ),
-            patch("backend.app.services.printer_manager.printer_manager", _patched_pm(state)),
-        ):
-            await report_usage(printer_id=1, archive_id=12)
+        client = await _report_usage(tracking, state, spools, archive, archive_id=12)
 
         # Both segments charged, so the split path is what ran.
         charged = {c.args[0] for c in client.use_spool.await_args_list}

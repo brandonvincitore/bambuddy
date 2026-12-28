@@ -251,7 +251,6 @@ async def _card(async_client, archive_id):
     return next(a for a in (await async_client.get("/api/v1/archives/")).json() if a["id"] == archive_id)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestReading:
     async def test_the_card_measures_the_latest_print_against_its_plate(self, async_client, printed):
@@ -323,7 +322,6 @@ class TestReading:
         assert body["average_time_accuracy"] == pytest.approx(95.0)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_queued_job_moved_to_another_plate_takes_its_time(async_client, db_session, printed):
     from backend.app.models.print_queue import PrintQueueItem

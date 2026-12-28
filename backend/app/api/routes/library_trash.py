@@ -13,7 +13,6 @@ Permission model:
 
 from __future__ import annotations
 
-import logging
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -35,12 +34,8 @@ from backend.app.schemas.library_trash import (
     TrashSettings,
 )
 from backend.app.services.library_trash import (
-    MAX_RETENTION_DAYS,
-    MIN_RETENTION_DAYS,
     library_trash_service,
 )
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/library", tags=["library-trash"])
 
@@ -85,17 +80,15 @@ async def execute_purge(
 # ===================== Trash list + per-item ops =====================
 
 
+_trash_permission = require_ownership_permission(Permission.LIBRARY_DELETE_ALL, Permission.LIBRARY_DELETE_OWN)
+
+
 @router.get("/trash", response_model=TrashListResponse)
 async def list_trash(
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: AsyncSession = Depends(get_db, scope="function"),
-    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
-        require_ownership_permission(
-            Permission.LIBRARY_DELETE_ALL,
-            Permission.LIBRARY_DELETE_OWN,
-        )
-    ),
+    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(_trash_permission),
 ):
     """List trashed files.
 
@@ -176,12 +169,7 @@ async def _load_trashed_file(
 async def restore_from_trash(
     file_id: int,
     db: AsyncSession = Depends(get_db, scope="function"),
-    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
-        require_ownership_permission(
-            Permission.LIBRARY_DELETE_ALL,
-            Permission.LIBRARY_DELETE_OWN,
-        )
-    ),
+    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(_trash_permission),
 ):
     user, can_modify_all = auth_result
     file = await _load_trashed_file(db, file_id, user, can_modify_all)
@@ -193,12 +181,7 @@ async def restore_from_trash(
 async def hard_delete_from_trash(
     file_id: int,
     db: AsyncSession = Depends(get_db, scope="function"),
-    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
-        require_ownership_permission(
-            Permission.LIBRARY_DELETE_ALL,
-            Permission.LIBRARY_DELETE_OWN,
-        )
-    ),
+    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(_trash_permission),
 ):
     """Permanently delete a single trashed file + its bytes. Irreversible."""
     user, can_modify_all = auth_result
@@ -210,12 +193,7 @@ async def hard_delete_from_trash(
 @router.delete("/trash", response_model=EmptyTrashResponse)
 async def empty_trash(
     db: AsyncSession = Depends(get_db, scope="function"),
-    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
-        require_ownership_permission(
-            Permission.LIBRARY_DELETE_ALL,
-            Permission.LIBRARY_DELETE_OWN,
-        )
-    ),
+    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(_trash_permission),
 ):
     """Permanently delete all trashed files in the caller's scope.
 
@@ -261,11 +239,6 @@ async def update_trash_settings(
     db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = Depends(require_permission_if_auth_enabled(Permission.LIBRARY_PURGE)),
 ):
-    if body.retention_days < MIN_RETENTION_DAYS or body.retention_days > MAX_RETENTION_DAYS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"retention_days must be between {MIN_RETENTION_DAYS} and {MAX_RETENTION_DAYS}",
-        )
     saved_retention = await library_trash_service.set_retention_days(db, body.retention_days)
     saved_auto = await library_trash_service.set_auto_purge_settings(
         db,

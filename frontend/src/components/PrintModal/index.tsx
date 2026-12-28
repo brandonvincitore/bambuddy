@@ -142,7 +142,6 @@ export function PrintModal({
   // this keeps the request and the dialog honest about it.
   const needsReview = !hasAnyPermission('queue:start_unreviewed', 'queue:update_all');
 
-  // Determine if we're printing a library file
   const isLibraryFile = !!libraryFileId && !archiveId;
   const isEditing = mode === 'edit-queue-item';
 
@@ -227,9 +226,7 @@ export function PrintModal({
     pooled?: boolean;
   };
 
-  // Multiple printer selection (used for all modes now)
   const [selectedPrinters, setSelectedPrinters] = useState<number[]>(() => {
-    // Initialize with the queue item's printer if editing
     if (mode === 'edit-queue-item' && queueItem?.printer_id) {
       return [queueItem.printer_id];
     }
@@ -284,12 +281,9 @@ export function PrintModal({
   const [scheduleOptions, setScheduleOptions] = useState<ScheduleOptions>(() => {
     if (mode === 'edit-queue-item' && queueItem) {
       let scheduleType: ScheduleType = 'queue';
-      if (queueItem.scheduled_time && !isPlaceholderDate(queueItem.scheduled_time)) {
-        scheduleType = 'scheduled';
-      }
-
       let scheduledTime = '';
       if (queueItem.scheduled_time && !isPlaceholderDate(queueItem.scheduled_time)) {
+        scheduleType = 'scheduled';
         const date = parseUTCDate(queueItem.scheduled_time) ?? new Date();
         // Use toDateTimeLocalValue to convert UTC to local time for datetime-local input
         scheduledTime = toDateTimeLocalValue(date);
@@ -352,7 +346,6 @@ export function PrintModal({
     mode === 'edit-queue-item' ? queueItem?.printer_id ?? null : null,
   );
 
-  // Per-printer override configs (for multi-printer selection)
   const [perPrinterConfigs, setPerPrinterConfigs] = useState<Record<number, PerPrinterConfig>>({});
 
   // Assignment mode: 'printer' (specific) or 'model' (any of model)
@@ -362,14 +355,12 @@ export function PrintModal({
     if (isCrossModel) {
       return 'model';
     }
-    // Initialize from queue item if editing with target_model
     if (mode === 'edit-queue-item' && queueItem?.target_model) {
       return 'model';
     }
     return resumedSettings?.assignmentMode ?? 'printer';
   });
 
-  // Target model for model-based assignment
   const [targetModel, setTargetModel] = useState<string | null>(() => {
     if (mode === 'edit-queue-item' && queueItem?.target_model) {
       return queueItem.target_model;
@@ -377,7 +368,6 @@ export function PrintModal({
     return resumedSettings?.targetModel ?? null;
   });
 
-  // Target location for model-based assignment (optional filter)
   const [targetLocation, setTargetLocation] = useState<string | null>(() => {
     if (mode === 'edit-queue-item' && queueItem?.target_location) {
       return queueItem.target_location;
@@ -439,7 +429,6 @@ export function PrintModal({
   const [initialPrinterIds] = useState(() => (mode === 'edit-queue-item' && queueItem?.printer_id ? [queueItem.printer_id] : []));
   const [initialPlateId] = useState(() => (mode === 'edit-queue-item' && queueItem ? queueItem.plate_id : null));
 
-  // Submission state for multi-printer
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [preparedExpired, setPreparedExpired] = useState(false);
@@ -453,15 +442,12 @@ export function PrintModal({
   // This ensures the setting only affects initial state, not preventing unchecking
   const [initialExpandApplied, setInitialExpandApplied] = useState<Set<number>>(new Set());
 
-  // Printer counts and effective printer for filament mapping
   const effectivePrinterCount = selectedPrinters.length;
   // For filament mapping, use first selected printer (mapping applies to all)
   const effectivePrinterId = selectedPrinters.length > 0 ? selectedPrinters[0] : null;
 
-  // Queries
   const { data: settings } = useUiSettings();
 
-  // Sync print option defaults from settings once available
   const printDefaultsApplied = useRef(false);
   useEffect(() => {
     // A resumed run keeps the options it was submitted with.
@@ -482,7 +468,6 @@ export function PrintModal({
     }));
   }, [settings, mode, resumedSettings]);
 
-  // Sync stagger defaults from settings once available
   const staggerDefaultsApplied = useRef(false);
   useEffect(() => {
     if (!settings || staggerDefaultsApplied.current || mode === 'edit-queue-item' || resumedSettings) return;
@@ -520,12 +505,10 @@ export function PrintModal({
 
   useEffect(() => {
     if (printableCostCenters.length === 0) return;
-    if (selectedCostCenterId != null && printableCostCenters.some((center) => center.id === selectedCostCenterId)) {
-      return;
-    }
+    if (selectedCostCenter) return;
     const preferredPrivate = printableCostCenters.find((center) => center.is_private);
     setSelectedCostCenterId(preferredPrivate?.id ?? printableCostCenters[0].id);
-  }, [printableCostCenters, selectedCostCenterId]);
+  }, [printableCostCenters, selectedCostCenter]);
 
   // Fetch per-printer Map<globalTrayId, gramsRemaining> via the dedicated
   // backend endpoint (#1766). Server-side mirrors `_build_inventory_remain_overrides`
@@ -547,7 +530,6 @@ export function PrintModal({
       // Concurrent mounts dedupe, so opening the dialog costs one fetch per
       // printer however many plate panels are on screen.
       refetchOnMount: 'always',
-      enabled: selectedPrinters.length > 0,
     })),
   });
   const inventoryRemainQueries = snapshots?.map(snapshot => ({ data: snapshot.inventory })) ?? inventoryQueries;
@@ -583,7 +565,6 @@ export function PrintModal({
     return result;
   }, [selectedPrinters, inventoryRemainQueries]);
 
-  // Fetch archive details to get sliced_for_model
   const archiveQuery = useQuery({
     queryKey: ['archive', archiveId],
     queryFn: () => api.getArchive(archiveId!),
@@ -593,7 +574,6 @@ export function PrintModal({
     refetchOnMount: 'always',
   });
 
-  // Fetch library file details to get sliced_for_model
   const libraryQuery = useQuery({
     queryKey: ['library-file', libraryFileId],
     queryFn: () => api.getLibraryFile(libraryFileId!),
@@ -655,7 +635,6 @@ export function PrintModal({
       : !!(isLibraryFile ? libraryFileDetails : archiveDetails)?.clears_plate;
   const clearsPlateLocked = !canSetClearsPlate && !clearsPlateInherited && !clearsPlateShown;
 
-  // Get sliced_for_model from archive or library file
   const slicedForModel = archiveDetails?.sliced_for_model || libraryFileDetails?.sliced_for_model || null;
   // Until the file's details are in, the model it was sliced for is unknown.
   const sourceDetailsPending =
@@ -735,7 +714,6 @@ export function PrintModal({
   const checkFile = (inWorkspace || !!prepared) && !isEditing && !isMultiFile && !!(archiveId || libraryFileId);
   const fileReadOptions = checkFile ? { staleTime: 0, refetchOnWindowFocus: false } : {};
 
-  // Fetch plates for archives
   const archivePlatesQuery = useQuery({
     ...fileReadOptions,
     queryKey: ['archive-plates', archiveId],
@@ -744,7 +722,6 @@ export function PrintModal({
     retry: false,
   });
 
-  // Fetch plates for library files
   const libraryPlatesQuery = useQuery({
     ...fileReadOptions,
     queryKey: ['library-file-plates', libraryFileId],
@@ -752,11 +729,9 @@ export function PrintModal({
     enabled: isLibraryFile && !!libraryFileId,
   });
 
-  // Combine plates data from either source
   const platesQuery = isLibraryFile ? libraryPlatesQuery : archivePlatesQuery;
   const platesData = platesQuery.data;
 
-  // Fetch filament requirements for archives
   const archiveFilamentsQuery = useQuery({
     ...fileReadOptions,
     queryKey: ['archive-filaments', archiveId, selectedPlate],
@@ -765,7 +740,6 @@ export function PrintModal({
     retry: false,
   });
 
-  // Fetch filament requirements for library files (with plate support)
   const libraryFilamentsQuery = useQuery({
     ...fileReadOptions,
     queryKey: ['library-file-filaments', libraryFileId, selectedPlate],
@@ -777,7 +751,6 @@ export function PrintModal({
   const archiveDataMissing = !isLibraryFile && (archivePlatesQuery.isError ||
     (archiveFilamentsQuery.isError && !(checkFile && selectedPlates.size > 1)));
 
-  // Combine filament requirements from either source
   const filamentsQuery = isLibraryFile ? libraryFilamentsQuery : archiveFilamentsQuery;
   const effectiveFilamentReqs = filamentsQuery.data;
 
@@ -882,7 +855,6 @@ export function PrintModal({
     },
   });
 
-  // Only fetch printer status when single printer selected (for filament mapping)
   const statusQuery = useQuery({
     queryKey: ['printer-status', effectivePrinterId],
     queryFn: () => api.getPrinterStatus(effectivePrinterId!),
@@ -930,7 +902,6 @@ export function PrintModal({
     }
   };
 
-  // Get AMS mapping from hook (only when single printer selected)
   const { amsMapping } = useFilamentMapping(
     mappingFilamentReqs,
     printerStatus,
@@ -1213,20 +1184,17 @@ export function PrintModal({
     const printersReadyForExpand = selectedPrinters.filter(printerId => {
       if (initialExpandApplied.has(printerId)) return false;
 
-      // Check if this printer has status loaded
       const result = multiPrinterMapping.printerResults.find(r => r.printerId === printerId);
       return result && result.status && !result.isLoading;
     });
 
     if (printersReadyForExpand.length > 0) {
-      // Mark these printers as having been initially expanded
       setInitialExpandApplied(prev => {
         const next = new Set(prev);
         printersReadyForExpand.forEach(id => next.add(id));
         return next;
       });
 
-      // Auto-configure printers
       printersReadyForExpand.forEach(printerId => {
         multiPrinterMapping.autoConfigurePrinter(printerId);
       });
@@ -1296,24 +1264,16 @@ export function PrintModal({
       // not the one slot — quoting that slot's remaining next to a pooled
       // requirement reads as a contradiction ("needs 1441g, remaining 1000g"
       // while a second full spool sits next to it).
-      item.pooled
-        ? t('printModal.insufficientFilamentLinePooled', {
-            printer: item.printerName,
-            slot: item.slotLabel,
-            required: Math.round(item.requiredGrams),
-            remaining: Math.round(item.remainingGrams),
-          })
-        : t('printModal.insufficientFilamentLine', {
-            printer: item.printerName,
-            slot: item.slotLabel,
-            required: Math.round(item.requiredGrams),
-            remaining: Math.round(item.remainingGrams),
-          })
+      t(item.pooled ? 'printModal.insufficientFilamentLinePooled' : 'printModal.insufficientFilamentLine', {
+        printer: item.printerName,
+        slot: item.slotLabel,
+        required: Math.round(item.requiredGrams),
+        remaining: Math.round(item.remainingGrams),
+      })
     );
     return [t('printModal.insufficientFilamentMessage'), ...lines].join('\n');
   }, [filamentWarningItems, t]);
 
-  // Add to queue mutation (single printer)
   const addToQueueMutation = useMutation({
     mutationFn: (data: PrintQueueItemCreate) => api.addToQueue(data),
   });
@@ -1419,7 +1379,7 @@ export function PrintModal({
   // and editing it must not start it. Schedule used to keep the old value with
   // no checkbox to clear it, so a virtual printer's job never started at its
   // time (#3819).
-  const editManualStart =
+  const manualStart =
     needsReview || (scheduleOptions.scheduleType !== 'asap' && scheduleOptions.requireManualStart);
 
   // `acknowledgedPrinters`: the printers whose filament warning the user
@@ -1467,9 +1427,7 @@ export function PrintModal({
 
       if (plateJobs.some((job) => job.reqs.length > 0) && slotMaterialsPerPrinter.size > 0) {
         for (const printerId of selectedPrinters) {
-          const printerStatusForWarning = selectedPrinters.length > 1
-            ? multiPrinterMapping.printerResults.find((result) => result.printerId === printerId)?.status
-            : printerStatus;
+          const printerStatusForWarning = statusForPrinter(printerId);
 
           // The slot labels name an external input by its user-given name (#3874);
           // the mapping hook fetched the names for every selected printer.
@@ -1568,7 +1526,6 @@ export function PrintModal({
       }
     }
 
-    // Validate printer/model selection
     if (assignmentMode === 'printer' && selectedPrinters.length === 0) {
       showToast(t('printModal.selectAtLeastOnePrinter'), 'error');
       return;
@@ -1611,7 +1568,6 @@ export function PrintModal({
 
     if (prepared) preparedSubmitting.current = true;
     setIsSubmitting(true);
-    // Calculate total API calls: plates × printers (or 1 for model-based)
     const platesToQueue = selectedPlates.size > 1
       ? plates.filter(p => selectedPlates.has(p.index))
       : [null];
@@ -1627,8 +1583,7 @@ export function PrintModal({
     };
 
     // Convert filament overrides from Record to array format for API.
-    // Include all slots that either have a user override or have force_color_match enabled
-    // (which is the default for model-based assignment).
+    // Include slots with a user override or force_color_match enabled.
     // The dialog keeps an override as type + colour only, so an entry that comes
     // back unchanged gets the variant id the item already carried re-attached. A
     // virtual printer writes force-colour entries with the 3MF's tray_info_idx to
@@ -1646,7 +1601,6 @@ export function PrintModal({
     const buildFilamentOverridesArray = (reqs: FilamentReqsData | undefined) => {
       const entries: Array<{ slot_id: number; type: string; color: string; color_name: string; tray_info_idx?: string; force_color_match: boolean }> = [];
 
-      // Process all slots from filament requirements (to capture force_color_match defaults)
       if (reqs?.filaments) {
         for (const req of reqs.filaments) {
           const userOverride = filamentOverrides[req.slot_id];
@@ -1654,7 +1608,6 @@ export function PrintModal({
           const effectiveType = userOverride?.type ?? req.type;
           const effectiveColor = userOverride?.color ?? req.color;
 
-          // Include slot if user changed the filament OR force_color_match is enabled
           if (userOverride || isForceColor) {
             // An inventory pick carries its own variant; otherwise a stored matching one is kept.
             const variant = userOverride?.tray_info_idx
@@ -1769,6 +1722,36 @@ export function PrintModal({
       return entries && entries.length > 0 ? entries : undefined;
     };
 
+    // Creates omit an unset time. Edits send null to clear the previous time.
+    const scheduleFields = <T extends null | undefined>(unscheduled: T) => ({
+      require_previous_success: scheduleOptions.requirePreviousSuccess,
+      auto_off_after: scheduleOptions.autoOffAfter,
+      gcode_injection: scheduleOptions.gcodeInjection,
+      label: scheduleOptions.label ?? '',
+      manual_start: manualStart,
+      scheduled_time: scheduleOptions.scheduleType === 'scheduled' && scheduleOptions.scheduledTime
+        ? new Date(scheduleOptions.scheduledTime).toISOString()
+        : unscheduled,
+    });
+
+    const staggerForPrinters = (enabled: boolean) => {
+      const baseTime = enabled
+        ? (scheduleOptions.scheduleType === 'scheduled' && scheduleOptions.scheduledTime
+          ? new Date(scheduleOptions.scheduledTime).getTime()
+          : Date.now())
+        : null;
+
+      return (item: PrintQueueItemCreate, printerIndex: number) => {
+        if (baseTime === null) return;
+        const groupIndex = Math.floor(printerIndex / scheduleOptions.staggerGroupSize);
+        // Group zero keeps its original time, including an immediate start.
+        if (groupIndex > 0) {
+          const offsetMs = groupIndex * scheduleOptions.staggerIntervalMinutes * 60_000;
+          item.scheduled_time = new Date(baseTime + offsetMs).toISOString();
+        }
+      };
+    };
+
     // Cross-model alternatives (#671): ONE item carrying a candidate per file,
     // in the order the user arranged. This returns before the plate/printer
     // fan-out below because it deliberately fans out to nothing — the whole
@@ -1790,14 +1773,7 @@ export function PrintModal({
             clears_plate: candidateClearsPlate[c.id] ?? !!c.clears_plate,
           })),
           target_location: targetLocation,
-          require_previous_success: scheduleOptions.requirePreviousSuccess,
-          auto_off_after: scheduleOptions.autoOffAfter,
-          gcode_injection: scheduleOptions.gcodeInjection,
-          label: scheduleOptions.label ?? '',
-          manual_start: needsReview || (scheduleOptions.scheduleType !== 'asap' && scheduleOptions.requireManualStart),
-          scheduled_time: scheduleOptions.scheduleType === 'scheduled' && scheduleOptions.scheduledTime
-            ? new Date(scheduleOptions.scheduledTime).toISOString()
-            : undefined,
+          ...scheduleFields(undefined),
           quantity,
           ...printOptions,
           clears_plate: clearsPlatePayload,
@@ -1841,11 +1817,7 @@ export function PrintModal({
       const printerIds = assignmentMode === 'printer' ? selectedPrinters : [null];
       // The stagger of the printer fan-out below, per file.
       const useStagger = assignmentMode === 'printer' && scheduleOptions.staggerEnabled && selectedPrinters.length > 1;
-      const staggerBaseTime = useStagger
-        ? (scheduleOptions.scheduleType === 'scheduled' && scheduleOptions.scheduledTime
-          ? new Date(scheduleOptions.scheduledTime).getTime()
-          : Date.now())
-        : 0;
+      const applyStagger = staggerForPrinters(useStagger);
       const asap = scheduleOptions.scheduleType === 'asap';
       setSubmitProgress({ current: 0, total: candidates.length * printerIds.length });
       try {
@@ -1878,27 +1850,14 @@ export function PrintModal({
               printer_id: assignmentMode === 'printer' ? printerId : null,
               target_model: assignmentMode === 'model' ? targetModel : null,
               target_location: assignmentMode === 'model' ? targetLocation : null,
-              require_previous_success: scheduleOptions.requirePreviousSuccess,
-              auto_off_after: scheduleOptions.autoOffAfter,
-              gcode_injection: scheduleOptions.gcodeInjection,
-              label: scheduleOptions.label ?? '',
-              manual_start: needsReview || (scheduleOptions.scheduleType !== 'asap' && scheduleOptions.requireManualStart),
-              scheduled_time: scheduleOptions.scheduleType === 'scheduled' && scheduleOptions.scheduledTime
-                ? new Date(scheduleOptions.scheduledTime).toISOString()
-                : undefined,
+              ...scheduleFields(undefined),
               ...printOptions,
               clears_plate: clearsPlatePayload,
               project_id: projectId ?? undefined,
               cost_center_id: billingEnabled ? selectedCostCenterId : undefined,
               cleanup_library_after_dispatch: cleanupAfterDispatch,
             };
-            if (useStagger) {
-              const groupIndex = Math.floor(printerIndex / scheduleOptions.staggerGroupSize);
-              if (groupIndex > 0) {
-                const offsetMs = groupIndex * scheduleOptions.staggerIntervalMinutes * 60_000;
-                item.scheduled_time = new Date(staggerBaseTime + offsetMs).toISOString();
-              }
-            }
+            applyStagger(item, printerIndex);
             return item;
           },
           addToQueue: (data) => addToQueueMutation.mutateAsync(data),
@@ -2037,7 +1996,6 @@ export function PrintModal({
       asapInserted += itemCount;
     };
 
-    // Common queue data for create and edit modes
     // One panel per plate when several are selected, one shared panel
     // otherwise -- the same split the AMS mappings use above.
     const rackChoiceForPlate = (plateId: number | null): Record<number, number> | undefined => {
@@ -2062,11 +2020,7 @@ export function PrintModal({
       // Use library_file_id for library files, archive_id for archives
       archive_id: isLibraryFile ? undefined : archiveId,
       library_file_id: isLibraryFile ? libraryFileId : undefined,
-      require_previous_success: scheduleOptions.requirePreviousSuccess,
-      auto_off_after: scheduleOptions.autoOffAfter,
-      gcode_injection: scheduleOptions.gcodeInjection,
-      label: scheduleOptions.label ?? '',
-      manual_start: needsReview || (scheduleOptions.scheduleType !== 'asap' && scheduleOptions.requireManualStart),
+      ...scheduleFields(undefined),
       // When the user clicks "Print Anyway" on the frontend deficit warning,
       // persist that acknowledgement so the scheduler doesn't immediately
       // re-flag the item on its first dispatch tick (#1698-followup).
@@ -2082,9 +2036,6 @@ export function PrintModal({
       // assigns them itself in that case.
       nozzle_rack_choice: printerId ? rackChoiceForPlate(plateId) : undefined,
       plate_id: plateId,
-      scheduled_time: scheduleOptions.scheduleType === 'scheduled' && scheduleOptions.scheduledTime
-        ? new Date(scheduleOptions.scheduledTime).toISOString()
-        : undefined,
       ...printOptions,
       clears_plate: clearsPlatePayload,
       project_id: projectId ?? undefined,
@@ -2095,7 +2046,6 @@ export function PrintModal({
       };
     };
 
-    // Model-based assignment
     if (assignmentMode === 'model') {
       let progressCounter = 0;
       for (const plate of platesToQueue) {
@@ -2111,16 +2061,8 @@ export function PrintModal({
               target_model: targetModel,
               target_location: targetLocation,
               filament_overrides: filamentOverridesArray || null,
-              require_previous_success: scheduleOptions.requirePreviousSuccess,
-              auto_off_after: scheduleOptions.autoOffAfter,
-              gcode_injection: scheduleOptions.gcodeInjection,
-              label: scheduleOptions.label ?? '',
-              manual_start: editManualStart,
-              ams_mapping: undefined,
+              ...scheduleFields(null),
               plate_id: plateId,
-              scheduled_time: scheduleOptions.scheduleType === 'scheduled' && scheduleOptions.scheduledTime
-                ? new Date(scheduleOptions.scheduledTime).toISOString()
-                : null,
               ...printOptions,
               cost_center_id: billingEnabled ? selectedCostCenterId : undefined,
               estimated_cost: billingEnabled && selectedCostCenterId != null ? estimatedCost : undefined,
@@ -2128,7 +2070,6 @@ export function PrintModal({
             if (hasEditingVariants) delete updateData.clears_plate;
             await updateQueueMutation.mutateAsync(updateData);
           } else {
-            // Add-to-queue mode with model-based assignment
             const queueData = getQueueData(null, plateId);
             const plateQuantity = quantityForPlate(plateId);
             if (plateQuantity > 1) queueData.quantity = plateQuantity;
@@ -2144,15 +2085,10 @@ export function PrintModal({
       }
     } else {
       // Printer-based assignment: loop through plates × printers
-      // Compute stagger base time once before the loop
       const useStagger = scheduleOptions.staggerEnabled
         && !isEditing
         && selectedPrinters.length > 1;
-      const staggerBaseTime = useStagger
-        ? (scheduleOptions.scheduleType === 'scheduled' && scheduleOptions.scheduledTime
-          ? new Date(scheduleOptions.scheduledTime).getTime()
-          : Date.now())
-        : 0;
+      const applyStagger = staggerForPrinters(useStagger);
 
       let progressCounter = 0;
       for (const plate of platesToQueue) {
@@ -2175,11 +2111,7 @@ export function PrintModal({
                 // overrides on the row after it moved to a printer, whatever the
                 // user did with them here (#3133).
                 filament_overrides: printerOverridesForPlate(printerId, plateId) ?? null,
-                require_previous_success: scheduleOptions.requirePreviousSuccess,
-                auto_off_after: scheduleOptions.autoOffAfter,
-                gcode_injection: scheduleOptions.gcodeInjection,
-                label: scheduleOptions.label ?? '',
-                manual_start: editManualStart,
+                ...scheduleFields(null),
                 ams_mapping: printerMapping,
                 // Only ever set here, never cleared: an earlier "Print Anyway"
                 // stays acknowledged across an edit on the same printer. On
@@ -2190,9 +2122,6 @@ export function PrintModal({
                 // stale ones on the row (#1784).
                 nozzle_rack_choice: rackChoiceForPlate(plateId) ?? null,
                 plate_id: plateId,
-                scheduled_time: scheduleOptions.scheduleType === 'scheduled' && scheduleOptions.scheduledTime
-                  ? new Date(scheduleOptions.scheduledTime).toISOString()
-                  : null,
                 ...printOptions,
                 cost_center_id: billingEnabled ? selectedCostCenterId : undefined,
                 estimated_cost: billingEnabled && selectedCostCenterId != null
@@ -2209,16 +2138,7 @@ export function PrintModal({
               const plateQuantity = quantityForPlate(plateId);
               if (plateQuantity > 1) queueData.quantity = plateQuantity;
               applyAsapInsertion(queueData, plateQuantity);
-              // Apply stagger offset for groups after the first
-              if (useStagger) {
-                const groupIndex = Math.floor(i / scheduleOptions.staggerGroupSize);
-                if (groupIndex > 0) {
-                  const offsetMs = groupIndex * scheduleOptions.staggerIntervalMinutes * 60_000;
-                  queueData.scheduled_time = new Date(staggerBaseTime + offsetMs).toISOString();
-                }
-                // Group 0 with ASAP: no scheduled_time (start immediately)
-                // Group 0 with scheduled: keeps the scheduled_time from getQueueData
-              }
+              applyStagger(queueData, i);
               await addToQueueMutation.mutateAsync(queueData);
             }
             results.success++;
@@ -2242,12 +2162,9 @@ export function PrintModal({
       setIsSubmitting(false);
     }
 
-    // Show result toast
     if (results.failed === 0) {
       if (isEditing) {
-        if (mode === 'edit-queue-item') {
-          showToast(t('printModal.queueItemUpdated'));
-        }
+        showToast(t('printModal.queueItemUpdated'));
       } else {
         await showQueuedToast(results.success);
       }
@@ -2332,7 +2249,6 @@ export function PrintModal({
     // than letting the API fail with an unexplained 400.
     if (billingEnabled && (loadingCostCenters || selectedCostCenter == null)) return false;
 
-    // Need valid printer/model selection
     if (assignmentMode === 'printer' && selectedPrinters.length === 0) return false;
     // Both are about the single-model case. A cross-model job has no one target
     // model, and each candidate is gated against its own by the backend (#671).
@@ -2427,7 +2343,6 @@ export function PrintModal({
     }
   }, [mode, settings, scheduleOptions.gcodeInjection]);
 
-  // Modal title and action button text based on mode
   const getModalConfig = () => {
     if (!isEditing) {
       return {
@@ -2440,7 +2355,6 @@ export function PrintModal({
           : t('queue.adding'),
       };
     }
-    // edit-queue-item mode
     return {
       title: t('queue.editQueueItem'),
       icon: Pencil,
@@ -2588,6 +2502,20 @@ export function PrintModal({
     });
   }, [assignmentMode, targetModel, printers, selectedPrinters]);
 
+  const filamentOverrideProps = {
+    // Inventory can supply the choices while the printer list is unavailable.
+    availableFilaments: effectiveAvailableFilaments ?? [],
+    inventoryFilaments,
+    inventoryDemand,
+    inventoryEnabled,
+    inventoryOption,
+    overrides: filamentOverrides,
+    onChange: setFilamentOverrides,
+    forceColorMatch,
+    onForceColorMatchChange: handleForceColorMatchChange,
+    onAutoForceColorRelease: releaseAutoForceColor,
+  };
+
   return (
     <div
       className={`fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4${inWorkspace ? ' ws-print-overlay' : ''}`}
@@ -2610,7 +2538,6 @@ export function PrintModal({
         onClick={(e) => e.stopPropagation()}
       >
         <CardContent className="p-0">
-          {/* Header */}
           <div className="ws-print-heading flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
             <div className="flex items-center gap-2">
               <TitleIcon className="w-5 h-5 text-bambu-green" />
@@ -2626,7 +2553,6 @@ export function PrintModal({
 
           <form onSubmit={handleSubmit} className="ws-print-form p-4 space-y-4">
             <PrintFields personal={inWorkspace}>
-            {/* Archive name */}
             {!inWorkspace && (
               <p className="text-sm text-bambu-gray">
                 <span className="block text-bambu-gray mb-1">{t('printModal.printJob')}</span>
@@ -2800,18 +2726,9 @@ export function PrintModal({
             {/* Filament override - shown in model mode when filament requirements are available */}
             {showFilamentOverride && !isMultiPlateSelection && effectiveFilamentReqs && (
               <FilamentOverride
+                {...filamentOverrideProps}
                 filamentReqs={effectiveFilamentReqs}
-                availableFilaments={effectiveAvailableFilaments ?? []}
-                inventoryFilaments={inventoryFilaments}
                 quantity={effectiveQuantity}
-                inventoryDemand={inventoryDemand}
-                inventoryEnabled={inventoryEnabled}
-                inventoryOption={inventoryOption}
-                overrides={filamentOverrides}
-                onChange={setFilamentOverrides}
-                forceColorMatch={forceColorMatch}
-                onForceColorMatchChange={handleForceColorMatchChange}
-                onAutoForceColorRelease={releaseAutoForceColor}
               />
             )}
 
@@ -2830,22 +2747,12 @@ export function PrintModal({
               const isFirstPanel = selectedPlateIds.find((id) => perPlateReqs.has(id)) === plateId;
               return (
                 <FilamentOverride
+                  {...filamentOverrideProps}
                   key={plateId}
                   plateLabel={plate?.name || t('printModal.plateN', 'Plate {{n}}', { n: plateId })}
                   showHint={isFirstPanel}
                   filamentReqs={plateReqs}
-                  // `?? []` is deliberate: the list can be undefined while the panel shows from inventory alone.
-                  availableFilaments={effectiveAvailableFilaments ?? []}
-                  inventoryFilaments={inventoryFilaments}
                   quantity={quantityForPlate(plateId)}
-                  inventoryDemand={inventoryDemand}
-                  inventoryEnabled={inventoryEnabled}
-                  inventoryOption={inventoryOption}
-                  overrides={filamentOverrides}
-                  onChange={setFilamentOverrides}
-                  forceColorMatch={forceColorMatch}
-                  onForceColorMatchChange={handleForceColorMatchChange}
-                  onAutoForceColorRelease={releaseAutoForceColor}
                 />
               );
             })}
@@ -2916,7 +2823,6 @@ export function PrintModal({
               });
             })()}
 
-            {/* Warning when archive data couldn't be loaded */}
             {archiveDataMissing && !checkFile && (
               <div className="flex items-start gap-2 p-3 mb-2 bg-orange-50 dark:bg-orange-500/10 border border-orange-300 dark:border-orange-500/30 rounded-lg text-sm">
                 <AlertCircle className="w-4 h-4 text-orange-600 dark:text-orange-400 mt-0.5 flex-shrink-0" />
@@ -2941,7 +2847,6 @@ export function PrintModal({
               </div>
             )}
 
-            {/* Filament mapping - only show when single printer selected */}
             {singleMappingPanelShown && (
               <FilamentMapping
                 printerId={effectivePrinterId!}
@@ -3007,7 +2912,6 @@ export function PrintModal({
               );
             })}
 
-            {/* Print options */}
             {(mode === 'create' || effectivePrinterCount > 0 || (assignmentMode === 'model' && targetModel)) && (
               <PrintOptionsPanel
                 inWorkspace={inWorkspace}
@@ -3082,7 +2986,6 @@ export function PrintModal({
               </label>
             )}
 
-            {/* Schedule options */}
             <ScheduleOptionsPanel
               inWorkspace={inWorkspace}
               pastDue={pastDue}
@@ -3142,7 +3045,6 @@ export function PrintModal({
               )}
             </div>
 
-            {/* Error message */}
             {updateQueueMutation.isError && (
               <div className="mb-4 p-3 bg-red-100 dark:bg-red-500/20 border border-red-500/50 rounded-lg text-sm text-red-700 dark:text-red-400">
                 {(updateQueueMutation.error as Error)?.message || t('printModal.operationFailed')}
@@ -3191,7 +3093,6 @@ export function PrintModal({
 
             </PrintFields>
 
-            {/* Actions */}
             <div className="ws-print-actions flex gap-3 pt-2">
               {invalidPrepared ? (
                 <div role="alert" className="ws-print-material-note">

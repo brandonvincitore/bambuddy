@@ -5,16 +5,8 @@ Inno Setup compiler to package. Run this on Windows (or in a Windows CI
 runner) — it pip-installs Bambuddy's deps against the embedded Python it
 downloads, which requires the matching platform.
 
-Steps:
-    1. Download python.org embeddable distribution for Windows x64
-    2. Configure embedded Python (allow site-packages)
-    3. Bootstrap pip into the embedded distribution
-    4. Install ``requirements.lock`` into the embedded Python
-    5. Build the React frontend (``frontend/npm run build``)
-    6. Stage backend source + frontend bundle
-    7. Download NSSM
-    8. Download ffmpeg static build for Windows
-    9. Print "ready for ISCC" message
+Stages embedded Python, backend and frontend files, and runtime tools
+for the Inno Setup compiler. NSSM is copied from the vendored binary.
 
 After this script succeeds, run::
 
@@ -34,7 +26,6 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-# Repo root: installers/windows/build.py -> ../../
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INSTALLER_DIR = Path(__file__).resolve().parent
 BUILD_DIR = INSTALLER_DIR / "build"
@@ -52,7 +43,6 @@ PYTHON_EMBED_URL = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{
 # pinning to a checked-in binary makes builds reproducible and lets us
 # inspect the binary in PRs if it ever needs updating. SHA-256:
 #   f689ee9af94b00e9e3f0bb072b34caaf207f32dcb4f5782fc9ca351df9a06c97
-NSSM_VERSION = "2.24"
 
 # ffmpeg static build. BtbN's gyan-equivalent build is the most reliable
 # automated source. Pin to a release tag so builds are reproducible.
@@ -61,17 +51,8 @@ FFMPEG_URL = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffm
 # get-pip.py for bootstrapping pip into the embedded distribution
 GET_PIP_URL = "https://bootstrap.pypa.io/get-pip.py"
 
-# C++ runtime DLLs the embeddable distribution does NOT ship. The python.org
-# embeddable zip includes vcruntime140.dll but not vcruntime140_1.dll or
-# msvcp140.dll. python313.dll is pure C and only needs vcruntime140.dll, so
-# python.exe starts fine — but greenlet's _greenlet.pyd is C++ and needs
-# vcruntime140_1.dll (table-based exception handling). On a fresh Windows box
-# that never had the VC++ 2015-2022 redistributable installed, loading greenlet
-# fails with "DLL load failed ... The specified module could not be found",
-# SQLAlchemy's async engine can't start, init_db() raises, and the app never
-# binds its port — the service shows "running" but the dashboard refuses the
-# connection (issue #2474). These runtime DLLs are redistributable, so we ship
-# them app-locally next to python.exe (where vcruntime140.dll already lives).
+# The embeddable Python lacks these VC++ runtime DLLs. Without them, greenlet
+# can fail to load and keep the Windows service from listening (#2474).
 VCRUNTIME_DLLS = ("vcruntime140_1.dll", "msvcp140.dll")
 
 
@@ -125,7 +106,6 @@ def stage_embedded_python() -> Path:
         content = content.rstrip() + "\nLib\\site-packages\n"
     pth.write_text(content)
 
-    # Bootstrap pip
     get_pip = download(GET_PIP_URL, DOWNLOADS / "get-pip.py")
     log("bootstrapping pip into embedded Python")
     subprocess.run(
@@ -157,14 +137,9 @@ def stage_embedded_python() -> Path:
 
 
 def stage_vcruntime(python_dir: Path) -> None:
-    """Ship the C++ runtime DLLs the embeddable distribution omits.
+    """Stage the VC++ runtime next to python.exe for extension-module loading.
 
-    Placed next to python.exe so the extension-module loader (which searches the
-    interpreter's own directory) finds them without a redistributable install on
-    the target machine. Prefers vendored copies under installers/windows/vendor/
-    for reproducibility; falls back to the build runner's System32, where the
-    redistributable runtime lives. Fails loudly if neither source has them, so a
-    misconfigured build machine is caught here instead of by end users.
+    Prefer vendored DLLs and fall back to the build runner’s System32.
     """
     vendor = INSTALLER_DIR / "vendor"
     system32 = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32"
@@ -236,7 +211,6 @@ def stage_backend(frontend_dist: Path) -> None:
         shutil.rmtree(app)
     app.mkdir(parents=True)
 
-    # Backend source — copy the package tree, skip caches/tests/migrations
     log("staging backend source")
     shutil.copytree(
         REPO_ROOT / "backend",
@@ -313,22 +287,7 @@ def _read_app_version() -> str:
 
 
 def _resolve_installer_version() -> str:
-    """Decide what version string the installer carries.
-
-    Priority:
-      1. ``GITHUB_REF`` env var when set to a tag (e.g.
-         ``refs/tags/v0.2.5b1-daily.20260610``) — the daily-beta and stable
-         publish scripts both push tags in the ``v<APP_VERSION>[-daily.<date>]``
-         shape, and we want the installer filename + Inno Setup AppVersion
-         to match the GitHub release exactly so dailies stay distinguishable
-         from each other and from the eventual stable.
-      2. ``APP_VERSION`` from config.py for manual workflow_dispatch runs
-         (no tag) and for local builds.
-
-    Strips the leading ``v`` from tags so the installer filename is
-    ``bambuddy-0.2.5b1-daily.20260610-windows-x64-setup.exe``, not
-    ``bambuddy-v0.2.5b1-...``.
-    """
+    """Prefer the release tag without its leading v, then fall back to APP_VERSION."""
     ref = os.environ.get("GITHUB_REF", "")
     if ref.startswith("refs/tags/"):
         tag = ref.removeprefix("refs/tags/")

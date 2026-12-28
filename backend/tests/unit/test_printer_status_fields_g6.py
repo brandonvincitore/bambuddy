@@ -46,37 +46,19 @@ class TestTheWebSocketCarriesThem:
 
 def _push_state(**overrides):
     fields = {
-        "connected": True,
-        "state": "IDLE",
-        "progress": 0,
-        "layer_num": 0,
-        "total_layers": 0,
-        "temperatures": {},
-        "nozzles": [],
-        "raw_data": {},
+        "chamber_light": "",
         "stg_cur": 0,
         "fila_switch": None,
-        "ams_switch_inlet": {},
-        "extruder_slots": {},
         "cooling_fan_speed": 0,
         "big_fan1_speed": 0,
         "big_fan2_speed": 0,
-        "chamber_light": "",
-        "active_extruder": 0,
-        "tray_now": 255,
-        "door_open": False,
+        "developer_mode": False,
+        "firmware_version": "01.09.00.00",
         "subtask_name": "",
         "gcode_file": "",
         "remaining_time": None,
-        "hms_errors": [],
-        "ams_filament_backup": None,
-        "firmware_version": "01.09.00.00",
-        "developer_mode": False,
-        "print_ams_mapping": None,
-        "airduct_mode": 0,
     }
-    fields.update(overrides)
-    return SimpleNamespace(**fields)
+    return _state(**(fields | overrides))
 
 
 @pytest.fixture
@@ -112,7 +94,6 @@ class TestAChangeAloneIsPushed:
     """An idle printer's other fields stand still, so the change has to move
     the broadcast's dedup key by itself."""
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "change",
         [
@@ -281,15 +262,11 @@ class TestAmsHtIsItsUnitId:
             raw_data={"ams": [{"id": "1", "tray": [{"id": "0", "tray_type": "PLA", "tray_color": "FF0000FF"}]}]},
             nozzles=[],
         )
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = status
-            pm.get_model.return_value = "X1C"
-            filaments = PrintScheduler()._build_loaded_filaments(status)
+        filaments = PrintScheduler()._build_loaded_filaments(status)
 
         assert [(f["global_tray_id"], f["is_ht"]) for f in filaments] == [(4, False)]
 
 
-@pytest.mark.asyncio
 async def test_the_rest_status_reports_them_too(async_client, printer_factory):
     printer = await printer_factory()
     state = _state(

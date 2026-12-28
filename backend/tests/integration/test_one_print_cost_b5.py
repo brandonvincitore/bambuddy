@@ -14,7 +14,7 @@ from backend.app.models.print_log import PrintLogEntry
 from backend.app.models.spool_usage_history import SpoolUsageHistory
 
 
-async def _archive(archive_factory, printer_factory, db_session, *, grams, cost=None, with_run=True):
+async def _archive(archive_factory, printer_factory, *, grams, cost=None):
     printer = await printer_factory()
     archive = await archive_factory(
         printer.id,
@@ -23,7 +23,6 @@ async def _archive(archive_factory, printer_factory, db_session, *, grams, cost=
         cost=cost,
         filament_used_grams=grams,
         filament_type="PLA",
-        with_run=with_run,
     )
     return archive.id
 
@@ -40,12 +39,11 @@ async def _cost(async_client, archive_id):
     return response.json()["cost"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_recalculate_prices_one_print_of_an_archive_printed_twice(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
 ):
-    archive_id = await _archive(archive_factory, printer_factory, db_session, grams=100.0)
+    archive_id = await _archive(archive_factory, printer_factory, grams=100.0)
     await _usage(db_session, archive_id, (100.0, 3.0), (100.0, 3.0))
 
     assert (await async_client.post("/api/v1/archives/recalculate-costs")).status_code == 200
@@ -53,14 +51,13 @@ async def test_recalculate_prices_one_print_of_an_archive_printed_twice(
     assert await _cost(async_client, archive_id) == 3.0
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_recalculate_still_prices_untracked_grams_at_the_default(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
 ):
     """One run, half the grams on an inventory spool (#1344): 50 g at the
     spool's 2.00 plus 50 g at the 25/kg default."""
-    archive_id = await _archive(archive_factory, printer_factory, db_session, grams=100.0)
+    archive_id = await _archive(archive_factory, printer_factory, grams=100.0)
     await _usage(db_session, archive_id, (50.0, 2.0))
 
     assert (await async_client.post("/api/v1/archives/recalculate-costs")).status_code == 200
@@ -68,13 +65,12 @@ async def test_recalculate_still_prices_untracked_grams_at_the_default(
     assert await _cost(async_client, archive_id) == 3.25
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_editing_grams_prices_the_archive_and_its_run(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
 ):
     """A print archived without its 3MF has neither grams nor cost (#1820)."""
-    archive_id = await _archive(archive_factory, printer_factory, db_session, grams=None)
+    archive_id = await _archive(archive_factory, printer_factory, grams=None)
 
     response = await async_client.patch(f"/api/v1/archives/{archive_id}", json={"filament_used_grams": 120})
     assert response.status_code == 200
@@ -85,12 +81,11 @@ async def test_editing_grams_prices_the_archive_and_its_run(
     assert (run.filament_used_grams, run.cost) == (120, 3.0)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_cost_given_with_the_grams_is_kept(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
 ):
-    archive_id = await _archive(archive_factory, printer_factory, db_session, grams=100.0, cost=2.5)
+    archive_id = await _archive(archive_factory, printer_factory, grams=100.0, cost=2.5)
 
     response = await async_client.patch(
         f"/api/v1/archives/{archive_id}", json={"filament_used_grams": 200, "cost": 9.99}
@@ -99,12 +94,11 @@ async def test_a_cost_given_with_the_grams_is_kept(
     assert response.json()["cost"] == 9.99
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_run_that_measured_its_own_grams_keeps_its_cost(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
 ):
-    archive_id = await _archive(archive_factory, printer_factory, db_session, grams=100.0, cost=2.5)
+    archive_id = await _archive(archive_factory, printer_factory, grams=100.0, cost=2.5)
     run = await db_session.scalar(select(PrintLogEntry).where(PrintLogEntry.archive_id == archive_id))
     run.filament_used_grams, run.cost = 37.0, 1.11
     await db_session.commit()
@@ -122,14 +116,13 @@ async def _runs(db_session, archive_id, *grams):
     await db_session.commit()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_recalculate_keeps_the_untracked_share_of_every_run(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
 ):
     """Printed three times, half of each 100 g run on a 60/kg spool: one print
     is 50 g at 0.06 plus 50 g at the 25/kg default, as completion priced it."""
-    archive_id = await _archive(archive_factory, printer_factory, db_session, grams=100.0)
+    archive_id = await _archive(archive_factory, printer_factory, grams=100.0)
     await _runs(db_session, archive_id, 100.0, 100.0)
     await _usage(db_session, archive_id, (50.0, 3.0), (50.0, 3.0), (50.0, 3.0))
 
@@ -138,13 +131,12 @@ async def test_recalculate_keeps_the_untracked_share_of_every_run(
     assert await _cost(async_client, archive_id) == 4.25
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_recalculate_prices_unpriced_usage_at_the_default(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
 ):
     """A usage row recorded without a price is not free filament."""
-    archive_id = await _archive(archive_factory, printer_factory, db_session, grams=100.0)
+    archive_id = await _archive(archive_factory, printer_factory, grams=100.0)
     await _usage(db_session, archive_id, (50.0, 2.0), (50.0, None))
 
     assert (await async_client.post("/api/v1/archives/recalculate-costs")).status_code == 200
@@ -152,14 +144,13 @@ async def test_recalculate_prices_unpriced_usage_at_the_default(
     assert await _cost(async_client, archive_id) == 3.25
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_recalculate_without_grams_prices_an_average_run(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
 ):
     """Archived without its 3MF, so no grams: the spool usage of its two runs
     still prices one of them."""
-    archive_id = await _archive(archive_factory, printer_factory, db_session, grams=None)
+    archive_id = await _archive(archive_factory, printer_factory, grams=None)
     await _runs(db_session, archive_id, None)
     await _usage(db_session, archive_id, (40.0, 2.0), (40.0, 2.0))
 

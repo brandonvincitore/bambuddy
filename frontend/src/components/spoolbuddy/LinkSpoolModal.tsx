@@ -28,7 +28,6 @@ export function LinkSpoolModal({
     onClose();
   }, [onClose]);
 
-  // Handle escape key
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       handleClose();
@@ -61,7 +60,6 @@ export function LinkSpoolModal({
         className="bg-zinc-800 rounded-xl shadow-2xl w-full max-w-lg mx-4 animate-slide-up"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-700">
           <div>
             <h2 className="text-base font-semibold text-zinc-100">
@@ -77,7 +75,6 @@ export function LinkSpoolModal({
           </button>
         </div>
 
-        {/* Content */}
         <div className="px-5 py-4 space-y-3 max-h-[400px] overflow-y-auto">
           <p className="text-sm text-zinc-400">
             {t('spoolbuddy.dashboard.selectSpool', 'Select a spool to link this tag to:')}
@@ -127,7 +124,6 @@ export function LinkSpoolModal({
           )}
         </div>
 
-        {/* Footer */}
         <div className="flex justify-end gap-2 px-5 py-4 border-t border-zinc-700">
           <button
             onClick={handleClose}

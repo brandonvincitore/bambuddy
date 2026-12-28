@@ -7,7 +7,8 @@ tests so future profile/protocol changes don't silently turn
 "camera_port_closed" into "printer_unreachable".
 """
 
-from unittest.mock import AsyncMock, patch
+from asyncio import StreamReader, StreamWriter
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -23,7 +24,6 @@ class TestLiveStreamShortcut:
     firmwares would kick the live viewer off. Trust the live evidence.
     """
 
-    @pytest.mark.asyncio
     async def test_skips_test_when_fresh_frame_in_active_stream(self):
         result = await diagnose_camera(
             ip_address="192.0.2.1",
@@ -39,7 +39,6 @@ class TestLiveStreamShortcut:
         assert result.stages[0].name == "live_stream_active"
         assert result.stages[0].status == "ok"
 
-    @pytest.mark.asyncio
     async def test_runs_test_when_stale_frame_in_active_stream(self):
         """An active stream with a stale buffered frame (e.g. mid-
         reconnect) shouldn't short-circuit — the stream might be
@@ -68,7 +67,6 @@ class TestTcpStage:
     distinct user-facing remediation hints, so the codes must round-
     trip correctly through ``_summary_for_stages``."""
 
-    @pytest.mark.asyncio
     async def test_timeout_maps_to_printer_unreachable(self):
         with patch(
             "backend.app.services.camera_diagnose.asyncio.open_connection",
@@ -90,7 +88,6 @@ class TestTcpStage:
         assert result.stages[1].name == "first_frame"
         assert result.stages[1].status == "skipped"
 
-    @pytest.mark.asyncio
     async def test_connection_refused_maps_to_camera_port_closed(self):
         """ConnectionRefusedError = printer up, port closed. Common
         cause: LAN-only mode off, or developer mode off. The user
@@ -110,7 +107,6 @@ class TestTcpStage:
         assert result.summary_code == "camera_port_closed"
         assert result.stages[0].code == "tcp_refused"
 
-    @pytest.mark.asyncio
     async def test_oserror_maps_to_printer_unreachable(self):
         """Generic OSError (no-route-to-host etc.) lumps under
         'printer_unreachable' — same remediation as timeout."""
@@ -129,18 +125,17 @@ class TestTcpStage:
         assert result.stages[0].code == "tcp_unreachable"
 
 
+async def _tcp_ok(*_args, **_kwargs):
+    return MagicMock(spec=StreamReader), MagicMock(spec=StreamWriter)
+
+
 class TestFirstFrameStage:
     """The second stage answers "is the camera actually producing
     frames". If TCP passes but no frame comes back, the answer is the
     same regardless of which sub-layer failed (auth, RTSP handshake,
     keyframe probe): the user can't see the camera."""
 
-    @pytest.mark.asyncio
     async def test_no_frame_maps_to_no_frame_summary(self):
-        async def _tcp_ok(*_a, **_kw):
-            writer = AsyncMock()
-            return AsyncMock(), writer
-
         with (
             patch(
                 "backend.app.services.camera_diagnose.asyncio.open_connection",
@@ -164,16 +159,11 @@ class TestFirstFrameStage:
         assert result.stages[1].name == "first_frame"
         assert result.stages[1].code == "no_frame"
 
-    @pytest.mark.asyncio
     async def test_capture_exception_maps_to_no_frame_summary(self):
         """ffmpeg crash / TLS proxy startup failure / etc. — all the
         sub-layer exceptions surface as 'no_frame' for the user, with
         a distinct ``capture_exception`` code in the stage so the
         support log retains the distinction."""
-
-        async def _tcp_ok(*_a, **_kw):
-            writer = AsyncMock()
-            return AsyncMock(), writer
 
         with (
             patch(
@@ -195,12 +185,7 @@ class TestFirstFrameStage:
         assert result.summary_code == "no_frame"
         assert result.stages[1].code == "capture_exception"
 
-    @pytest.mark.asyncio
     async def test_full_success_path(self):
-        async def _tcp_ok(*_a, **_kw):
-            writer = AsyncMock()
-            return AsyncMock(), writer
-
         with (
             patch(
                 "backend.app.services.camera_diagnose.asyncio.open_connection",
@@ -223,7 +208,6 @@ class TestFirstFrameStage:
         assert all(s.status == "ok" for s in result.stages)
         assert result.stages[1].code is None  # we opened our own connection
 
-    @pytest.mark.asyncio
     async def test_pass_riding_on_an_inflight_capture_says_so(self):
         """#2705: a capture already running means we get its frame, not our own.
 
@@ -231,10 +215,6 @@ class TestFirstFrameStage:
         but duration_ms is then mostly time spent queueing behind someone
         else's capture, and claiming a connection we never opened is exactly
         what a diagnostic must not do."""
-
-        async def _tcp_ok(*_a, **_kw):
-            writer = AsyncMock()
-            return AsyncMock(), writer
 
         with (
             patch(
@@ -262,14 +242,9 @@ class TestFirstFrameStage:
         assert result.stages[1].status == "ok"
         assert result.stages[1].code == "coalesced_capture"
 
-    @pytest.mark.asyncio
     async def test_failure_is_not_annotated_as_coalesced(self):
         """A follower whose leader fails goes on to capture on its own, so a
         failure here was this stage's own attempt — no qualifier needed."""
-
-        async def _tcp_ok(*_a, **_kw):
-            writer = AsyncMock()
-            return AsyncMock(), writer
 
         with (
             patch(
@@ -302,8 +277,15 @@ class TestResultMetadata:
     'is your profile 'P2S' or 'default'?' over a screenshot rather
     than asking for the support bundle."""
 
-    @pytest.mark.asyncio
-    async def test_p2s_reports_p2s_profile_and_rtsp_protocol(self):
+    @pytest.mark.parametrize(
+        ("model", "protocol", "profile", "port"),
+        [
+            pytest.param("P2S", "rtsp", "P2S", 322, id="P2S"),
+            pytest.param("A1", "chamber_image", "default", 6000, id="A1"),
+            pytest.param("X1C", "rtsp", "default", 322, id="X1C"),
+        ],
+    )
+    async def test_reports_profile_protocol_and_port(self, model, protocol, profile, port):
         with patch(
             "backend.app.services.camera_diagnose.asyncio.open_connection",
             new_callable=AsyncMock,
@@ -312,43 +294,9 @@ class TestResultMetadata:
             result = await diagnose_camera(
                 ip_address="192.0.2.1",
                 access_code="x",
-                model="P2S",
+                model=model,
                 printer_id=1,
             )
-        assert result.protocol == "rtsp"
-        assert result.profile == "P2S"
-        assert result.port == 322
-
-    @pytest.mark.asyncio
-    async def test_a1_reports_default_profile_and_chamber_protocol(self):
-        with patch(
-            "backend.app.services.camera_diagnose.asyncio.open_connection",
-            new_callable=AsyncMock,
-            side_effect=TimeoutError,
-        ):
-            result = await diagnose_camera(
-                ip_address="192.0.2.1",
-                access_code="x",
-                model="A1",
-                printer_id=1,
-            )
-        assert result.protocol == "chamber_image"
-        assert result.profile == "default"
-        assert result.port == 6000
-
-    @pytest.mark.asyncio
-    async def test_x1c_reports_default_profile_and_rtsp(self):
-        with patch(
-            "backend.app.services.camera_diagnose.asyncio.open_connection",
-            new_callable=AsyncMock,
-            side_effect=TimeoutError,
-        ):
-            result = await diagnose_camera(
-                ip_address="192.0.2.1",
-                access_code="x",
-                model="X1C",
-                printer_id=1,
-            )
-        assert result.protocol == "rtsp"
-        assert result.profile == "default"
-        assert result.port == 322
+        assert result.protocol == protocol
+        assert result.profile == profile
+        assert result.port == port

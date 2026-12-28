@@ -9,10 +9,9 @@ broker and, for a device id ``<id>``, uses
 
 The keys and values below are the ones the firmware's own Home Assistant
 discovery messages declare (read from the 1.0.4 image): ``work_on`` and
-``drying_running`` are "ON"/"OFF", ``mode`` is one of MODES, ``target_temp``
-is 0-60 °C. The device is bound to one printer and reports that printer's
-serial number as ``printer_sn``, which is how it is matched to a Bambuddy
-printer.
+``drying_running`` are "ON"/"OFF", ``mode`` is "auto mode", "power on", or
+"filament drying", and ``target_temp`` is 0-60 °C. Bambuddy matches a device to
+one printer using the reported serial number in ``printer_sn``.
 
 Bambuddy reuses the broker of the MQTT relay settings, like MQTT smart plugs.
 """
@@ -36,9 +35,6 @@ from backend.app.utils.paho_teardown import retire_paho_client
 logger = logging.getLogger(__name__)
 
 TOPIC_PREFIX = "panda_breath"
-MODES = ("auto mode", "power on", "filament drying")
-DRYING_MODES = ("pla", "petg", "custom")
-MAX_TARGET_TEMP_C = 60
 
 
 @dataclass
@@ -285,7 +281,12 @@ class PandaBreathService:
             if (device.to_dict(), device.printer_sn) == before:
                 return set()
             serials = {s for s in (before[1], device.printer_sn) if s}
-        return {pid for pid in (self._printer_id_for_serial(s) for s in serials) if pid is not None}
+        if not serials:
+            return set()
+
+        from backend.app.services.printer_manager import printer_manager
+
+        return {pid for serial in serials if (pid := printer_manager.printer_id_for_serial(serial)) is not None}
 
     @staticmethod
     def _apply_state(device: PandaBreathDevice, data: dict) -> None:
@@ -305,12 +306,6 @@ class PandaBreathService:
             device.drying_remaining_min = _number(data["drying_remaining_min"])
         if "printer_sn" in data:
             device.printer_sn = _text(data["printer_sn"])
-
-    @staticmethod
-    def _printer_id_for_serial(serial: str) -> int | None:
-        from backend.app.services.printer_manager import printer_manager
-
-        return printer_manager.printer_id_for_serial(serial)
 
     # -- lookups ----------------------------------------------------------
 

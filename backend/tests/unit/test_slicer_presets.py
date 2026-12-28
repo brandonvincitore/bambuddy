@@ -16,8 +16,6 @@ from __future__ import annotations
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.api.routes import slicer_presets as sp
 from backend.app.schemas.slicer import PresetRef
 from backend.app.schemas.slicer_presets import UnifiedPreset
@@ -366,17 +364,14 @@ class TestFetchOrcaCloudPresets:
         creds.token = token
         return creds
 
-    @pytest.mark.asyncio
     async def test_no_token_returns_not_authenticated(self):
         sp._orca_cloud_cache.clear()
         with patch.object(sp, "_load_orca_credentials", AsyncMock(return_value=self._orca_creds(None))):
-            user = MagicMock(id=1)
-            user.has_permission = MagicMock(return_value=True)
+            user = _user_with_cloud_auth()
             slots, status = await sp._fetch_orca_cloud_presets(MagicMock(), user)
         assert status == "not_authenticated"
         assert slots == {"printer": [], "process": [], "filament": []}
 
-    @pytest.mark.asyncio
     async def test_user_without_orca_cloud_auth_returns_not_authenticated(self):
         """Defence-in-depth — a user lacking ORCA_CLOUD_AUTH must not see Orca
         presets even if their User row carries a stale token. Credentials
@@ -390,14 +385,12 @@ class TestFetchOrcaCloudPresets:
         assert slots["printer"] == []
         load.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_auth_error_returns_expired(self):
         sp._orca_cloud_cache.clear()
         svc_mock = MagicMock()
         svc_mock.list_profiles = AsyncMock(side_effect=sp.OrcaCloudAuthError("expired"))
         svc_mock.close = AsyncMock()
-        user = MagicMock(id=1)
-        user.has_permission = MagicMock(return_value=True)
+        user = _user_with_cloud_auth()
         with (
             patch.object(sp, "_load_orca_credentials", AsyncMock(return_value=self._orca_creds("tok"))),
             patch.object(sp, "_build_orca_service", AsyncMock(return_value=svc_mock)),
@@ -406,14 +399,12 @@ class TestFetchOrcaCloudPresets:
         assert status == "expired"
         svc_mock.close.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_orca_error_returns_unreachable(self):
         sp._orca_cloud_cache.clear()
         svc_mock = MagicMock()
         svc_mock.list_profiles = AsyncMock(side_effect=sp.OrcaCloudError("net down"))
         svc_mock.close = AsyncMock()
-        user = MagicMock(id=1)
-        user.has_permission = MagicMock(return_value=True)
+        user = _user_with_cloud_auth()
         with (
             patch.object(sp, "_load_orca_credentials", AsyncMock(return_value=self._orca_creds("tok"))),
             patch.object(sp, "_build_orca_service", AsyncMock(return_value=svc_mock)),
@@ -421,7 +412,6 @@ class TestFetchOrcaCloudPresets:
             _slots, status = await sp._fetch_orca_cloud_presets(MagicMock(), user)
         assert status == "unreachable"
 
-    @pytest.mark.asyncio
     async def test_happy_path_shapes_grouped_by_type(self):
         """Orca content.type values map onto Bambu Cloud's preset type vocab
         (``printer`` / ``print`` → ``process`` / ``filament``). Verify the
@@ -444,8 +434,7 @@ class TestFetchOrcaCloudPresets:
             ]
         )
         svc_mock.close = AsyncMock()
-        user = MagicMock(id=1)
-        user.has_permission = MagicMock(return_value=True)
+        user = _user_with_cloud_auth()
         with (
             patch.object(sp, "_load_orca_credentials", AsyncMock(return_value=self._orca_creds("tok"))),
             patch.object(sp, "_build_orca_service", AsyncMock(return_value=svc_mock)),
@@ -462,7 +451,6 @@ class TestFetchOrcaCloudPresets:
         assert filament[0].filament_type == "PLA"
         assert filament[0].filament_colour == "#000000"
 
-    @pytest.mark.asyncio
     async def test_extracts_compatible_printers_from_content(self):
         """#2628: Orca's sync_pull already carries the profile's own
         compatible-printer list. Surfacing it lets the SliceModal reject a
@@ -492,8 +480,7 @@ class TestFetchOrcaCloudPresets:
             ]
         )
         svc_mock.close = AsyncMock()
-        user = MagicMock(id=1)
-        user.has_permission = MagicMock(return_value=True)
+        user = _user_with_cloud_auth()
         with (
             patch.object(sp, "_load_orca_credentials", AsyncMock(return_value=self._orca_creds("tok"))),
             patch.object(sp, "_build_orca_service", AsyncMock(return_value=svc_mock)),
@@ -507,7 +494,6 @@ class TestFetchOrcaCloudPresets:
         # Printer presets have nothing to be compatible with.
         assert slots["printer"][0].compatible_printers is None
 
-    @pytest.mark.asyncio
     async def test_printer_preset_carries_the_preset_it_was_saved_from(self):
         """#3250: a printer preset saved under a name of its own is in no
         process's compatible_printers; the SliceModal needs its parent."""
@@ -525,8 +511,7 @@ class TestFetchOrcaCloudPresets:
             ]
         )
         svc_mock.close = AsyncMock()
-        user = MagicMock(id=1)
-        user.has_permission = MagicMock(return_value=True)
+        user = _user_with_cloud_auth()
         with (
             patch.object(sp, "_load_orca_credentials", AsyncMock(return_value=self._orca_creds("tok"))),
             patch.object(sp, "_build_orca_service", AsyncMock(return_value=svc_mock)),
@@ -535,7 +520,6 @@ class TestFetchOrcaCloudPresets:
 
         assert [p.inherits for p in slots["printer"]] == ["Bambu Lab H2D 0.4 nozzle", None, None]
 
-    @pytest.mark.asyncio
     async def test_quoted_compatible_printers_are_unquoted(self):
         """#3380: Orca Cloud returns list settings INI-style — one string of
         quoted items joined by ``;``. Left as-is, the names never equal the
@@ -572,8 +556,7 @@ class TestFetchOrcaCloudPresets:
             ]
         )
         svc_mock.close = AsyncMock()
-        user = MagicMock(id=1)
-        user.has_permission = MagicMock(return_value=True)
+        user = _user_with_cloud_auth()
         with (
             patch.object(sp, "_load_orca_credentials", AsyncMock(return_value=self._orca_creds("tok"))),
             patch.object(sp, "_build_orca_service", AsyncMock(return_value=svc_mock)),
@@ -591,7 +574,6 @@ class TestFetchOrcaCloudPresets:
         assert bad.compatible_printers is None
         assert bad.filament_type == "PLA"
 
-    @pytest.mark.asyncio
     async def test_filament_preset_carries_the_preset_it_was_saved_from(self):
         """#3403: a filament saved with only the keys the user changed states no
         material of its own; the enrich pass reads it off this parent."""
@@ -612,8 +594,7 @@ class TestFetchOrcaCloudPresets:
             ]
         )
         svc_mock.close = AsyncMock()
-        user = MagicMock(id=1)
-        user.has_permission = MagicMock(return_value=True)
+        user = _user_with_cloud_auth()
         with (
             patch.object(sp, "_load_orca_credentials", AsyncMock(return_value=self._orca_creds("tok"))),
             patch.object(sp, "_build_orca_service", AsyncMock(return_value=svc_mock)),
@@ -624,7 +605,6 @@ class TestFetchOrcaCloudPresets:
         assert slots["filament"][0].filament_type is None
         assert slots["process"][0].inherits is None
 
-    @pytest.mark.asyncio
     async def test_missing_or_malformed_compatible_printers_stays_none(self):
         """No data must read as "unknown", never as "compatible with nothing" —
         the SliceModal falls back to the name matcher for those."""
@@ -639,8 +619,7 @@ class TestFetchOrcaCloudPresets:
             ]
         )
         svc_mock.close = AsyncMock()
-        user = MagicMock(id=1)
-        user.has_permission = MagicMock(return_value=True)
+        user = _user_with_cloud_auth()
         with (
             patch.object(sp, "_load_orca_credentials", AsyncMock(return_value=self._orca_creds("tok"))),
             patch.object(sp, "_build_orca_service", AsyncMock(return_value=svc_mock)),
@@ -649,7 +628,6 @@ class TestFetchOrcaCloudPresets:
 
         assert [p.compatible_printers for p in slots["filament"]] == [None, None, None, None]
 
-    @pytest.mark.asyncio
     async def test_cache_hit_skips_orca_call(self):
         """A second call within TTL must reuse the cached slots and NOT
         hit the Orca service again — same TTL as Bambu Cloud (5 min)."""
@@ -657,8 +635,7 @@ class TestFetchOrcaCloudPresets:
         svc_mock = MagicMock()
         svc_mock.list_profiles = AsyncMock(return_value=[])
         svc_mock.close = AsyncMock()
-        user = MagicMock(id=1)
-        user.has_permission = MagicMock(return_value=True)
+        user = _user_with_cloud_auth()
         with (
             patch.object(sp, "_load_orca_credentials", AsyncMock(return_value=self._orca_creds("tok"))),
             patch.object(sp, "_build_orca_service", AsyncMock(return_value=svc_mock)) as build,
@@ -669,11 +646,24 @@ class TestFetchOrcaCloudPresets:
         build.assert_awaited_once()
 
 
+def _cloud_service(printer_name: str, setting_id: str) -> MagicMock:
+    return MagicMock(
+        set_token=MagicMock(),
+        get_slicer_settings=AsyncMock(
+            return_value={
+                "printer": {"private": [{"setting_id": setting_id, "name": printer_name}], "public": []},
+                "print": {"private": [], "public": []},
+                "filament": {"private": [], "public": []},
+            }
+        ),
+        close=AsyncMock(),
+    )
+
+
 class TestFetchCloudPresets:
     """`_fetch_cloud_presets` translates token state and cloud errors into
     the four ``cloud_status`` values the SliceModal banner consumes."""
 
-    @pytest.mark.asyncio
     async def test_no_token_returns_not_authenticated(self):
         sp._cloud_cache.clear()
         with patch.object(sp, "get_stored_token", AsyncMock(return_value=(None, None, None))):
@@ -681,7 +671,6 @@ class TestFetchCloudPresets:
         assert status == "not_authenticated"
         assert slots == {"printer": [], "process": [], "filament": []}
 
-    @pytest.mark.asyncio
     async def test_user_without_cloud_auth_returns_not_authenticated(self):
         """Defence-in-depth: a user lacking CLOUD_AUTH must NOT see cloud
         presets even if their User row carries a stale cloud_token from a
@@ -696,7 +685,6 @@ class TestFetchCloudPresets:
         # Token was never read — the perm check short-circuits ahead of it.
         get_tok.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_auth_error_returns_expired(self):
         sp._cloud_cache.clear()
         cloud_mock = MagicMock()
@@ -712,7 +700,6 @@ class TestFetchCloudPresets:
         assert slots["printer"] == []
         cloud_mock.close.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_cloud_error_returns_unreachable(self):
         sp._cloud_cache.clear()
         cloud_mock = MagicMock()
@@ -726,7 +713,6 @@ class TestFetchCloudPresets:
             _slots, status = await sp._fetch_cloud_presets(MagicMock(), _user_with_cloud_auth())
         assert status == "unreachable"
 
-    @pytest.mark.asyncio
     async def test_happy_path_shapes_private_then_public(self):
         """Cloud presets split into private (user-custom) + public (Bambu's
         stock cloud presets). Private should sort before public so a user's
@@ -757,21 +743,11 @@ class TestFetchCloudPresets:
         # listing can drop the ones Standard also has.
         assert [p.stock for p in slots["printer"]] == [False, True]
 
-    @pytest.mark.asyncio
     async def test_cache_hit_skips_cloud_call(self):
         """A second call within TTL must reuse the cached slots and NOT
         hit Bambu Cloud again."""
         sp._cloud_cache.clear()
-        cloud_mock = MagicMock()
-        cloud_mock.set_token = MagicMock()
-        cloud_mock.get_slicer_settings = AsyncMock(
-            return_value={
-                "printer": {"private": [{"setting_id": "id1", "name": "X1C"}], "public": []},
-                "print": {"private": [], "public": []},
-                "filament": {"private": [], "public": []},
-            }
-        )
-        cloud_mock.close = AsyncMock()
+        cloud_mock = _cloud_service("X1C", "id1")
         user = _user_with_cloud_auth(user_id=42)
         with (
             patch.object(sp, "get_stored_token", AsyncMock(return_value=("tok", None, None))),
@@ -781,25 +757,11 @@ class TestFetchCloudPresets:
             await sp._fetch_cloud_presets(MagicMock(), user)
         cloud_mock.get_slicer_settings.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_cache_is_per_user(self):
         """User A's cached cloud presets must not surface for user B."""
         sp._cloud_cache.clear()
 
-        def make_mock(name: str):
-            m = MagicMock()
-            m.set_token = MagicMock()
-            m.get_slicer_settings = AsyncMock(
-                return_value={
-                    "printer": {"private": [{"setting_id": f"id-{name}", "name": name}], "public": []},
-                    "print": {"private": [], "public": []},
-                    "filament": {"private": [], "public": []},
-                }
-            )
-            m.close = AsyncMock()
-            return m
-
-        sequence = [make_mock("AliceX1C"), make_mock("BobX1C")]
+        sequence = [_cloud_service("AliceX1C", "id-AliceX1C"), _cloud_service("BobX1C", "id-BobX1C")]
         with (
             patch.object(sp, "get_stored_token", AsyncMock(return_value=("tok", None, None))),
             patch.object(sp, "BambuCloudService", side_effect=sequence),
@@ -810,7 +772,6 @@ class TestFetchCloudPresets:
         assert alice_slots["printer"][0].name == "AliceX1C"
         assert bob_slots["printer"][0].name == "BobX1C"
 
-    @pytest.mark.asyncio
     async def test_cache_invalidates_on_token_change(self):
         """A token change (logout + login, admin reset, region switch) must
         bypass the cache for that user — pinning a real-world auth bug
@@ -818,22 +779,12 @@ class TestFetchCloudPresets:
         silently serve a different account's preset list for ~5 minutes."""
         sp._cloud_cache.clear()
 
-        def make_mock(name: str):
-            m = MagicMock()
-            m.set_token = MagicMock()
-            m.get_slicer_settings = AsyncMock(
-                return_value={
-                    "printer": {"private": [{"setting_id": f"id-{name}", "name": name}], "public": []},
-                    "print": {"private": [], "public": []},
-                    "filament": {"private": [], "public": []},
-                }
-            )
-            m.close = AsyncMock()
-            return m
-
         # Same user_id, different token between calls — the second call must
         # NOT serve the first call's cached slots.
-        services = [make_mock("OldAccountX1C"), make_mock("NewAccountX1C")]
+        services = [
+            _cloud_service("OldAccountX1C", "id-OldAccountX1C"),
+            _cloud_service("NewAccountX1C", "id-NewAccountX1C"),
+        ]
         token_sequence = [("tok-old", None, None), ("tok-new", None, None)]
         user = _user_with_cloud_auth(user_id=7)
 
@@ -847,23 +798,13 @@ class TestFetchCloudPresets:
         assert first["printer"][0].name == "OldAccountX1C"
         assert second["printer"][0].name == "NewAccountX1C"
 
-    @pytest.mark.asyncio
     async def test_refresh_bypasses_cloud_cache(self):
         """``refresh=True`` must skip an otherwise-warm cache entry and hit
         Bambu Cloud again — wiring for the SliceModal's Refresh button so a
         user who deletes a cloud preset in Bambu Studio / Handy doesn't have
         to wait for the 5-minute TTL to expire (#1581)."""
         sp._cloud_cache.clear()
-        cloud_mock = MagicMock()
-        cloud_mock.set_token = MagicMock()
-        cloud_mock.get_slicer_settings = AsyncMock(
-            return_value={
-                "printer": {"private": [{"setting_id": "id1", "name": "X1C"}], "public": []},
-                "print": {"private": [], "public": []},
-                "filament": {"private": [], "public": []},
-            }
-        )
-        cloud_mock.close = AsyncMock()
+        cloud_mock = _cloud_service("X1C", "id1")
         user = _user_with_cloud_auth(user_id=99)
         with (
             patch.object(sp, "get_stored_token", AsyncMock(return_value=("tok", None, None))),
@@ -876,21 +817,11 @@ class TestFetchCloudPresets:
             await sp._fetch_cloud_presets(MagicMock(), user, refresh=True)
         assert cloud_mock.get_slicer_settings.await_count == 2
 
-    @pytest.mark.asyncio
     async def test_refresh_writes_back_to_cache(self):
         """A refresh call must still update the cache so a subsequent normal
         call doesn't re-hit the cloud immediately afterwards."""
         sp._cloud_cache.clear()
-        cloud_mock = MagicMock()
-        cloud_mock.set_token = MagicMock()
-        cloud_mock.get_slicer_settings = AsyncMock(
-            return_value={
-                "printer": {"private": [{"setting_id": "id1", "name": "X1C"}], "public": []},
-                "print": {"private": [], "public": []},
-                "filament": {"private": [], "public": []},
-            }
-        )
-        cloud_mock.close = AsyncMock()
+        cloud_mock = _cloud_service("X1C", "id1")
         user = _user_with_cloud_auth(user_id=101)
         with (
             patch.object(sp, "get_stored_token", AsyncMock(return_value=("tok", None, None))),
@@ -944,7 +875,6 @@ class TestStockDuplicates:
         empty = {"printer": [], "process": [], "filament": []}
         assert sp._stock_aliases(empty, standard) == {}
 
-    @pytest.mark.asyncio
     async def test_the_listing_drops_the_standard_twin(self):
         cloud, standard = self._tiers()
         empty = {"printer": [], "process": [], "filament": []}
@@ -962,7 +892,6 @@ class TestStockDuplicates:
         assert [p["id"] for p in body["cloud"]["filament"]] == ["PFUS1", "GFSA00", "GFSA99"]
         assert body["stock_aliases"] == {"standard:std-basic": {"source": "cloud", "id": "GFSA00"}}
 
-    @pytest.mark.asyncio
     async def test_slicing_from_stored_refs_uses_the_same_map(self):
         cloud, standard = self._tiers()
         with (
@@ -984,7 +913,6 @@ class TestFetchBundledPresets:
     """Standard tier reaches out to the slicer-api sidecar; tolerate the
     sidecar being absent / unreachable so the modal still works."""
 
-    @pytest.mark.asyncio
     async def test_no_sidecar_url_returns_empty(self):
         sp._bundled_cache = None
         with patch.object(sp, "_resolve_slicer_api_url", AsyncMock(return_value=None)):
@@ -994,7 +922,6 @@ class TestFetchBundledPresets:
         # try again (so users who configure a URL mid-session see results).
         assert sp._bundled_cache is None
 
-    @pytest.mark.asyncio
     async def test_sidecar_error_returns_empty(self):
         sp._bundled_cache = None
         svc_mock = MagicMock()
@@ -1008,7 +935,6 @@ class TestFetchBundledPresets:
             slots = await sp._fetch_bundled_presets(MagicMock())
         assert slots == {"printer": [], "process": [], "filament": []}
 
-    @pytest.mark.asyncio
     async def test_happy_path_shapes_response(self):
         sp._bundled_cache = None
         svc_mock = MagicMock()
@@ -1032,7 +958,6 @@ class TestFetchBundledPresets:
         # walker resolves them by name), so id == name.
         assert slots["printer"][0].id == "Bambu X1C 0.4"
 
-    @pytest.mark.asyncio
     async def test_cache_hit_skips_sidecar(self):
         """A second call within TTL must serve from the cached entry and not
         re-hit the sidecar HTTP."""
@@ -1049,7 +974,6 @@ class TestFetchBundledPresets:
             slots = await sp._fetch_bundled_presets(MagicMock())
         assert slots["printer"][0].name == "Cached"
 
-    @pytest.mark.asyncio
     async def test_refresh_bypasses_bundled_cache(self):
         """``refresh=True`` must re-hit the sidecar even when the in-process
         cache is warm — paired with the cloud-cache refresh, this is what
@@ -1091,73 +1015,54 @@ class TestResolveSlicerApiUrl:
     used to be hardcoded to OrcaSlicer's URL, which left the Standard
     tier permanently empty for BambuStudio installs."""
 
-    @pytest.mark.asyncio
+    async def _resolve_with_settings(self, values: dict[str, str]) -> str | None:
+        async def fake_get_setting(_db, key):
+            return values.get(key)
+
+        with patch("backend.app.api.routes.settings.get_setting", new=fake_get_setting):
+            return await sp._resolve_slicer_api_url(MagicMock())
+
     async def test_bambu_studio_preference_uses_bambu_url(self):
         """When the user prefers Bambu Studio, the listing fetch must hit
         the bambu-studio-api sidecar (port 3001 by default), not orca's
         port 3003."""
 
-        async def fake_get_setting(_db, key):
-            return {
+        url = await self._resolve_with_settings(
+            {
                 "preferred_slicer": "bambu_studio",
                 "bambu_studio_api_url": "http://bambu-studio-api:3000",
-            }.get(key)
-
-        with patch(
-            "backend.app.api.routes.settings.get_setting",
-            new=fake_get_setting,
-        ):
-            url = await sp._resolve_slicer_api_url(MagicMock())
+            }
+        )
         assert url == "http://bambu-studio-api:3000"
 
-    @pytest.mark.asyncio
     async def test_orcaslicer_preference_uses_orca_url(self):
-        async def fake_get_setting(_db, key):
-            return {
+        url = await self._resolve_with_settings(
+            {
                 "preferred_slicer": "orcaslicer",
                 "orcaslicer_api_url": "http://orca-slicer-api:3000",
-            }.get(key)
-
-        with patch(
-            "backend.app.api.routes.settings.get_setting",
-            new=fake_get_setting,
-        ):
-            url = await sp._resolve_slicer_api_url(MagicMock())
+            }
+        )
         assert url == "http://orca-slicer-api:3000"
 
-    @pytest.mark.asyncio
     async def test_default_preference_is_bambu_studio(self):
         """Empty preferred_slicer → bambu_studio (matches the slice route's
         default at library.py:_run_slicer_with_fallback)."""
 
-        async def fake_get_setting(_db, key):
-            return {
+        url = await self._resolve_with_settings(
+            {
                 # preferred_slicer not set
                 "bambu_studio_api_url": "http://bambu-default:3000",
-            }.get(key)
-
-        with patch(
-            "backend.app.api.routes.settings.get_setting",
-            new=fake_get_setting,
-        ):
-            url = await sp._resolve_slicer_api_url(MagicMock())
+            }
+        )
         assert url == "http://bambu-default:3000"
 
-    @pytest.mark.asyncio
     async def test_unknown_preference_returns_none(self):
         """An unrecognised preferred_slicer value (e.g. set out-of-band by
         a stale migration) returns None so the modal degrades to "no
         Standard tier" rather than crashing — the slice route raises 400
         in this case but the listing is informational, so be lenient."""
 
-        async def fake_get_setting(_db, key):
-            return {"preferred_slicer": "prusaslicer"}.get(key)
-
-        with patch(
-            "backend.app.api.routes.settings.get_setting",
-            new=fake_get_setting,
-        ):
-            url = await sp._resolve_slicer_api_url(MagicMock())
+        url = await self._resolve_with_settings({"preferred_slicer": "prusaslicer"})
         assert url is None
 
 
@@ -1221,7 +1126,6 @@ class TestNoUserWithAuthOn:
     left over after auth was turned on. A caller with no user while auth is
     on (an API key without Allow Cloud Access) must not list its presets."""
 
-    @pytest.mark.asyncio
     async def test_bambu_cloud(self):
         sp._cloud_cache.clear()
         with (
@@ -1233,7 +1137,6 @@ class TestNoUserWithAuthOn:
         assert slots == {"printer": [], "process": [], "filament": []}
         get_tok.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_orca_cloud(self):
         sp._orca_cloud_cache.clear()
         with (
@@ -1249,7 +1152,6 @@ class TestNoUserWithAuthOn:
 class TestLocalPrinterInherits:
     """#3250: local printer presets report the preset they were saved from."""
 
-    @pytest.mark.asyncio
     async def test_local_printer_preset_carries_inherits(self, db_session):
         from backend.app.models.local_preset import LocalPreset
 

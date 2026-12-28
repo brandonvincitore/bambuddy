@@ -65,7 +65,6 @@ class TestQueryTokenRedactFilter:
         """Uvicorn's own format: the path is an argument, not part of msg."""
         record = _record('%s - "WebSocket %s" [accepted]', ("192.168.255.4:0", f"/api/v1/ws?token={TOKEN}"))
         assert QueryTokenRedactFilter().filter(record) is True
-        assert TOKEN not in record.getMessage()
         assert record.getMessage() == '192.168.255.4:0 - "WebSocket /api/v1/ws?token=[REDACTED]" [accepted]'
 
     def test_access_line_keeps_its_other_arguments(self):

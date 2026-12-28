@@ -10,6 +10,7 @@ not a degenerate one.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime
 
 import pytest
@@ -27,24 +28,10 @@ from backend.app.services.bambu_cloud_credentials import (
 pytestmark = pytest.mark.asyncio
 
 
-class _SharedSessionCtx:
-    """Route ``mark`` through the fixture's in-memory session: the function
-    normally opens its own session against the configured database, which in
-    tests is a different SQLite than ``db_session``'s in-memory one."""
-
-    def __init__(self, session):
-        self._session = session
-
-    async def __aenter__(self):
-        return self._session
-
-    async def __aexit__(self, *exc):
-        return False
-
-
 @pytest.fixture(autouse=True)
 def shared_session(db_session, monkeypatch):
-    monkeypatch.setattr(creds, "async_session", lambda: _SharedSessionCtx(db_session))
+    # The service normally opens a session on a different engine.
+    monkeypatch.setattr(creds, "async_session", lambda: nullcontext(db_session))
 
 
 async def _make_user(db, username: str = "cred-user") -> User:

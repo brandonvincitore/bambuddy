@@ -6,11 +6,11 @@ the role kept them an admin, and the UI had no field for it. The groups decide
 now and the role follows them, from every path that changes them.
 """
 
-import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from backend.app.core.database import seed_default_groups
 from backend.app.models.group import Group
 from backend.app.models.settings import Settings
 from backend.app.models.user import User
@@ -46,7 +46,6 @@ async def _load(db_session, user_id: int) -> User:
     ).scalar_one()
 
 
-@pytest.mark.asyncio
 async def test_moving_an_admin_to_operators_takes_the_admin_rights(async_client: AsyncClient, db_session):
     admins, operators = await _groups(db_session)
     await _user(db_session, "admin", "admin", [admins])
@@ -62,7 +61,6 @@ async def test_moving_an_admin_to_operators_takes_the_admin_rights(async_client:
     assert not user.is_admin
 
 
-@pytest.mark.asyncio
 async def test_moving_a_user_into_administrators_makes_them_admin(async_client: AsyncClient, db_session):
     admins, operators = await _groups(db_session)
     promoted = await _user(db_session, "jane", "user", [operators])
@@ -73,7 +71,6 @@ async def test_moving_a_user_into_administrators_makes_them_admin(async_client: 
     assert (await _load(db_session, promoted)).role == "admin"
 
 
-@pytest.mark.asyncio
 async def test_role_alone_moves_the_user_out_of_administrators(async_client: AsyncClient, db_session):
     admins, operators = await _groups(db_session)
     await _user(db_session, "admin", "admin", [admins])
@@ -87,7 +84,6 @@ async def test_role_alone_moves_the_user_out_of_administrators(async_client: Asy
     assert not user.is_admin
 
 
-@pytest.mark.asyncio
 async def test_the_last_admin_cannot_be_moved_out_of_administrators(async_client: AsyncClient, db_session):
     admins, operators = await _groups(db_session)
     only = await _user(db_session, "admin", "admin", [admins])
@@ -99,7 +95,6 @@ async def test_the_last_admin_cannot_be_moved_out_of_administrators(async_client
     assert (await _load(db_session, only)).is_admin
 
 
-@pytest.mark.asyncio
 async def test_leaving_administrators_through_the_group_takes_the_admin_rights(async_client: AsyncClient, db_session):
     admins, _ = await _groups(db_session)
     await _user(db_session, "admin", "admin", [admins])
@@ -113,7 +108,6 @@ async def test_leaving_administrators_through_the_group_takes_the_admin_rights(a
     assert not user.is_admin
 
 
-@pytest.mark.asyncio
 async def test_the_last_admin_cannot_leave_administrators_through_the_group(async_client: AsyncClient, db_session):
     admins, _ = await _groups(db_session)
     only = await _user(db_session, "admin", "admin", [admins])
@@ -124,7 +118,6 @@ async def test_the_last_admin_cannot_leave_administrators_through_the_group(asyn
     assert (await _load(db_session, only)).is_admin
 
 
-@pytest.mark.asyncio
 async def test_joining_administrators_through_the_group_sets_the_role(async_client: AsyncClient, db_session):
     admins, operators = await _groups(db_session)
     promoted = await _user(db_session, "jane", "user", [operators])
@@ -135,7 +128,6 @@ async def test_joining_administrators_through_the_group_sets_the_role(async_clie
     assert (await _load(db_session, promoted)).role == "admin"
 
 
-@pytest.mark.asyncio
 async def test_a_new_user_gets_the_role_of_their_groups(async_client: AsyncClient, db_session):
     admins, operators = await _groups(db_session)
 
@@ -165,21 +157,13 @@ class TestBackfill:
         await db_session.execute(delete(Settings).where(Settings.key == cls.FLAG))
         await db_session.commit()
 
-    @staticmethod
-    async def _run(db_session):
-        from backend.app.core.database import seed_default_groups
-
-        await seed_default_groups()
-        db_session.expire_all()
-
-    @pytest.mark.asyncio
     async def test_a_demoted_admin_loses_the_admin_role(self, async_client: AsyncClient, db_session):
         admins, operators = await _groups(db_session)
         await _user(db_session, "admin", "admin", [admins])
         demoted = await _user(db_session, "mike", "admin", [operators])
         await self._rearm(db_session)
 
-        await self._run(db_session)
+        await seed_default_groups()
 
         user = await _load(db_session, demoted)
         assert user.role == "user"
@@ -187,19 +171,17 @@ class TestBackfill:
         flag = await db_session.scalar(select(Settings.value).where(Settings.key == self.FLAG))
         assert flag == "true"
 
-    @pytest.mark.asyncio
     async def test_the_only_admin_joins_administrators_instead(self, async_client: AsyncClient, db_session):
         _, operators = await _groups(db_session)
         only = await _user(db_session, "admin", "admin", [operators])
         await self._rearm(db_session)
 
-        await self._run(db_session)
+        await seed_default_groups()
 
         user = await _load(db_session, only)
         assert user.is_admin
         assert "Administrators" in [g.name for g in user.groups]
 
-    @pytest.mark.asyncio
     async def test_runs_once(self, async_client: AsyncClient, db_session):
         admins, operators = await _groups(db_session)
         await _user(db_session, "admin", "admin", [admins])
@@ -208,7 +190,7 @@ class TestBackfill:
         await db_session.commit()
         kept = await _user(db_session, "mike", "admin", [operators])
 
-        await self._run(db_session)
+        await seed_default_groups()
 
         assert (await _load(db_session, kept)).role == "admin"
 
@@ -216,7 +198,6 @@ class TestBackfill:
 class TestIdentityProviderSync:
     """LDAP and OIDC logins set the groups too, so the role follows there."""
 
-    @pytest.mark.asyncio
     async def test_an_ldap_login_that_drops_administrators_drops_the_role(self, db_session):
         from types import SimpleNamespace
 
@@ -241,7 +222,6 @@ class TestIdentityProviderSync:
         assert user.role == "user"
         assert not user.is_admin
 
-    @pytest.mark.asyncio
     async def test_an_oidc_login_into_administrators_sets_the_role(self, db_session):
         from backend.app.services.oidc_group_sync import sync_oidc_user_groups
 
@@ -259,7 +239,6 @@ class TestIdentityProviderSync:
 
         assert (await _load(db_session, user_id)).role == "admin"
 
-    @pytest.mark.asyncio
     async def test_an_ldap_user_created_into_administrators_gets_the_role(self, db_session):
         from types import SimpleNamespace
 

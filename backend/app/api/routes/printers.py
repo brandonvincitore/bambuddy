@@ -80,6 +80,7 @@ from backend.app.services.bambu_ftp import (
     get_storage_info_async,
     list_files_result_async,
 )
+from backend.app.services.bambu_mqtt import BambuMQTTClient
 from backend.app.services.drying_plan import blank_slot_trays, load_material_table, plan_drying
 from backend.app.services.hms_actions import HMSAction
 from backend.app.services.inventory_stock import inventory_stock
@@ -155,6 +156,50 @@ router = APIRouter(prefix="/printers", tags=["printers"])
 HMS_ACTION_ACK_WAIT_SECONDS = 2.5
 
 
+async def _get_printer_or_404(db: AsyncSession, printer_id: int) -> Printer:
+    result = await db.execute(select(Printer).where(Printer.id == printer_id))
+    printer = result.scalar_one_or_none()
+    if not printer:
+        raise HTTPException(404, "Printer not found")
+    return printer
+
+
+def _get_printer_client_or_400(printer_id: int) -> BambuMQTTClient:
+    client = printer_manager.get_client(printer_id)
+    if not client:
+        raise HTTPException(400, "Printer not connected")
+    return client
+
+
+async def _get_slot_preset_mapping(
+    db: AsyncSession, printer_id: int, ams_id: int, tray_id: int
+) -> SlotPresetMapping | None:
+    result = await db.execute(
+        select(SlotPresetMapping).where(
+            SlotPresetMapping.printer_id == printer_id,
+            SlotPresetMapping.ams_id == ams_id,
+            SlotPresetMapping.tray_id == tray_id,
+        )
+    )
+    mapping = result.scalar_one_or_none()
+    return mapping
+
+
+def _3mf_filename_candidates(subtask_name: str) -> list[str]:
+    # Bambu Studio may use the sliced suffix and replace spaces with underscores.
+    stems = [subtask_name]
+    if " " in subtask_name:
+        stems.append(subtask_name.replace(" ", "_"))
+
+    candidates = []
+    for stem in stems:
+        if stem.endswith(".3mf"):
+            candidates.append(stem)
+        else:
+            candidates.extend((f"{stem}.gcode.3mf", f"{stem}.3mf"))
+    return candidates
+
+
 async def _caller_can_view_printer_secrets(user: User | None, db: AsyncSession) -> bool:
     """Whether the caller is trusted enough to see ``access_code`` on a printer
     response. Fail-CLOSED: anything that isn't an authenticated user holding
@@ -219,7 +264,6 @@ async def create_printer(
     were turning into support tickets that all traced back to a mistyped
     access code.
     """
-    # Check if serial number already exists
     result = await db.execute(select(Printer).where(Printer.serial_number == printer_data.serial_number))
     if result.scalar_one_or_none():
         raise HTTPException(400, "Printer with this serial number already exists")
@@ -260,7 +304,6 @@ async def create_printer(
 
     wled_manager.configure_printer(printer.id, printer.wled_config)
 
-    # Connect to the printer
     if printer.is_active:
         await printer_manager.connect_printer(printer)
 
@@ -426,10 +469,7 @@ async def get_printer(
     (Admin / Operator JWT, or auth-disabled mode). Viewers and API keys
     never receive it.
     """
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    printer = await _get_printer_or_404(db, printer_id)
     include_secret = await _caller_can_view_printer_secrets(user, db)
     return _serialize_printer(printer, include_secret=include_secret)
 
@@ -442,10 +482,7 @@ async def update_printer(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Update a printer."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    printer = await _get_printer_or_404(db, printer_id)
 
     update_data = printer_data.model_dump(exclude_unset=True)
 
@@ -464,23 +501,10 @@ async def update_printer(
     # Handle nested ROI object - flatten to individual columns
     if "plate_detection_roi" in update_data:
         roi = update_data.pop("plate_detection_roi")
-        if roi:
-            update_data["plate_detection_roi_x"] = roi.get("x")
-            update_data["plate_detection_roi_y"] = roi.get("y")
-            update_data["plate_detection_roi_w"] = roi.get("w")
-            update_data["plate_detection_roi_h"] = roi.get("h")
-        else:
-            # Clear ROI if set to null
-            update_data["plate_detection_roi_x"] = None
-            update_data["plate_detection_roi_y"] = None
-            update_data["plate_detection_roi_w"] = None
-            update_data["plate_detection_roi_h"] = None
+        for key in ("x", "y", "w", "h"):
+            update_data[f"plate_detection_roi_{key}"] = (roi or {}).get(key)
 
     ip_changed = "ip_address" in update_data and update_data["ip_address"] != printer.ip_address
-
-    # The display flag is NOT NULL; an explicit null means "unchanged" (#3575)
-    if update_data.get("plate_changer_show_count", True) is None:
-        update_data.pop("plate_changer_show_count")
 
     # Plate changer count (#3575): keep plates_remaining consistent with the capacity.
     plates_before = (printer.plate_capacity, printer.plates_remaining)
@@ -566,7 +590,6 @@ async def update_printer(
                 awaiting_plate_clear=printer_manager.is_awaiting_plate_clear(printer_id),
             )
 
-    # Reconnect if connection settings changed
     if any(k in update_data for k in ["ip_address", "access_code", "is_active"]):
         printer_manager.disconnect_printer(printer_id)
         if printer.is_active:
@@ -591,7 +614,6 @@ async def delete_printer(
         delete_archives: If True (default), delete all print archives for this printer.
                         If False, keep archives but remove their printer association.
     """
-    from sqlalchemy import delete as sql_delete
 
     from backend.app.models.archive import PrintArchive
     from backend.app.models.group import group_printers
@@ -599,10 +621,7 @@ async def delete_printer(
     from backend.app.models.scheduled_drying import ScheduledDrying
     from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    printer = await _get_printer_or_404(db, printer_id)
 
     if delete_archives:
         # Deleting an archive removes its queue items; one that is printing
@@ -665,22 +684,20 @@ async def delete_printer(
         await settle_pending_print_charges(
             db, PrintLogEntry.archive_id.in_(select(PrintArchive.id).where(PrintArchive.printer_id == printer_id))
         )
-        # Delete all archives for this printer
-        await db.execute(sql_delete(PrintArchive).where(PrintArchive.printer_id == printer_id))
+        await db.execute(delete(PrintArchive).where(PrintArchive.printer_id == printer_id))
     else:
         # Orphan the archives instead of deleting them
-        from sqlalchemy import update
 
         await db.execute(update(PrintArchive).where(PrintArchive.printer_id == printer_id).values(printer_id=None))
 
     # Delete slot assignments for this printer (SQLite doesn't enforce FK cascades)
-    await db.execute(sql_delete(SpoolmanSlotAssignment).where(SpoolmanSlotAssignment.printer_id == printer_id))
+    await db.execute(delete(SpoolmanSlotAssignment).where(SpoolmanSlotAssignment.printer_id == printer_id))
 
     # Delete scheduled drying runs for this printer (SQLite doesn't enforce FK cascades)
-    await db.execute(sql_delete(ScheduledDrying).where(ScheduledDrying.printer_id == printer_id))
+    await db.execute(delete(ScheduledDrying).where(ScheduledDrying.printer_id == printer_id))
 
     # Drop it from printer-scoped groups (SQLite doesn't enforce FK cascades)
-    await db.execute(sql_delete(group_printers).where(group_printers.c.printer_id == printer_id))
+    await db.execute(delete(group_printers).where(group_printers.c.printer_id == printer_id))
 
     # Delete maintenance history and items for this printer
     # (SQLite doesn't enforce FK cascades, so do it explicitly)
@@ -691,9 +708,9 @@ async def delete_printer(
     )
     if maintenance_ids:
         await db.execute(
-            sql_delete(MaintenanceHistory).where(MaintenanceHistory.printer_maintenance_id.in_(maintenance_ids))
+            delete(MaintenanceHistory).where(MaintenanceHistory.printer_maintenance_id.in_(maintenance_ids))
         )
-        await db.execute(sql_delete(PrinterMaintenance).where(PrinterMaintenance.printer_id == printer_id))
+        await db.execute(delete(PrinterMaintenance).where(PrinterMaintenance.printer_id == printer_id))
 
     await drop_printers_from_api_keys(db, [printer_id])
     await drop_printers_from_obico(db, [printer_id])
@@ -754,10 +771,7 @@ async def get_printer_status(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Get real-time status of a printer."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    printer = await _get_printer_or_404(db, printer_id)
     return await _printer_status(db, printer)
 
 
@@ -799,7 +813,6 @@ async def _printer_status(db: AsyncSession, printer: Printer) -> PrinterStatus:
 
     hms_errors = hms_error_responses(state.hms_errors)
 
-    # Parse AMS data from raw_data
     ams_units = []
     vt_tray = []
     ams_exists = False
@@ -834,7 +847,6 @@ async def _printer_status(db: AsyncSession, printer: Printer) -> PrinterStatus:
         vt_tray = [AMSTray(**vt) for vt in vt_trays_to_dicts(raw_data["vt_tray"], _kprofile_k)]
     tray_layout = TrayLayout.from_units(ams_units, vt_tray)
 
-    # Convert nozzle info to response format
     nozzles = [
         NozzleInfoResponse(
             nozzle_type=n.nozzle_type,
@@ -863,24 +875,7 @@ async def _printer_status(db: AsyncSession, printer: Printer) -> PrinterStatus:
         for n in (state.nozzle_rack or [])
     ]
 
-    # Convert print options to response format
-    print_options = PrintOptionsResponse(
-        spaghetti_detector=state.print_options.spaghetti_detector,
-        print_halt=state.print_options.print_halt,
-        halt_print_sensitivity=state.print_options.halt_print_sensitivity,
-        first_layer_inspector=state.print_options.first_layer_inspector,
-        printing_monitor=state.print_options.printing_monitor,
-        buildplate_marker_detector=state.print_options.buildplate_marker_detector,
-        allow_skip_parts=state.print_options.allow_skip_parts,
-        nozzle_clumping_detector=state.print_options.nozzle_clumping_detector,
-        nozzle_clumping_sensitivity=state.print_options.nozzle_clumping_sensitivity,
-        pileup_detector=state.print_options.pileup_detector,
-        pileup_sensitivity=state.print_options.pileup_sensitivity,
-        airprint_detector=state.print_options.airprint_detector,
-        airprint_sensitivity=state.print_options.airprint_sensitivity,
-        auto_recovery_step_loss=state.print_options.auto_recovery_step_loss,
-        filament_tangle_detect=state.print_options.filament_tangle_detect,
-    )
+    print_options = PrintOptionsResponse.model_validate(state.print_options, from_attributes=True)
 
     # The running print's AMS mapping, for the slot pills (#1762).
     ams_mapping = print_ams_mapping(state)
@@ -917,6 +912,16 @@ async def _printer_status(db: AsyncSession, printer: Printer) -> PrinterStatus:
 
         archive = await running_print_archive(db, printer_id, state, printing_only=False, by_name=True)
         current_archive_id = archive.id if archive is not None else None
+
+    def resolve_paused_tray(tray: int | None) -> int | None:
+        return resolve_expected_tray(
+            tray,
+            [(u.id, u.is_ams_ht) for u in ams_units],
+            raw_data.get("mapping"),
+            active_extruder=state.active_extruder,
+            ams_extruder_map=nozzle_wiring(state),
+            tray_layout=tray_layout,
+        )
 
     return PrinterStatus(
         id=printer_id,
@@ -974,30 +979,8 @@ async def _printer_status(db: AsyncSession, printer: Printer) -> PrinterStatus:
         tray_change_log=[[tray, layer] for tray, layer in state.tray_change_log],
         # Runout guidance (#2587): resolve the firmware's target/previous slot to a
         # global tray ID, but only while PAUSED — the moment the operator needs it.
-        expected_tray=(
-            resolve_expected_tray(
-                state.tray_tar,
-                [(u.id, u.is_ams_ht) for u in ams_units],
-                raw_data.get("mapping"),
-                active_extruder=state.active_extruder,
-                ams_extruder_map=nozzle_wiring(state),
-                tray_layout=tray_layout,
-            )
-            if state.state == "PAUSE"
-            else None
-        ),
-        previous_tray=(
-            resolve_expected_tray(
-                state.tray_pre,
-                [(u.id, u.is_ams_ht) for u in ams_units],
-                raw_data.get("mapping"),
-                active_extruder=state.active_extruder,
-                ams_extruder_map=nozzle_wiring(state),
-                tray_layout=tray_layout,
-            )
-            if state.state == "PAUSE"
-            else None
-        ),
+        expected_tray=resolve_paused_tray(state.tray_tar) if state.state == "PAUSE" else None,
+        previous_tray=resolve_paused_tray(state.tray_pre) if state.state == "PAUSE" else None,
         ams_status_main=state.ams_status_main,
         ams_status_sub=state.ams_status_sub,
         mc_print_sub_stage=state.mc_print_sub_stage,
@@ -1062,10 +1045,7 @@ async def get_overlay_status(
     """
     from backend.app.api.routes.settings import get_setting
 
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    printer = await _get_printer_or_404(db, printer_id)
 
     time_format = await get_setting(db, "time_format") or "system"
     state = printer_manager.get_status(printer_id)
@@ -1124,10 +1104,7 @@ async def get_current_print_user(
     This tracks users for reprints (which bypass the queue).
     For queue-based prints, use the queue item's created_by field instead.
     """
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
     user_info = printer_manager.get_current_print_user(printer_id)
     if not user_info:
@@ -1142,10 +1119,7 @@ async def refresh_printer_status(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Request a full status refresh from the printer (sends pushall command)."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
     success = printer_manager.request_status_update(printer_id)
     if not success:
@@ -1161,10 +1135,7 @@ async def connect_printer(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Manually connect to a printer."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    printer = await _get_printer_or_404(db, printer_id)
 
     success = await printer_manager.connect_printer(printer)
     return {"connected": success}
@@ -1177,10 +1148,7 @@ async def disconnect_printer(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Manually disconnect from a printer."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
     printer_manager.disconnect_printer(printer_id)
     wled_manager.handle_offline(printer_id)
@@ -1220,10 +1188,7 @@ async def diagnose_printer(
     from backend.app.services.printer_diagnostic import PUBLISH_WAIT_DEFAULT
 
     # A short session, released before the probes and the wait (as RC-C9).
-    async with database.async_session() as db:
-        printer = (await db.execute(select(Printer).where(Printer.id == printer_id))).scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    printer = await _load_printer_or_404(printer_id)
     return await run_connection_diagnostic(
         printer.ip_address,
         printer=printer,
@@ -1314,11 +1279,7 @@ async def get_printer_cover(
     # Reference async_session via the module so the maker is looked up at call
     # time — keeps it in sync with reinitialize_database() and lets the test
     # harness's patch of backend.app.core.database.async_session take effect.
-    async with database.async_session() as db:
-        result = await db.execute(select(Printer).where(Printer.id == printer_id))
-        printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    printer = await _load_printer_or_404(printer_id)
 
     state = printer_manager.get_status(printer_id)
     if not state:
@@ -1342,7 +1303,6 @@ async def get_printer_cover(
     if plate_num is not None:
         logger.info("Cover: resolved plate %s before download (subtask=%s)", plate_num, subtask_name)
 
-    # Normalize view parameter
     view_key = view or "default"
 
     # Check cache. Cache by (subtask_name, view_key) only — clear_cover_cache()
@@ -1421,24 +1381,8 @@ async def _produce_cover_image(
     # Build possible 3MF filenames from subtask_name
     # Bambu printers may store files as "name.gcode.3mf" (sliced via Bambu Studio)
     # or just "name.3mf" (uploaded directly)
-    possible_filenames = []
-    if subtask_name.endswith(".3mf"):
-        possible_filenames.append(subtask_name)
-    else:
-        # Try both naming patterns
-        possible_filenames.append(f"{subtask_name}.gcode.3mf")
-        possible_filenames.append(f"{subtask_name}.3mf")
+    possible_filenames = _3mf_filename_candidates(subtask_name)
 
-    # Also try with spaces converted to underscores (Bambu Studio may normalize filenames)
-    if " " in subtask_name:
-        normalized = subtask_name.replace(" ", "_")
-        if normalized.endswith(".3mf"):
-            possible_filenames.append(normalized)
-        else:
-            possible_filenames.append(f"{normalized}.gcode.3mf")
-            possible_filenames.append(f"{normalized}.3mf")
-
-    # Build list of all remote paths to try
     remote_paths = []
     for filename in possible_filenames:
         remote_paths.extend(
@@ -1612,7 +1556,6 @@ async def _produce_cover_image(
         if not using_cached:
             cache_3mf_download(printer_id, temp_filename, temp_path)
 
-    # Verify file actually exists and has content
     if not temp_path.exists():
         raise HTTPException(500, f"Download reported success but file not found: {temp_path}")
 
@@ -1776,7 +1719,6 @@ async def list_printer_files(
     )
     files = listing.files
 
-    # Add full path to each file
     for f in files:
         f["path"] = f"{path.rstrip('/')}/{f['name']}" if path != "/" else f"/{f['name']}"
 
@@ -1818,7 +1760,6 @@ async def download_printer_file(
     except TimeoutError as exc:
         raise HTTPException(504, str(exc) or "Printer download exceeded the 30-minute limit") from exc
 
-    # Determine content type based on extension
     filename = path.split("/")[-1]
     ext = filename.lower().split(".")[-1] if "." in filename else ""
 
@@ -1917,16 +1858,10 @@ async def get_printer_file_plates(
 ):
     """Get available plates from a multi-plate 3MF file stored on a printer."""
     import io
-    import json
 
-    import defusedxml.ElementTree as ET
-
+    from backend.app.api.routes._three_mf import discover_plates, read_plate_json_objects, read_slice_plate_metadata
     from backend.app.utils.mixed_filaments import extract_mixed_filaments_from_3mf
-    from backend.app.utils.threemf_tools import (
-        extract_build_volume_from_3mf,
-        read_model_settings,
-        slice_filament_is_used,
-    )
+    from backend.app.utils.threemf_tools import extract_build_volume_from_3mf, read_model_settings
 
     printer = await _load_printer_or_404(printer_id)
 
@@ -1952,42 +1887,7 @@ async def get_printer_file_plates(
             namelist = zf.namelist()
             build_volume = extract_build_volume_from_3mf(zf)
 
-            # Find all plate gcode files to determine available plates
-            gcode_files = [n for n in namelist if n.startswith("Metadata/plate_") and n.endswith(".gcode")]
-
-            # If no gcode is present (source-only or unsliced), fall back to plate JSON/PNG
-            plate_indices: list[int] = []
-            if gcode_files:
-                for gf in gcode_files:
-                    try:
-                        plate_str = gf[15:-6]  # Remove "Metadata/plate_" and ".gcode"
-                        plate_indices.append(int(plate_str))
-                    except ValueError:
-                        pass  # Skip gcode files with non-numeric plate indices
-            else:
-                plate_json_files = [n for n in namelist if n.startswith("Metadata/plate_") and n.endswith(".json")]
-                plate_png_files = [
-                    n
-                    for n in namelist
-                    if n.startswith("Metadata/plate_")
-                    and n.endswith(".png")
-                    and "_small" not in n
-                    and "no_light" not in n
-                ]
-                plate_name_candidates = plate_json_files + plate_png_files
-                plate_re = re.compile(r"^Metadata/plate_(\d+)\.(json|png)$")
-                seen_indices: set[int] = set()
-                for name in plate_name_candidates:
-                    match = plate_re.match(name)
-                    if match:
-                        try:
-                            index = int(match.group(1))
-                        except ValueError:
-                            continue
-                        if index in seen_indices:
-                            continue
-                        seen_indices.add(index)
-                        plate_indices.append(index)
+            plate_indices, _ = discover_plates(namelist)
 
             if not plate_indices:
                 return {
@@ -1998,8 +1898,6 @@ async def get_printer_file_plates(
                     "is_multi_plate": False,
                     "build_volume": build_volume,
                 }
-
-            plate_indices.sort()
 
             # Parse model_settings.config for plate names
             plate_names = {}
@@ -2024,100 +1922,8 @@ async def get_printer_file_plates(
                 except Exception:
                     pass  # Plate names are optional; continue without them
 
-            # Parse slice_info.config for plate metadata
-            plate_metadata = {}
-            if "Metadata/slice_info.config" in namelist:
-                content = zf.read("Metadata/slice_info.config").decode()
-                root = ET.fromstring(content)
-
-                for plate_elem in root.findall(".//plate"):
-                    plate_info = {"filaments": [], "prediction": None, "weight": None, "name": None, "objects": []}
-
-                    plate_index = None
-                    for meta in plate_elem.findall("metadata"):
-                        key = meta.get("key")
-                        value = meta.get("value")
-                        if key == "index" and value:
-                            try:
-                                plate_index = int(value)
-                            except ValueError:
-                                pass  # Skip plate with unparseable index
-                        elif key == "prediction" and value:
-                            try:
-                                plate_info["prediction"] = int(value)
-                            except ValueError:
-                                pass  # Skip unparseable prediction; leave as None
-                        elif key == "weight" and value:
-                            try:
-                                plate_info["weight"] = float(value)
-                            except ValueError:
-                                pass  # Skip unparseable weight; leave as None
-
-                    # Get filaments used in this plate
-                    for filament_elem in plate_elem.findall("filament"):
-                        filament_id = filament_elem.get("id")
-                        filament_type = filament_elem.get("type", "")
-                        filament_color = filament_elem.get("color", "")
-                        used_g = filament_elem.get("used_g", "0")
-                        used_m = filament_elem.get("used_m", "0")
-
-                        try:
-                            used_grams = float(used_g)
-                        except (ValueError, TypeError):
-                            used_grams = 0
-
-                        if slice_filament_is_used(filament_elem, used_grams) and filament_id:
-                            plate_info["filaments"].append(
-                                {
-                                    "slot_id": int(filament_id),
-                                    "type": filament_type,
-                                    "color": filament_color,
-                                    # The preset the slicer assigned (GFA01, ...): names the product line
-                                    "tray_info_idx": filament_elem.get("tray_info_idx", "") or "",
-                                    "used_grams": round(used_grams, 1),
-                                    "used_meters": float(used_m) if used_m else 0,
-                                }
-                            )
-
-                    plate_info["filaments"].sort(key=lambda x: x["slot_id"])
-
-                    # Collect object names
-                    for obj_elem in plate_elem.findall("object"):
-                        obj_name = obj_elem.get("name")
-                        if obj_name and obj_name not in plate_info["objects"]:
-                            plate_info["objects"].append(obj_name)
-
-                    # Set plate name
-                    if plate_index is not None:
-                        custom_name = plate_names.get(plate_index)
-                        if custom_name:
-                            plate_info["name"] = custom_name
-                        elif plate_info["objects"]:
-                            plate_info["name"] = plate_info["objects"][0]
-                        plate_metadata[plate_index] = plate_info
-
-            # Parse plate_*.json for object lists when slice_info is missing
-            plate_json_objects: dict[int, list[str]] = {}
-            for name in namelist:
-                match = re.match(r"^Metadata/plate_(\d+)\.json$", name)
-                if not match:
-                    continue
-                try:
-                    plate_index = int(match.group(1))
-                except ValueError:
-                    continue
-                try:
-                    payload = json.loads(zf.read(name).decode())
-                    bbox_objects = payload.get("bbox_objects", [])
-                    names: list[str] = []
-                    for obj in bbox_objects:
-                        obj_name = obj.get("name") if isinstance(obj, dict) else None
-                        if obj_name and obj_name not in names:
-                            names.append(obj_name)
-                    if names:
-                        plate_json_objects[plate_index] = names
-                except Exception:
-                    continue
+            plate_metadata = read_slice_plate_metadata(zf, namelist, plate_names)
+            plate_json_objects = read_plate_json_objects(zf, namelist)
 
             # Build plate list
             for idx in plate_indices:
@@ -2368,10 +2174,7 @@ async def enable_mqtt_logging(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Enable MQTT message logging for a printer."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
     success = printer_manager.enable_logging(printer_id, True)
     if not success:
@@ -2387,10 +2190,7 @@ async def disable_mqtt_logging(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Disable MQTT message logging for a printer."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
     success = printer_manager.enable_logging(printer_id, False)
     if not success:
@@ -2406,10 +2206,7 @@ async def get_mqtt_logs(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Get MQTT message logs for a printer."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
     logs = printer_manager.get_logs(printer_id)
     return {
@@ -2433,10 +2230,7 @@ async def clear_mqtt_logs(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Clear MQTT message logs for a printer."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
     printer_manager.clear_logs(printer_id)
     return {"status": "cleared"}
@@ -2464,10 +2258,7 @@ async def start_drying(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Send AMS drying start command. temp=45-85, duration=hours."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    printer = await _get_printer_or_404(db, printer_id)
 
     # Server-side guard: reject if this model/firmware doesn't support drying
     live_state = printer_manager.get_status(printer_id)
@@ -2512,10 +2303,7 @@ async def stop_drying(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Send AMS drying stop command."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    printer = await _get_printer_or_404(db, printer_id)
 
     # Screen-only models ignore stop just as they ignore start — a cycle running on a
     # P1S was started at the printer and has to be ended there too (#2533).
@@ -2611,16 +2399,12 @@ async def set_print_option(
     - buildplate_marker_detector: Build plate marker detection
     - allow_skip_parts: Allow skipping failed parts
     """
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
     client = printer_manager.get_client(printer_id)
     if not client or not client.state.connected:
         raise HTTPException(400, "Printer not connected")
 
-    # Validate module_name
     valid_modules = [
         "spaghetti_detector",
         "first_layer_inspector",
@@ -2635,7 +2419,6 @@ async def set_print_option(
     if module_name not in valid_modules:
         raise HTTPException(400, f"Invalid module_name. Must be one of: {valid_modules}")
 
-    # Validate sensitivity
     valid_sensitivities = ["low", "medium", "high", "never_halt"]
     if sensitivity not in valid_sensitivities:
         raise HTTPException(400, f"Invalid sensitivity. Must be one of: {valid_sensitivities}")
@@ -2667,10 +2450,7 @@ async def set_ams_backup(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Toggle AMS Filament Backup (auto-switch to a backup spool when one runs out)."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
     client = printer_manager.get_client(printer_id)
     if not client or not client.state.connected:
@@ -2750,16 +2530,12 @@ async def start_calibration(
     - nozzle_offset: Run nozzle offset calibration (dual nozzle printers)
     - high_temp_heatbed: Run high-temperature heatbed calibration
     """
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
     client = printer_manager.get_client(printer_id)
     if not client or not client.state.connected:
         raise HTTPException(400, "Printer not connected")
 
-    # Check that at least one option is selected
     if not any([bed_leveling, vibration, motor_noise, nozzle_offset, high_temp_heatbed]):
         raise HTTPException(400, "At least one calibration option must be selected")
 
@@ -2831,14 +2607,7 @@ async def get_slot_preset(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Get the saved preset for a specific slot."""
-    result = await db.execute(
-        select(SlotPresetMapping).where(
-            SlotPresetMapping.printer_id == printer_id,
-            SlotPresetMapping.ams_id == ams_id,
-            SlotPresetMapping.tray_id == tray_id,
-        )
-    )
-    mapping = result.scalar_one_or_none()
+    mapping = await _get_slot_preset_mapping(db, printer_id, ams_id, tray_id)
 
     if not mapping:
         return None
@@ -2874,29 +2643,18 @@ async def save_slot_preset(
     # Longer than the column is not an id the printer holds: record nothing,
     # which keeps the row shown, rather than refuse the whole save.
     tray_info_idx = tray_info_idx if tray_info_idx and len(tray_info_idx) <= 32 else None
-    # Check printer exists
     result = await db.execute(select(Printer).where(Printer.id == printer_id))
     if not result.scalar_one_or_none():
         raise HTTPException(404, "Printer not found")
 
-    # Check for existing mapping
-    result = await db.execute(
-        select(SlotPresetMapping).where(
-            SlotPresetMapping.printer_id == printer_id,
-            SlotPresetMapping.ams_id == ams_id,
-            SlotPresetMapping.tray_id == tray_id,
-        )
-    )
-    mapping = result.scalar_one_or_none()
+    mapping = await _get_slot_preset_mapping(db, printer_id, ams_id, tray_id)
 
     if mapping:
-        # Update existing
         mapping.preset_id = preset_id
         mapping.preset_name = preset_name
         mapping.preset_source = preset_source
         mapping.tray_info_idx = tray_info_idx
     else:
-        # Create new
         mapping = SlotPresetMapping(
             printer_id=printer_id,
             ams_id=ams_id,
@@ -2930,14 +2688,7 @@ async def delete_slot_preset(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Delete a saved preset mapping for a slot."""
-    result = await db.execute(
-        select(SlotPresetMapping).where(
-            SlotPresetMapping.printer_id == printer_id,
-            SlotPresetMapping.ams_id == ams_id,
-            SlotPresetMapping.tray_id == tray_id,
-        )
-    )
-    mapping = result.scalar_one_or_none()
+    mapping = await _get_slot_preset_mapping(db, printer_id, ams_id, tray_id)
 
     if mapping:
         await db.delete(mapping)
@@ -3115,7 +2866,6 @@ async def configure_ams_slot(
             tray_info_idx, the profile's own filament id is looked up here
             (#3216); the response says when none was found.
     """
-    logger = logging.getLogger(__name__)
     logger.info("[configure_ams_slot] printer_id=%s, ams_id=%s, tray_id=%s", printer_id, ams_id, tray_id)
     # "No K profile" picked in the dialog (#3857): the spool's stored profile
     # for this nozzle has to go with it, or the next RFID re-read selects it
@@ -3140,7 +2890,6 @@ async def configure_ams_slot(
     if tray_type != requested_tray_type:
         logger.info("[configure_ams_slot] tray_type %r → %r", requested_tray_type, tray_type)
 
-    # Get MQTT client for this printer
     client = printer_manager.get_client(printer_id)
     if not client:
         raise HTTPException(status_code=400, detail="Printer not connected")
@@ -3695,7 +3444,6 @@ async def reset_ams_slot(
 
     This clears the filament configuration from the slot.
     """
-    # Get MQTT client for this printer
     client = printer_manager.get_client(printer_id)
     if not client:
         raise HTTPException(status_code=400, detail="Printer not connected")
@@ -3703,21 +3451,13 @@ async def reset_ams_slot(
     if client.state and client.state.state in printer_manager.ACTIVE_PRINT_STATES:
         raise HTTPException(status_code=409, detail="The printer is printing; reset the slot once it is idle")
 
-    # Reset the slot
     success = client.reset_ams_slot(ams_id=ams_id, tray_id=tray_id)
 
     if not success:
         raise HTTPException(status_code=500, detail="Failed to send reset command")
 
     # Also delete any saved slot preset mapping
-    result = await db.execute(
-        select(SlotPresetMapping).where(
-            SlotPresetMapping.printer_id == printer_id,
-            SlotPresetMapping.ams_id == ams_id,
-            SlotPresetMapping.tray_id == tray_id,
-        )
-    )
-    mapping = result.scalar_one_or_none()
+    mapping = await _get_slot_preset_mapping(db, printer_id, ams_id, tray_id)
     if mapping:
         await db.delete(mapping)
         await db.commit()
@@ -3748,7 +3488,6 @@ async def get_ams_labels(
 
 async def _ams_labels(db: AsyncSession, printer_id: int) -> dict[int, str]:
     """*printer_id*'s AMS labels keyed by AMS unit id; see ``get_ams_labels``."""
-    # Build serial -> ams_id map from live printer state
     serial_to_ams_id: dict[str, int] = {}
     state = printer_manager.get_status(printer_id)
     if state and state.raw_data:
@@ -3757,10 +3496,8 @@ async def _ams_labels(db: AsyncSession, printer_id: int) -> dict[int, str]:
             if sn:
                 serial_to_ams_id[sn] = int(ams_unit.get("id", 0))
 
-    # Collect all known serials for this printer (live + synthetic fallback keys)
     serials_to_query = set(serial_to_ams_id.keys())
 
-    # Fetch labels for all known serials
     labels: dict[int, str] = {}
     if serials_to_query:
         result = await db.execute(select(AmsLabel).where(AmsLabel.ams_serial_number.in_(serials_to_query)))
@@ -3804,12 +3541,10 @@ async def save_ams_label(
     older firmware that does not report a serial) a synthetic key based on the
     printer_id and ams_id is used as a fallback.
     """
-    # Verify printer exists
     result = await db.execute(select(Printer).where(Printer.id == printer_id))
     if not result.scalar_one_or_none():
         raise HTTPException(404, "Printer not found")
 
-    # Determine the serial key to store under
     stripped = body.ams_serial.strip() if body.ams_serial else ""
     position_key = f"p{printer_id}a{ams_id}"
     serial_key = stripped if stripped else position_key
@@ -3923,14 +3658,9 @@ async def stop_print(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Stop/cancel the current print job."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    _get_printer_client_or_400(printer_id)
 
     # Sends the stop and marks the printer as stopped by the user, so the
     # resulting "failed"/"aborted" status ends the print as cancelled.
@@ -3954,10 +3684,7 @@ async def clear_plate(
     No MQTT command is sent to the printer — the scheduler's start_print command
     will override the FINISH/FAILED state when it sends the next job.
     """
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
     # Deliberately NOT gated on the printer being connected. Acknowledging the plate
     # only mutates Bambuddy-side state — no MQTT command is sent — and with Auto Power
@@ -4004,10 +3731,7 @@ async def refill_plates(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Reset the plate changer count after it was refilled and its bin emptied (#3575)."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    printer = await _get_printer_or_404(db, printer_id)
     if printer.plate_capacity is None:
         raise HTTPException(400, "This printer has no plate changer capacity set")
 
@@ -4033,14 +3757,9 @@ async def pause_print(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Pause the current print job."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     success = client.pause_print()
     if not success:
@@ -4056,14 +3775,9 @@ async def resume_print(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Resume a paused print job."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     success = client.resume_print()
     if not success:
@@ -4080,14 +3794,9 @@ async def set_print_speed(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Set the print speed mode."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     success = client.set_print_speed(mode)
     if not success:
@@ -4106,14 +3815,9 @@ async def set_nozzle_temperature(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Set a nozzle target temperature."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     success = client.set_nozzle_temperature(target, nozzle)
     if not success:
@@ -4130,14 +3834,9 @@ async def set_bed_temperature(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Set the bed target temperature."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     success = client.set_bed_temperature(target)
     if not success:
@@ -4165,17 +3864,12 @@ async def set_chamber_temperature(
     report chamber temp but silently swallow M141, so we 400 here rather
     than send a no-op.
     """
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    printer = await _get_printer_or_404(db, printer_id)
 
     if not supports_chamber_heater(printer.model):
         raise HTTPException(400, f"Model {printer.model or 'unknown'} does not have an active chamber heater")
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     success = client.set_chamber_temperature(target)
     if not success:
@@ -4201,10 +3895,7 @@ async def send_panda_breath_command(
     if len(changes) != 1:
         raise HTTPException(400, "Send exactly one of work_on, mode, target_temp")
 
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    printer = await _get_printer_or_404(db, printer_id)
 
     device = panda_breath_service.device_for_serial(printer.serial_number)
     if not device:
@@ -4248,14 +3939,9 @@ async def set_fan_speed(
     if fan_id is None:
         raise HTTPException(400, "fan must be 'part', 'aux', 'aux2', or 'chamber'")
 
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    printer = await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     # Presence gate for the accessory fan. Without this, aux2 is accepted for
     # every model and an A1 would be sent M106 P10 for a fan it does not have.
@@ -4296,14 +3982,9 @@ async def select_extruder(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Select the active extruder/nozzle on dual-nozzle printers."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     success = client.select_extruder(extruder)
     if not success:
@@ -4323,14 +4004,9 @@ async def set_airduct_mode(
     if mode not in ("cooling", "heating"):
         raise HTTPException(400, "Mode must be 'cooling' or 'heating'")
 
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     success = client.set_airduct_mode(mode)
     if not success:
@@ -4347,14 +4023,9 @@ async def set_chamber_light(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Turn the chamber light on or off."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     success = client.set_chamber_light(on)
     if not success:
@@ -4433,14 +4104,9 @@ async def bed_jog(
     if distance == 0 or abs(distance) > 200:
         raise HTTPException(400, "Distance must be non-zero and ≤ 200 mm")
 
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     # Bare relative move, never M211 (#2579). Not because a bare move is safe —
     # the firmware ignores soft endstops on MQTT G-code either way — but because
@@ -4465,14 +4131,9 @@ async def xy_jog(
     if (x == 0 and y == 0) or abs(x) > 200 or abs(y) > 200:
         raise HTTPException(400, "X/Y movement must be non-zero and ≤ 200 mm per axis")
 
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     axes = []
     if x:
@@ -4507,14 +4168,9 @@ async def extruder_jog(
     if distance == 0 or abs(distance) > 100:
         raise HTTPException(400, "Extruder movement must be non-zero and ≤ 100 mm")
 
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     if not client.send_gcode("\n".join(["M83", f"G1 E{distance:.2f} F300", "M82"])):
         raise HTTPException(500, "Failed to send extruder jog command")
@@ -4551,14 +4207,9 @@ async def home_axes(
     if axes not in ("z", "xy", "all"):
         raise HTTPException(400, "axes must be 'z', 'xy', or 'all'")
 
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     if not client.send_gcode("G28"):
         raise HTTPException(500, "Failed to send home command")
@@ -4573,14 +4224,9 @@ async def clear_hms_errors(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Clear HMS/print errors on the printer."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     success = client.clear_hms_errors()
     if not success:
@@ -4605,16 +4251,10 @@ async def get_printable_objects(
     """
     # Short sessions, released before the FTP download below (RC-C9): it can
     # take a while from a printer that is mid-print.
-    async with database.async_session() as db:
-        printer = (await db.execute(select(Printer).where(Printer.id == printer_id))).scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    printer = await _load_printer_or_404(printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
-    # Reload objects from 3MF if requested or no objects loaded
     if reload or not client.state.printable_objects:
         # The archive of a running print normally holds the very file the
         # printer is executing, so ask the disk before asking the printer:
@@ -4655,27 +4295,12 @@ async def get_printable_objects(
             from backend.app.services.bambu_ftp import download_file_try_paths_async
 
             # Build possible 3MF filenames (try both .gcode.3mf and .3mf)
-            possible_filenames = []
-            if subtask_name.endswith(".3mf"):
-                possible_filenames.append(subtask_name)
-            else:
-                possible_filenames.append(f"{subtask_name}.gcode.3mf")
-                possible_filenames.append(f"{subtask_name}.3mf")
-
-            # Also try with spaces converted to underscores (Bambu Studio may normalize filenames)
-            if " " in subtask_name:
-                normalized = subtask_name.replace(" ", "_")
-                if normalized.endswith(".3mf"):
-                    possible_filenames.append(normalized)
-                else:
-                    possible_filenames.append(f"{normalized}.gcode.3mf")
-                    possible_filenames.append(f"{normalized}.3mf")
+            possible_filenames = _3mf_filename_candidates(subtask_name)
 
             # Download 3MF from printer
             temp_path = settings.archive_dir / "temp" / f"objects_{printer_id}_{possible_filenames[0]}"
             temp_path.parent.mkdir(parents=True, exist_ok=True)
 
-            # Build list of all remote paths to try
             remote_paths = []
             for filename in possible_filenames:
                 remote_paths.extend([f"/{filename}", f"/cache/{filename}", f"/model/{filename}"])
@@ -4753,19 +4378,13 @@ async def skip_objects(
     Args:
         object_ids: List of object identify_id values to skip
     """
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     if not object_ids:
         raise HTTPException(400, "No object IDs provided")
 
-    # Validate object IDs exist in printable_objects
     invalid_ids = [oid for oid in object_ids if oid not in client.state.printable_objects]
     if invalid_ids:
         raise HTTPException(400, f"Invalid object IDs: {invalid_ids}")
@@ -4804,14 +4423,9 @@ async def refresh_ams_slot(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Re-read RFID for an AMS slot (triggers filament info refresh)."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     success, message = await client.ams_refresh_tray(ams_id, slot_id)
     if not success:
@@ -5218,14 +4832,9 @@ async def ams_load(
     if not _is_valid_load_tray_id(tray_id):
         raise HTTPException(400, _LOAD_TRAY_ID_ERROR)
 
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     # A rack AMS slot has nothing to feed until it reports a filament: the
     # AMS 3H once it has pulled the filament in at the inlet, the AMS 3P once
@@ -5280,14 +4889,9 @@ async def ams_unload(
     if tray_id is not None and not _is_valid_load_tray_id(tray_id):
         raise HTTPException(400, _LOAD_TRAY_ID_ERROR)
 
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
     _refuse_foreign_rack_tray(tray_id, _client_tray_layout(client))
 
     success = client.ams_unload_filament(tray_id)
@@ -5309,14 +4913,9 @@ async def ams_unload_all(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Unload every loaded rack AMS slot in one go, as the H3C's Unload All (#3531) and the P3C's Batch Unload (#3737)."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
     rack_units = _client_tray_layout(client).rack_units
     if not rack_units:
         raise HTTPException(400, "Unload all needs an AMS 3H or AMS 3P")
@@ -5338,14 +4937,9 @@ async def execute_hms_action(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Execute an HMS action on the printer."""
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
-    client = printer_manager.get_client(printer_id)
-    if not client:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_printer_client_or_400(printer_id)
 
     # Snapshot pre-state so we can verify the printer actually acted on the
     # command. publish() success is NOT the same as printer-ack: Bambu's

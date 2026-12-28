@@ -105,11 +105,7 @@ window.scrollTo = vi.fn();
 // that turns ``href = "..."`` writes into silent no-ops; everything
 // else (reads of ``pathname`` / ``search`` / ``hash``, writes to
 // ``hash``, ``assign()`` / ``replace()`` calls, ``history.replaceState``
-// updating ``search``) passes through unchanged. The ``get`` trap is
-// deliberately permissive: returning a substitute value for a non-
-// configurable target property violates Proxy invariants and the spread
-// operator (``{ ...window.location }``) walks every key — tests that
-// use the spread to copy the location object must keep working.
+// updating ``search``) uses the default proxy behavior.
 {
   const realLocation = window.location;
   const locationProxy = new Proxy(realLocation, {
@@ -122,16 +118,6 @@ window.scrollTo = vi.fn();
       }
       Reflect.set(target, prop, value);
       return true;
-    },
-    get(target, prop, receiver) {
-      // Return the exact value present on the target. Returning a
-      // bound/wrapped version of a non-configurable function (``assign``
-      // is one) violates Proxy invariants (the spread operator at one
-      // call site triggers this). Production code that does
-      // ``window.location.assign(url)`` calls the function with the
-      // proxy as ``this``, which jsdom still accepts because its
-      // Location methods unwrap their receiver internally.
-      return Reflect.get(target, prop, receiver);
     },
   });
   Object.defineProperty(window, 'location', {

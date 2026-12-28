@@ -31,7 +31,6 @@ def _db(archive):
 
 
 class TestRestartRecovery:
-    @pytest.mark.asyncio
     async def test_objects_are_reloaded_from_the_running_print_s_archive(self):
         from backend.app.main import _restore_printable_objects
 
@@ -49,7 +48,6 @@ class TestRestartRecovery:
         assert load.call_args.args[0] is archive
         assert load.call_args.args[1] == 7
 
-    @pytest.mark.asyncio
     async def test_a_list_that_is_already_loaded_is_left_alone(self):
         """The hook also fires on a reconnect during a print Bambuddy saw start.
         Reloading there would discard what the user has already skipped, which
@@ -67,7 +65,6 @@ class TestRestartRecovery:
 
         load.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("subtask_id", ["", "0", None])
     async def test_nothing_is_loaded_without_a_subtask_to_anchor_on(self, subtask_id):
         """A leftover status="printing" row from a completion we never saw must
@@ -88,7 +85,6 @@ class TestRestartRecovery:
         load.assert_not_called()
         db.scalar.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_no_matching_archive_is_not_an_error(self):
         from backend.app.main import _restore_printable_objects
 
@@ -103,7 +99,6 @@ class TestRestartRecovery:
 
         load.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_the_recovery_hook_calls_it(self):
         """Wiring guard: the restore is only useful if on_print_running_observed
         runs it alongside the archive and usage-tracking restores."""

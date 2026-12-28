@@ -51,7 +51,6 @@ def _configure_matplotlib_cache() -> None:
         logger.debug("Could not configure MPLCONFIGDIR: %s", exc)
 
 
-# Bambu green color for rendering
 BAMBU_GREEN = "#00AE42"
 BACKGROUND_COLOR = "#1a1a1a"
 
@@ -188,7 +187,6 @@ def _import_renderer():
 
     import matplotlib
 
-    # Use Agg backend for headless rendering
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib.colors import LightSource
@@ -235,14 +233,12 @@ def _render_mesh_png(mesh, size: int = 256, label: str = "mesh") -> bytes:
     except Exception as e:  # best-effort: a flat render beats no thumbnail
         logger.debug("Winding repair skipped (%s): %s", e, label)
 
-    # Get mesh bounds and center it
     vertices = mesh.vertices
     bounds_min = vertices.min(axis=0)
     bounds_max = vertices.max(axis=0)
     center = (bounds_min + bounds_max) / 2
     vertices_centered = vertices - center
 
-    # Scale to fit in view
     max_extent = (bounds_max - bounds_min).max()
     if max_extent > 0:
         scale = 1.0 / max_extent
@@ -250,7 +246,6 @@ def _render_mesh_png(mesh, size: int = 256, label: str = "mesh") -> bytes:
     else:
         vertices_scaled = vertices_centered
 
-    # Create figure with dark background
     fig = plt.figure(figsize=(size / 100, size / 100), dpi=100)
     try:
         fig.patch.set_facecolor(BACKGROUND_COLOR)
@@ -280,19 +275,15 @@ def _render_mesh_png(mesh, size: int = 256, label: str = "mesh") -> bytes:
         )
         ax.add_collection3d(collection)
 
-        # Set axis limits
         ax.set_xlim(-0.6, 0.6)
         ax.set_ylim(-0.6, 0.6)
         ax.set_zlim(-0.6, 0.6)
 
-        # Set view angle (isometric-ish)
         ax.view_init(elev=VIEW_ELEV_DEG, azim=VIEW_AZIM_DEG)
 
-        # Remove axes and grid
         ax.set_axis_off()
         ax.grid(False)
 
-        # Remove margins
         plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
 
         buf = io.BytesIO()
@@ -348,7 +339,6 @@ def _generate_stl_thumbnail(
         _import_renderer()
         import trimesh
 
-        # Load the STL file
         mesh = trimesh.load(str(stl_path), force="mesh")
 
         if mesh is None or not hasattr(mesh, "vertices") or len(mesh.vertices) == 0:
@@ -362,7 +352,6 @@ def _generate_stl_thumbnail(
             logger.debug("Failed to load STL or empty mesh: %s", stl_path)
             return None
 
-        # Simplify large meshes for performance
         if len(mesh.vertices) > MAX_VERTICES:
             logger.info("Simplifying mesh from %s vertices", len(mesh.vertices))
             try:
@@ -370,7 +359,6 @@ def _generate_stl_thumbnail(
                 # e.g., 124633 vertices -> 100000 means keep ~80%, so reduce by ~20%
                 keep_ratio = MAX_VERTICES / len(mesh.vertices)
                 target_reduction = 1.0 - keep_ratio
-                # Clamp to valid range (0.01 to 0.99)
                 target_reduction = max(0.01, min(0.99, target_reduction))
                 mesh = mesh.simplify_quadric_decimation(target_reduction)
                 logger.info("Simplified mesh to %s vertices", len(mesh.vertices))
@@ -379,7 +367,6 @@ def _generate_stl_thumbnail(
 
         png = render_mesh_png(mesh, size=size, label=str(stl_path))
 
-        # Save thumbnail
         thumb_filename = f"{uuid.uuid4().hex}.png"
         thumb_path = thumbnails_dir / thumb_filename  # SEC-PATH-OK: thumb_filename = uuid.uuid4().hex + ".png"
         thumb_path.write_bytes(png)

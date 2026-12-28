@@ -25,21 +25,12 @@ LISTING = {
 
 
 def _cloud_answering(body) -> BambuCloudService:
-    service = BambuCloudService()
-    service.access_token = "test-token"
-    response = MagicMock()
-    response.status_code = 200
+    response = MagicMock(status_code=200)
     response.json.return_value = body
-    service._client = MagicMock()
-    service._client.get = AsyncMock(return_value=response)
-    service.close = AsyncMock()
+    client = MagicMock(get=AsyncMock(return_value=response))
+    service = BambuCloudService(client=client)
+    service.access_token = "test-token"
     return service
-
-
-def _user() -> MagicMock:
-    user = MagicMock(id=1)
-    user.has_permission = MagicMock(return_value=True)
-    return user
 
 
 async def test_the_slice_dialog_lists_the_presets_the_account_has():
@@ -48,7 +39,9 @@ async def test_the_slice_dialog_lists_the_presets_the_account_has():
         patch.object(sp, "get_stored_token", AsyncMock(return_value=("tok", None, None))),
         patch.object(sp, "BambuCloudService", return_value=_cloud_answering(LISTING)),
     ):
-        slots, status = await sp._fetch_cloud_presets(MagicMock(), _user())
+        slots, status = await sp._fetch_cloud_presets(
+            MagicMock(), MagicMock(id=1, has_permission=MagicMock(return_value=True))
+        )
     sp._cloud_cache.clear()
 
     assert status == "ok"

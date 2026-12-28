@@ -98,7 +98,6 @@ class TestAnonymizeMqttBroker:
 class TestCheckPort:
     """Tests for _check_port()."""
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_reachable_port(self):
         from backend.app.api.routes.support import _check_port
@@ -113,7 +112,6 @@ class TestCheckPort:
 
         assert result is True
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_unreachable_port(self):
         from backend.app.api.routes.support import _check_port
@@ -126,7 +124,6 @@ class TestCheckPort:
 
         assert result is False
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_timeout(self):
         from backend.app.api.routes.support import _check_port
@@ -417,7 +414,6 @@ class TestSanitizeLogContent:
 class TestCollectSupportInfo:
     """Tests for _collect_support_info() new diagnostic sections."""
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_environment_has_timezone(self):
         """Verify environment section includes timezone."""
@@ -449,7 +445,6 @@ class TestCollectSupportInfo:
         assert info["environment"]["timezone"] == "America/New_York"
         assert info["environment"]["docker"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_docker_section_present_when_in_docker(self):
         """Verify docker section is added when running in Docker."""
@@ -487,7 +482,6 @@ class TestCollectSupportInfo:
         assert info["docker"]["container_memory_limit_formatted"] == "1.00 GB"
         assert info["docker"]["network_mode_hint"] == "bridge"
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_docker_section_absent_when_not_docker(self):
         """Verify docker section is absent when not in Docker."""
@@ -517,7 +511,6 @@ class TestCollectSupportInfo:
 
         assert "docker" not in info
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_dependencies_section(self):
         """Verify dependencies section lists package versions."""
@@ -550,7 +543,6 @@ class TestCollectSupportInfo:
         assert "fastapi" in info["dependencies"]
         assert info["dependencies"]["fastapi"] is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_websockets_section(self):
         """Verify websockets section shows connection count."""
@@ -580,7 +572,6 @@ class TestCollectSupportInfo:
 
         assert info["websockets"]["active_connections"] == 2
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_network_section(self):
         """Verify network section shows interface subnets."""
@@ -621,7 +612,6 @@ class TestCollectSupportInfo:
             assert "ip" not in iface
             assert iface["subnet"].startswith("x.x.")
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_log_file_section(self):
         """Verify log file section shows size info."""
@@ -662,7 +652,6 @@ class TestCollectSupportInfo:
         assert info["log_file"]["size_bytes"] > 0
         assert "B" in info["log_file"]["size_formatted"] or "KB" in info["log_file"]["size_formatted"]
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_settings_include_all_keys_with_sensitive_redacted(self):
         """All settings keys must appear in output; sensitive values are replaced with [REDACTED]."""
@@ -807,14 +796,12 @@ class TestFetchSlicerHealth:
         mock_client.get = AsyncMock(return_value=mock_response)
         return mock_client_cls, mock_client
 
-    @pytest.mark.asyncio
     async def test_empty_url_returns_none(self):
         from backend.app.api.routes.support import _fetch_slicer_health
 
         assert await _fetch_slicer_health("") is None
         assert await _fetch_slicer_health("   ") is None
 
-    @pytest.mark.asyncio
     async def test_parses_version_from_orcaslicer_field(self):
         """The default sidecar wrapper labels both orca and bambu CLIs under
         ``checks.orcaslicer``. The probe must read whichever non-dataPath child
@@ -837,7 +824,6 @@ class TestFetchSlicerHealth:
         mock_client.get.assert_awaited_once()
         assert mock_client.get.await_args[0][0] == "http://orca:3003/health"
 
-    @pytest.mark.asyncio
     async def test_parses_version_when_wrapper_uses_bambustudio_field(self):
         """Future-proofing: if the wrapper is ever fixed to label the bambu CLI
         as ``bambustudio``, the probe must still pick up the version. The probe
@@ -858,7 +844,6 @@ class TestFetchSlicerHealth:
 
         assert result == {"reachable": True, "version": "02.06.00.51"}
 
-    @pytest.mark.asyncio
     async def test_version_unknown_propagates_as_string(self):
         """The wrapper emits literal ``"unknown"`` when it can't parse the
         slicer's --help output. We surface that as-is — it's diagnostic on
@@ -878,7 +863,6 @@ class TestFetchSlicerHealth:
 
         assert result == {"reachable": True, "version": "unknown"}
 
-    @pytest.mark.asyncio
     async def test_non_200_status_is_reachable_but_no_version(self):
         """If the URL responds with a non-200, the host is up but the endpoint
         isn't the expected one — surface reachable=True so the reviewer can
@@ -891,7 +875,6 @@ class TestFetchSlicerHealth:
 
         assert result == {"reachable": True, "version": None}
 
-    @pytest.mark.asyncio
     async def test_malformed_json_returns_reachable_no_version(self):
         from backend.app.api.routes.support import _fetch_slicer_health
 
@@ -901,7 +884,6 @@ class TestFetchSlicerHealth:
 
         assert result == {"reachable": True, "version": None}
 
-    @pytest.mark.asyncio
     async def test_missing_checks_block_returns_no_version(self):
         from backend.app.api.routes.support import _fetch_slicer_health
 
@@ -911,7 +893,6 @@ class TestFetchSlicerHealth:
 
         assert result == {"reachable": True, "version": None}
 
-    @pytest.mark.asyncio
     async def test_connection_error_returns_unreachable(self):
         from backend.app.api.routes.support import _fetch_slicer_health
 
@@ -922,7 +903,6 @@ class TestFetchSlicerHealth:
 
         assert result == {"reachable": False, "version": None}
 
-    @pytest.mark.asyncio
     async def test_strips_trailing_slash_before_appending_health(self):
         """Defensive: URLs entered with trailing slashes in Settings should
         still produce a well-formed /health URL (no double-slash)."""
@@ -958,7 +938,6 @@ class TestCollectSlicerApiInfo:
         ctx.return_value.__aexit__ = AsyncMock(return_value=False)
         return ctx
 
-    @pytest.mark.asyncio
     async def test_disabled_does_not_run_reachability_check(self):
         from backend.app.api.routes.support import _collect_slicer_api_info
 
@@ -979,7 +958,6 @@ class TestCollectSlicerApiInfo:
         assert "bambu_studio_version" not in info
         assert "orcaslicer_version" not in info
 
-    @pytest.mark.asyncio
     async def test_enabled_runs_reachability_check_for_both_urls(self):
         from backend.app.api.routes.support import _collect_slicer_api_info
 
@@ -1012,7 +990,6 @@ class TestCollectSlicerApiInfo:
         assert info["bambu_studio_version"] is None
         assert info["orcaslicer_version"] == "2.3.2"
 
-    @pytest.mark.asyncio
     async def test_env_var_fallback_url_pinged_when_db_setting_empty(self):
         """Regression for the second pass on #support-bundle audit: the
         previous version returned `null` for `bambu_studio_reachable` on every
@@ -1053,7 +1030,6 @@ class TestCollectSlicerApiInfo:
         assert info["bambu_studio_reachable"] is True
         assert info["bambu_studio_version"] == "02.06.00.51"
 
-    @pytest.mark.asyncio
     async def test_reachability_uses_unredacted_url(self):
         """Regression: the collector previously pinged the literal '[REDACTED]'
         from the already-sanitized info["settings"] dict and always returned
@@ -1088,7 +1064,6 @@ class TestCollectSlicerApiInfo:
 class TestCollectAuthInfo:
     """Tests for the OIDC / 2FA / API-key / group bundle block."""
 
-    @pytest.mark.asyncio
     async def test_empty_database_returns_zero_counts_and_empty_list(self):
         from backend.app.api.routes.support import _collect_auth_info
 
@@ -1119,7 +1094,6 @@ class TestCollectAuthInfo:
         assert info["groups_system"] == 0
         assert info["groups_custom"] == 0
 
-    @pytest.mark.asyncio
     async def test_oidc_provider_names_exported_in_cleartext(self):
         """Provider names are login-button labels — public, not a secret. Triage
         for SSO bugs is significantly easier when the provider is identified."""
@@ -1168,7 +1142,6 @@ class TestCollectAuthInfo:
 class TestCollectGitHubBackupInfo:
     """Tests for the GitHub-backup provider/failure-count block."""
 
-    @pytest.mark.asyncio
     async def test_aggregates_providers_and_recent_failures(self):
         from backend.app.api.routes.support import _collect_github_backup_info
 

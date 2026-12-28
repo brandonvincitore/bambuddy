@@ -21,13 +21,9 @@ Pattern mirrors ``services/makerworld.fetch_thumbnail``:
 from __future__ import annotations
 
 import hashlib
-import logging
 from urllib.parse import urlparse
 
 import httpx
-
-logger = logging.getLogger(__name__)
-
 
 _MAX_ICON_BYTES = 1 * 1024 * 1024  # 1 MB
 _FETCH_TIMEOUT_SECONDS = 10.0

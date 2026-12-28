@@ -1,6 +1,5 @@
 """Unit tests for REST smart plug service."""
 
-import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -122,7 +121,6 @@ class TestExtractJsonPath:
 
 
 class TestTurnOn:
-    @pytest.mark.asyncio
     async def test_turn_on_success(self, service, mock_plug):
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -132,14 +130,12 @@ class TestTurnOn:
 
         assert result is True
 
-    @pytest.mark.asyncio
     async def test_turn_on_failure(self, service, mock_plug):
         with patch.object(service, "_send_request", new_callable=AsyncMock, return_value=None):
             result = await service.turn_on(mock_plug)
 
         assert result is False
 
-    @pytest.mark.asyncio
     async def test_turn_on_no_url(self, service, mock_plug):
         mock_plug.rest_on_url = None
         result = await service.turn_on(mock_plug)
@@ -147,7 +143,6 @@ class TestTurnOn:
 
 
 class TestTurnOff:
-    @pytest.mark.asyncio
     async def test_turn_off_success(self, service, mock_plug):
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -157,7 +152,6 @@ class TestTurnOff:
 
         assert result is True
 
-    @pytest.mark.asyncio
     async def test_turn_off_no_url(self, service, mock_plug):
         mock_plug.rest_off_url = None
         result = await service.turn_off(mock_plug)
@@ -165,7 +159,6 @@ class TestTurnOff:
 
 
 class TestGetStatus:
-    @pytest.mark.asyncio
     async def test_status_on(self, service, mock_plug):
         mock_response = MagicMock()
         mock_response.json.return_value = {"state": "ON"}
@@ -176,7 +169,6 @@ class TestGetStatus:
         assert result["state"] == "ON"
         assert result["reachable"] is True
 
-    @pytest.mark.asyncio
     async def test_status_off(self, service, mock_plug):
         mock_response = MagicMock()
         mock_response.json.return_value = {"state": "OFF"}
@@ -187,7 +179,6 @@ class TestGetStatus:
         assert result["state"] == "OFF"
         assert result["reachable"] is True
 
-    @pytest.mark.asyncio
     async def test_status_unreachable(self, service, mock_plug):
         with patch.object(service, "_send_request", new_callable=AsyncMock, return_value=None):
             result = await service.get_status(mock_plug)
@@ -195,26 +186,12 @@ class TestGetStatus:
         assert result["state"] is None
         assert result["reachable"] is False
 
-    @pytest.mark.asyncio
     async def test_status_no_url(self, service, mock_plug):
         mock_plug.rest_status_url = None
         result = await service.get_status(mock_plug)
 
         assert result["state"] is None
         assert result["reachable"] is True  # No URL = assume reachable
-
-
-class TestGetEnergy:
-    @pytest.mark.asyncio
-    async def test_energy_with_paths(self, service, mock_plug):
-        mock_response = MagicMock()
-        mock_response.json.return_value = {"power": 42.5, "energy": {"today": 1.23}}
-
-        with patch.object(service, "_send_request", new_callable=AsyncMock, return_value=mock_response):
-            result = await service.get_energy(mock_plug)
-
-        assert result["power"] == 42.5
-        assert result["today"] == 1.23
 
 
 class TestGetEnergyLifetimeCounter:
@@ -228,13 +205,11 @@ class TestGetEnergyLifetimeCounter:
     @pytest.fixture
     def shelly(self, mock_plug):
         mock_plug.rest_power_path = "apower"
-        mock_plug.rest_power_multiplier = 1.0
         mock_plug.rest_energy_path = None  # a Shelly has no notion of "today"
         mock_plug.rest_energy_total_path = "aenergy.total"
         mock_plug.rest_energy_total_multiplier = 0.001  # Wh -> kWh
         return mock_plug
 
-    @pytest.mark.asyncio
     async def test_lifetime_counter_lands_in_total_not_today(self, service, shelly):
         response = MagicMock()
         response.json.return_value = self.SHELLY
@@ -248,16 +223,11 @@ class TestGetEnergyLifetimeCounter:
         # label, which then never reset at midnight.
         assert "today" not in result
 
-    @pytest.mark.asyncio
     async def test_a_plug_reporting_both_counters_keeps_them_apart(self, service, mock_plug):
         """A Tasmota behind a REST bridge exposes Today and Total. Neither may
         overwrite the other.
         """
-        mock_plug.rest_power_path = "power"
-        mock_plug.rest_energy_path = "energy.today"
-        mock_plug.rest_energy_multiplier = 1.0
         mock_plug.rest_energy_total_path = "energy.total"
-        mock_plug.rest_energy_total_multiplier = 1.0
 
         response = MagicMock()
         response.json.return_value = {"power": 42.5, "energy": {"today": 1.23, "total": 987.6}}
@@ -268,7 +238,6 @@ class TestGetEnergyLifetimeCounter:
         assert result["today"] == 1.23
         assert result["total"] == 987.6
 
-    @pytest.mark.asyncio
     async def test_total_path_alone_is_enough_to_read_energy(self, service, mock_plug):
         """No power path, no today path — only the lifetime counter. get_energy
         used to bail out entirely, since its guard only knew about the other two.
@@ -286,7 +255,6 @@ class TestGetEnergyLifetimeCounter:
 
         assert result == {"total": pytest.approx(2.620197)}
 
-    @pytest.mark.asyncio
     async def test_both_counters_share_one_fetch(self, service, shelly):
         """Today and Total ride on the same Shelly response. Reading them must not
         cost two HTTP round-trips against a device on the end of a wifi link.
@@ -301,23 +269,18 @@ class TestGetEnergyLifetimeCounter:
 
         assert send.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_energy_no_status_url_no_separate_urls(self, service, mock_plug):
         """No URLs at all (status=None, power_url=None, energy_url=None) → None."""
         mock_plug.rest_status_url = None
-        mock_plug.rest_power_url = None
-        mock_plug.rest_energy_url = None
         result = await service.get_energy(mock_plug)
         assert result is None
 
-    @pytest.mark.asyncio
     async def test_energy_no_paths(self, service, mock_plug):
         mock_plug.rest_power_path = None
         mock_plug.rest_energy_path = None
         result = await service.get_energy(mock_plug)
         assert result is None
 
-    @pytest.mark.asyncio
     async def test_energy_with_separate_urls(self, service, mock_plug):
         """Power and energy fetched from different URLs."""
         mock_plug.rest_power_url = "http://192.168.1.50:8087/power"
@@ -328,23 +291,18 @@ class TestGetEnergyLifetimeCounter:
         energy_response = MagicMock()
         energy_response.json.return_value = {"energy": {"today": 30947.07}}
 
-        call_count = 0
-
         async def mock_send(url, method="GET", headers=None, body=None):
-            nonlocal call_count
-            call_count += 1
             if "power" in url:
                 return power_response
             return energy_response
 
-        with patch.object(service, "_send_request", side_effect=mock_send):
+        with patch.object(service, "_send_request", side_effect=mock_send) as send:
             result = await service.get_energy(mock_plug)
 
-        assert call_count == 2
+        assert send.await_count == 2
         assert result["power"] == 9.5
         assert result["today"] == 30947.07
 
-    @pytest.mark.asyncio
     async def test_energy_with_multipliers(self, service, mock_plug):
         """Multipliers convert units (e.g., Wh → kWh)."""
         mock_plug.rest_energy_multiplier = 0.001  # Wh → kWh
@@ -358,36 +316,8 @@ class TestGetEnergyLifetimeCounter:
         assert result["power"] == 9.5  # No multiplier (default 1.0)
         assert result["today"] == pytest.approx(30.94707)  # 30947.07 * 0.001
 
-    @pytest.mark.asyncio
-    async def test_energy_separate_url_falls_back_to_status(self, service, mock_plug):
-        """When no separate URL is set, falls back to status URL."""
-        mock_plug.rest_power_url = None
-        mock_plug.rest_energy_url = None
-
-        mock_response = MagicMock()
-        mock_response.json.return_value = {"power": 42.5, "energy": {"today": 1.23}}
-
-        with patch.object(service, "_send_request", new_callable=AsyncMock, return_value=mock_response):
-            result = await service.get_energy(mock_plug)
-
-        assert result["power"] == 42.5
-        assert result["today"] == 1.23
-
-    @pytest.mark.asyncio
-    async def test_energy_no_urls_at_all(self, service, mock_plug):
-        """No status URL and no separate URLs → None."""
-        mock_plug.rest_status_url = None
-        mock_plug.rest_power_url = None
-        mock_plug.rest_energy_url = None
-
-        result = await service.get_energy(mock_plug)
-        assert result is None
-
-    @pytest.mark.asyncio
     async def test_energy_deduplicates_same_url(self, service, mock_plug):
         """When power and energy both fall back to status URL, only one HTTP request is made."""
-        mock_plug.rest_power_url = None
-        mock_plug.rest_energy_url = None
 
         mock_response = MagicMock()
         mock_response.json.return_value = {"power": 42.5, "energy": {"today": 1.23}}
@@ -395,42 +325,38 @@ class TestGetEnergyLifetimeCounter:
         with patch.object(service, "_send_request", new_callable=AsyncMock, return_value=mock_response) as mock_send:
             result = await service.get_energy(mock_plug)
 
-        assert mock_send.call_count == 1
+        mock_send.assert_awaited_once_with(mock_plug.rest_status_url, "GET", {"Authorization": "Bearer test-token"})
         assert result["power"] == 42.5
         assert result["today"] == 1.23
 
 
-class TestTestConnection:
-    @pytest.mark.asyncio
-    async def test_connection_success(self, service):
-        with patch("httpx.AsyncClient") as mock_client_cls:
-            mock_client = AsyncMock()
-            mock_response = MagicMock()
-            mock_response.raise_for_status = MagicMock()
-            mock_client.request = AsyncMock(return_value=mock_response)
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=None)
-            mock_client_cls.return_value = mock_client
+def _client(side_effect=None):
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    if side_effect is None:
+        response = MagicMock()
+        response.raise_for_status = MagicMock()
+        client.request = AsyncMock(return_value=response)
+    else:
+        client.request = AsyncMock(side_effect=side_effect)
+    return client
 
+
+class TestTestConnection:
+    async def test_connection_success(self, service):
+        with patch("httpx.AsyncClient", return_value=_client()):
             result = await service.test_connection("http://192.168.1.50:8080/api")
 
         assert result["success"] is True
 
-    @pytest.mark.asyncio
     async def test_connection_timeout(self, service):
-        with patch("httpx.AsyncClient") as mock_client_cls:
-            mock_client = AsyncMock()
-            mock_client.request = AsyncMock(side_effect=httpx.TimeoutException("timeout"))
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=None)
-            mock_client_cls.return_value = mock_client
-
+        with patch("httpx.AsyncClient", return_value=_client(httpx.TimeoutException("timeout"))):
             result = await service.test_connection("http://192.168.1.50:8080/api")
 
         assert result["success"] is False
         assert "timed out" in result["error"]
 
-    @pytest.mark.asyncio
     async def test_connection_invalid_url(self, service):
         """127.0.0.1 is now permitted (see TestURLValidation), so the rejection
         case here is a target that is out of policy under any topology. The
@@ -456,20 +382,6 @@ class TestLogsKeepCredentialsOut:
         mock_plug.rest_off_url = self.URL
         return mock_plug
 
-    @staticmethod
-    def _client(side_effect=None):
-        client = MagicMock()
-        client.__aenter__ = AsyncMock(return_value=client)
-        client.__aexit__ = AsyncMock(return_value=False)
-        if side_effect is None:
-            response = MagicMock()
-            response.raise_for_status = MagicMock()
-            client.request = AsyncMock(return_value=response)
-        else:
-            client.request = AsyncMock(side_effect=side_effect)
-        return client
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "error",
         [
@@ -486,14 +398,13 @@ class TestLogsKeepCredentialsOut:
     )
     async def test_switching_logs_only_the_host(self, service, plug, caplog, error):
         caplog.set_level("DEBUG", logger="backend.app.services.rest_smart_plug")
-        with patch("httpx.AsyncClient", return_value=self._client(error)):
+        with patch("httpx.AsyncClient", return_value=_client(error)):
             await service.turn_on(plug)
             await service.turn_off(plug)
 
         assert "plug.elsewhere.example:8080" in caplog.text
         assert "-value" not in caplog.text
 
-    @pytest.mark.asyncio
     async def test_a_refused_url_logs_only_the_host(self, service, caplog):
         caplog.set_level("DEBUG", logger="backend.app.services.rest_smart_plug")
 
@@ -502,21 +413,19 @@ class TestLogsKeepCredentialsOut:
         assert "169.254.169.254" in caplog.text
         assert "-value" not in caplog.text
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("delimiter", ["?", "/", "#"])
     async def test_a_login_the_parser_cannot_find_is_hidden_whole(self, service, mock_plug, caplog, delimiter):
         """An unencoded ? / or # in the password ends the host early: the login
         cannot be told apart, so none of the URL is logged."""
         caplog.set_level("DEBUG", logger="backend.app.services.rest_smart_plug")
         mock_plug.rest_on_url = f"http://admin:p{delimiter}w-value@plug.elsewhere.example/x"
-        with patch("httpx.AsyncClient", return_value=self._client(httpx.ConnectError("refused"))):
+        with patch("httpx.AsyncClient", return_value=_client(httpx.ConnectError("refused"))):
             await service.turn_on(mock_plug)
 
         assert "admin" not in caplog.text
         assert "-value" not in caplog.text
         assert "http://<hidden>" in caplog.text
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "url",
         [
@@ -528,20 +437,19 @@ class TestLogsKeepCredentialsOut:
     async def test_an_at_after_the_host_hides_the_url_whole(self, service, mock_plug, caplog, url):
         caplog.set_level("DEBUG", logger="backend.app.services.rest_smart_plug")
         mock_plug.rest_on_url = url
-        with patch("httpx.AsyncClient", return_value=self._client(httpx.ConnectError("refused"))):
+        with patch("httpx.AsyncClient", return_value=_client(httpx.ConnectError("refused"))):
             await service.turn_on(mock_plug)
 
         assert "-value" not in caplog.text
         assert "http://<hidden>" in caplog.text
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "error",
         [httpx.LocalProtocolError("Illegal header value b'Bearer header-value '"), RuntimeError("odd header-value")],
     )
     async def test_an_error_that_may_quote_a_header_is_logged_by_its_type(self, service, mock_plug, caplog, error):
         caplog.set_level("DEBUG", logger="backend.app.services.rest_smart_plug")
-        with patch("httpx.AsyncClient", return_value=self._client(error)):
+        with patch("httpx.AsyncClient", return_value=_client(error)):
             await service.turn_on(mock_plug)
 
         assert "-value" not in caplog.text

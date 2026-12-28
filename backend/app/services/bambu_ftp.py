@@ -17,11 +17,16 @@ from enum import Enum
 from ftplib import FTP, FTP_TLS  # nosec B402
 from io import BytesIO
 from pathlib import Path
-from typing import TypeVar
+from typing import Protocol, TypeVar
 
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+
+class _CancellationFlag(Protocol):
+    def is_set(self) -> bool: ...
+
 
 # Every FTP call below is blocking ftplib work handed to a thread. They used to
 # run on asyncio's *default* executor, which is sized min(32, cpu_count + 4) —
@@ -98,9 +103,8 @@ def _download_extension(size: int | None, base_timeout: float, ceiling: float = 
     fails on schedule. Zero, too, once the base deadline is already the more
     generous of the two: this only ever lengthens a deadline.
 
-    ``ceiling`` caps the whole deadline. It defaults to the 300 s print start
-    can afford while it holds a database session; a caller that holds none and
-    has its own budget (the printer file browser) passes that instead.
+    ``ceiling`` caps the whole deadline. It defaults to the 300 s print-start
+    budget; callers with their own budget, such as the file browser, can override it.
     """
     if not size or size <= 0:
         return 0.0
@@ -126,7 +130,7 @@ _DOWNLOAD_GATE_WAIT_SECONDS = 30.0
 _DOWNLOAD_UNWIND_SECONDS = 30.0
 
 
-def _discard_worker_outcome(worker: asyncio.Future) -> None:
+def _discard_worker_outcome(worker: asyncio.Future, *, log_failure: bool = True) -> None:
     """Read a shielded worker's result so asyncio does not complain about it.
 
     ``asyncio.wait_for`` cancels the shield, not the executor thread behind it,
@@ -143,7 +147,7 @@ def _discard_worker_outcome(worker: asyncio.Future) -> None:
         if fut.cancelled():
             return
         exc = fut.exception()
-        if exc is not None:
+        if log_failure and exc is not None:
             logger.debug("FTP path-walk worker failed after its caller gave up: %s", exc)
 
     if worker.done():
@@ -160,8 +164,12 @@ _download_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, 
 )
 
 
-def _download_lock(loop: asyncio.AbstractEventLoop, ip_address: str) -> asyncio.Lock:
-    per_loop = _download_locks.setdefault(loop, {})
+def _printer_transfer_lock(
+    locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]],
+    loop: asyncio.AbstractEventLoop,
+    ip_address: str,
+) -> asyncio.Lock:
+    per_loop = locks.setdefault(loop, {})
     lock = per_loop.get(ip_address)
     if lock is None:
         lock = asyncio.Lock()
@@ -188,7 +196,7 @@ async def _serialized_download(ip_address: str, what: str, *, enabled: bool = Tr
         yield False
         return
     loop = asyncio.get_event_loop()
-    lock = _download_lock(loop, ip_address)
+    lock = _printer_transfer_lock(_download_locks, loop, ip_address)
     started = loop.time()
     held = False
     try:
@@ -246,8 +254,7 @@ class DownloadDeadlineExceeded(Exception):
     Never retried, for the reason ``UploadCancelled`` is not (#2529): the
     deadline was already stretched to fit the file at a floor rate no working
     link falls below, so another attempt would spend another full deadline
-    reaching the same conclusion -- and ``on_print_start`` spends it holding a
-    pooled database connection. Raised instead of returning False so
+    reaching the same conclusion. Raised instead of returning False so
     ``with_ftp_retry`` can tell this apart from an ordinary failed attempt
     (#2957); callers that do not retry see it through their existing handlers,
     which is why the archive flow advances to its next candidate path.
@@ -337,10 +344,8 @@ class DeleteResult(Enum):
 # the cover and timelapse scans run their own sweeps on top. That is where
 # those thousands of failures come from — one wedged printer, hammered.
 #
-# Five minutes is short enough that a power-cycled printer is picked up on the
-# next print (and any successful connect clears the gate immediately), long
-# enough that a wedged one is contacted twice an hour instead of hundreds of
-# times a minute.
+# The five-minute gate suppresses repeat handshakes until it expires or
+# is explicitly cleared.
 _HANDSHAKE_COOLOFF_SECONDS = 300.0
 
 # A printer whose file service accepted a connection and then went silent --
@@ -531,7 +536,6 @@ class ImplicitFTP_TLS(FTP_TLS):
 
     def __init__(self, *args, skip_session_reuse: bool = False, cap_tls_v1_2: bool = False, **kwargs):
         super().__init__(*args, **kwargs)
-        self._sock = None
         self.skip_session_reuse = skip_session_reuse
         self.ssl_context = ssl.create_default_context()
         self.ssl_context.check_hostname = False
@@ -1000,7 +1004,7 @@ class BambuFTPClient:
         self,
         remote_path: str,
         expected_size: int | None = None,
-        cancel_event: threading.Event | None = None,
+        cancel_event: _CancellationFlag | None = None,
         size_callback: Callable[[int], None] | None = None,
         report_missing: bool = False,
     ) -> bytes | None:
@@ -1029,10 +1033,7 @@ class BambuFTPClient:
         if size_callback is not None:
             # Only a hint for the deadline: a SIZE refusal (missing command, a
             # file still being written) is left to RETR to judge.
-            try:
-                server_size = self._ftp.size(remote_path)
-            except (OSError, ftplib.Error):
-                server_size = None
+            server_size = self.get_file_size(remote_path)
             if server_size is not None and server_size > 0:
                 size_callback(server_size)
 
@@ -1049,8 +1050,6 @@ class BambuFTPClient:
         try:
             self._ftp.retrbinary(f"RETR {remote_path}", _write)
             data = buffer.getvalue()
-        except DownloadCancelled:
-            raise
         except ftplib.error_perm as exc:
             if report_missing and str(exc).startswith("550"):
                 raise FileNotOnPrinterError(f"{remote_path}: {exc}") from exc
@@ -1078,7 +1077,7 @@ class BambuFTPClient:
         *,
         expected_size: int | None = None,
         max_bytes: int | None = None,
-        cancel_event: threading.Event | None = None,
+        cancel_event: _CancellationFlag | None = None,
         min_free_bytes: int | None = None,
         size_callback: Callable[[int], None] | None = None,
     ) -> bool:
@@ -1099,10 +1098,7 @@ class BambuFTPClient:
             # trustworthy than a browser round-tripped listing hint. Some
             # firmware does not implement SIZE, so retain expected_size as a
             # compatibility fallback when the command is unavailable.
-            try:
-                server_size = self._ftp.size(remote_path)
-            except (OSError, ftplib.Error):
-                server_size = None
+            server_size = self.get_file_size(remote_path)
             authoritative_size = server_size if server_size is not None and server_size >= 0 else expected_size
             if max_bytes is not None and authoritative_size is not None and authoritative_size > max_bytes:
                 raise DownloadLimitExceeded(remote_path)
@@ -1495,39 +1491,30 @@ class BambuFTPClient:
                     result["free_bytes"] = int(parts[1])
         except (OSError, ftplib.Error) as e:
             logger.debug("AVBL command not supported: %s", e)
-            # Try STAT command as fallback
-            try:
-                response = self._ftp.sendcmd("STAT")
-                logger.debug("STAT response: %s", response)
-            except (OSError, ftplib.Error):
-                pass  # Both AVBL and STAT unsupported; storage info will rely on directory scan
 
         # Calculate used space by listing root directories
-        try:
-            total_used = 0
-            dirs_to_scan = ["/cache", "/timelapse", "/model", "/data", "/data/Metadata", "/"]
+        total_used = 0
+        dirs_to_scan = ["/cache", "/timelapse", "/model", "/data", "/data/Metadata", "/"]
 
-            for dir_path in dirs_to_scan:
-                try:
-                    self._ftp.cwd(dir_path)
-                    items = []
-                    self._ftp.retrlines("LIST", items.append)
+        for dir_path in dirs_to_scan:
+            try:
+                self._ftp.cwd(dir_path)
+                items = []
+                self._ftp.retrlines("LIST", items.append)
 
-                    for item in items:
-                        parts = item.split()
-                        if len(parts) >= 5 and not item.startswith("d"):
-                            try:
-                                total_used += int(parts[4])
-                            except ValueError:
-                                pass  # Skip entries with non-numeric size fields
-                except (OSError, ftplib.Error):
-                    pass  # Directory may not exist on this printer model; skip it
+                for item in items:
+                    parts = item.split()
+                    if len(parts) >= 5 and not item.startswith("d"):
+                        try:
+                            total_used += int(parts[4])
+                        except ValueError:
+                            pass  # Skip entries with non-numeric size fields
+            except (OSError, ftplib.Error):
+                pass  # Directory may not exist on this printer model; skip it
 
-            result["used_bytes"] = total_used
-        except (OSError, ftplib.Error):
-            pass  # Storage scan failed; return whatever info was collected above
+        result["used_bytes"] = total_used
 
-        return result if result else None
+        return result
 
 
 def _size_on_new_connection(client: BambuFTPClient, remote_path: str) -> int | None:
@@ -1571,49 +1558,44 @@ def describe_upload_failure(failure: FtpFailure | None) -> str:
     than picking a plausible cause. A wrong instruction costs more than a
     vague one: it sends someone to work on hardware that is fine.
     """
-    if failure is None:
-        return (
-            "Could not upload the file to the printer. See the server log for the reason — "
-            "it records what the printer's file service said."
-        )
-
-    if failure.kind is FtpFailureKind.STORAGE:
-        return (
-            f"The printer refused to store the file ({failure.code or 'storage error'}). Check that its SD card "
-            "or USB drive is inserted, has space free, and is formatted FAT32 or exFAT."
-        )
-    if failure.kind is FtpFailureKind.SESSIONS:
-        return (
-            "The printer refused the connection: it has no file-transfer sessions left for Bambuddy "
-            "(421 too many connections). Printers have been seen to keep this state until they are "
-            "restarted, so if it does not clear within a few minutes, restart the printer."
-        )
-    if failure.kind is FtpFailureKind.HANDSHAKE:
-        return (
-            "The printer's file service answered, but not with TLS, so no file could be sent to it. "
-            "Its SD card is not involved. This usually clears by itself; if it does not, power-cycling "
-            "the printer has not been found to help either, so please report it."
-        )
-    if failure.kind is FtpFailureKind.COOLOFF:
-        return (
-            "Bambuddy is holding off from this printer's file service after a recent failed TLS handshake, "
-            "so the file was not sent. This clears on its own within a few minutes."
-        )
-    if failure.kind is FtpFailureKind.AUTH:
-        return (
-            "The printer refused the file transfer connection. If the printer's access code changed, "
-            "update it on Bambuddy's Printers page."
-        )
-    if failure.kind is FtpFailureKind.TIMEOUT:
-        return (
-            "The printer's file service did not respond in time, so the file was not sent. "
-            "Check that the printer is on the network and reachable."
-        )
-    if failure.kind is FtpFailureKind.NOT_FOUND:
-        return (
-            "The printer rejected the upload path (550). See the server log — this is a Bambuddy-side "
-            "problem, not something to fix on the printer."
-        )
+    if failure is not None:
+        if failure.kind is FtpFailureKind.STORAGE:
+            return (
+                f"The printer refused to store the file ({failure.code or 'storage error'}). Check that its SD card "
+                "or USB drive is inserted, has space free, and is formatted FAT32 or exFAT."
+            )
+        if failure.kind is FtpFailureKind.SESSIONS:
+            return (
+                "The printer refused the connection: it has no file-transfer sessions left for Bambuddy "
+                "(421 too many connections). Printers have been seen to keep this state until they are "
+                "restarted, so if it does not clear within a few minutes, restart the printer."
+            )
+        if failure.kind is FtpFailureKind.HANDSHAKE:
+            return (
+                "The printer's file service answered, but not with TLS, so no file could be sent to it. "
+                "Its SD card is not involved. This usually clears by itself; if it does not, power-cycling "
+                "the printer has not been found to help either, so please report it."
+            )
+        if failure.kind is FtpFailureKind.COOLOFF:
+            return (
+                "Bambuddy is holding off from this printer's file service after a recent failed TLS handshake, "
+                "so the file was not sent. This clears on its own within a few minutes."
+            )
+        if failure.kind is FtpFailureKind.AUTH:
+            return (
+                "The printer refused the file transfer connection. If the printer's access code changed, "
+                "update it on Bambuddy's Printers page."
+            )
+        if failure.kind is FtpFailureKind.TIMEOUT:
+            return (
+                "The printer's file service did not respond in time, so the file was not sent. "
+                "Check that the printer is on the network and reachable."
+            )
+        if failure.kind is FtpFailureKind.NOT_FOUND:
+            return (
+                "The printer rejected the upload path (550). See the server log — this is a Bambuddy-side "
+                "problem, not something to fix on the printer."
+            )
     return (
         "Could not upload the file to the printer. See the server log for the reason — "
         "it records what the printer's file service said."
@@ -1779,15 +1761,8 @@ async def download_file_async(
     loop = asyncio.get_event_loop()
     is_a1 = printer_model in BambuFTPClient.A1_MODELS if printer_model else False
 
-    # Per-attempt completion state: asyncio.wait_for cannot cancel
-    # run_in_executor threads, so on timeout the executor may still complete
-    # the download after we stop waiting. The thread flips `success` to True
-    # ONLY after the file is fully written — a post-timeout check lets us
-    # salvage the download without mistaking an in-progress partial write
-    # for a completed one. Each attempt gets its own dict and event so a
-    # zombie from an earlier attempt can't flip the flag for a later one.
-    # The event is set in `_download`'s finally block so the post-timeout
-    # path can wait for genuine thread completion instead of a fixed sleep.
+    # Keep each attempt's completion state independent: only a fully written
+    # file can be salvaged after the deadline (#1014).
 
     class _CombinedCancelEvent:
         def __init__(self, attempt_event: threading.Event):
@@ -1799,47 +1774,42 @@ async def download_file_async(
     def _download(
         force_prot_c: bool,
         completion: dict,
-        done: threading.Event,
         attempt_cancel: threading.Event,
     ) -> bool:
         mode_str = "prot_c" if force_prot_c else "prot_p"
-        try:
-            combined_cancel = _CombinedCancelEvent(attempt_cancel)
-            if combined_cancel.is_set():
-                raise DownloadCancelled(remote_path)
-            client = BambuFTPClient(
-                ip_address,
-                access_code,
-                timeout=socket_timeout,
-                printer_model=printer_model,
-                force_prot_c=force_prot_c,
-            )
-            if client.connect():
-                try:
-                    result = client.download_to_file(
-                        remote_path,
-                        local_path,
-                        expected_size=expected_size,
-                        max_bytes=max_bytes,
-                        cancel_event=combined_cancel,
-                        min_free_bytes=min_free_bytes,
-                        size_callback=lambda n: completion.__setitem__("size", n),
-                    )
-                    if result:
-                        BambuFTPClient.cache_mode(ip_address, mode_str)
-                        completion["success"] = True
-                    return result
-                finally:
-                    client.disconnect()
-            return False
-        finally:
-            done.set()
+        combined_cancel = _CombinedCancelEvent(attempt_cancel)
+        if combined_cancel.is_set():
+            raise DownloadCancelled(remote_path)
+        client = BambuFTPClient(
+            ip_address,
+            access_code,
+            timeout=socket_timeout,
+            printer_model=printer_model,
+            force_prot_c=force_prot_c,
+        )
+        if client.connect():
+            try:
+                result = client.download_to_file(
+                    remote_path,
+                    local_path,
+                    expected_size=expected_size,
+                    max_bytes=max_bytes,
+                    cancel_event=combined_cancel,
+                    min_free_bytes=min_free_bytes,
+                    size_callback=lambda n: completion.__setitem__("size", n),
+                )
+                if result:
+                    BambuFTPClient.cache_mode(ip_address, mode_str)
+                    completion["success"] = True
+                return result
+            finally:
+                client.disconnect()
+        return False
 
     async def _run(force_prot_c: bool) -> bool:
         completion = {"success": False}
-        done = threading.Event()
         attempt_cancel = threading.Event()
-        worker = loop.run_in_executor(_ftp_executor, _download, force_prot_c, completion, done, attempt_cancel)
+        worker = loop.run_in_executor(_ftp_executor, _download, force_prot_c, completion, attempt_cancel)
         # What this attempt was actually allowed, for the log lines below: the
         # size-derived extension moves it after the fact.
         allowed = timeout
@@ -1877,38 +1847,19 @@ async def download_file_async(
                 pass
             raise
         except TimeoutError:
-            # Slow WiFi links commonly overshoot ftp_timeout by 10–30 s without
-            # actually being stuck, so starting attempt 2 now would just contend
-            # with the still-progressing RETR on attempt 1 and produce the
-            # zombie-write race reported in #1014 (file landed on disk minutes
-            # after the retry loop had already given up). Wait for the worker
-            # thread to genuinely finish — capped at 30 s so a truly stuck
-            # connection can't stall a whole attempt indefinitely, with a 0.5 s
-            # floor so artificially small test timeouts still give zombies a
-            # realistic window to finish.
-            grace = max(min(timeout, 30.0), 0.5)
-            # Deliberately the DEFAULT executor, not `_ftp_executor`: this thread
-            # blocks waiting on `_download`, which is itself an `_ftp_executor`
-            # worker. Parking waiters in the same bounded pool as the workers they
-            # wait for is how you build a deadlock — with enough concurrent
-            # timeouts the waiters would occupy every slot and the downloads they
-            # are waiting for could never be scheduled.
+            # Signal cancellation and let the worker unwind before retrying or
+            # returning. A slow connection can still be writing the staging file
+            # until its socket times out (#1014).
             attempt_cancel.set()
-            await loop.run_in_executor(None, done.wait, grace)
-            # Wait for the thread either way. If the grace period was enough it
-            # returns at once; if it was not, the blocking socket still has to
-            # reach its own timeout, and returning before it does would let the
-            # caller unlink a file the executor is still writing.
             try:
                 await asyncio.shield(worker)
             except (DownloadCancelled, OSError, ftplib.Error):
                 pass
             if completion["success"] and local_path.exists() and local_path.stat().st_size > 0:
                 logger.info(
-                    "FTP download wait_for timed out after %ss for %s, but thread completed within %ss grace (%s bytes) — salvaging",
+                    "FTP download hit its %ss deadline for %s, but the worker finished (%s bytes) — salvaging",
                     allowed,
                     remote_path,
-                    grace,
                     local_path.stat().st_size,
                 )
                 return True
@@ -1917,18 +1868,12 @@ async def download_file_async(
                 # size needs. Retrying spends that again to learn the same
                 # thing, so say so rather than reporting an ordinary miss.
                 logger.warning(
-                    "FTP download of %s did not finish inside the %ss its size bought it (plus %ss grace)",
+                    "FTP download of %s did not finish within its size-adjusted %ss deadline",
                     remote_path,
                     allowed,
-                    grace,
                 )
                 raise DownloadDeadlineExceeded(remote_path)
-            logger.warning(
-                "FTP download timed out after %ss (plus %ss grace) for %s",
-                allowed,
-                grace,
-                remote_path,
-            )
+            logger.warning("FTP download timed out after %ss for %s", allowed, remote_path)
             return False
 
     # Check if we have a cached mode for this printer
@@ -2099,15 +2044,6 @@ _upload_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, as
 )
 
 
-def _upload_lock(loop: asyncio.AbstractEventLoop, ip_address: str) -> asyncio.Lock:
-    per_loop = _upload_locks.setdefault(loop, {})
-    lock = per_loop.get(ip_address)
-    if lock is None:
-        lock = asyncio.Lock()
-        per_loop[ip_address] = lock
-    return lock
-
-
 async def upload_file_async(
     ip_address: str,
     access_code: str,
@@ -2229,7 +2165,7 @@ async def upload_file_async(
                     remote_path,
                     _UPLOAD_CANCEL_GRACE,
                 )
-                fut.add_done_callback(_swallow_future_result)
+                _discard_worker_outcome(fut, log_failure=False)
             except Exception as e:
                 logger.warning("FTP upload of %s errored while cancelling: %s", remote_path, e)
             # Raise rather than return False: a deadline expiry means the link
@@ -2242,7 +2178,7 @@ async def upload_file_async(
                 f"(link sustained less than {_UPLOAD_FLOOR_BYTES_PER_SEC // 1024} KB/s)"
             ) from None
 
-    async with _upload_lock(loop, ip_address):
+    async with _printer_transfer_lock(_upload_locks, loop, ip_address):
         # Check if we have a cached mode for this printer
         cached_mode = BambuFTPClient._mode_cache.get(ip_address)
 
@@ -2260,12 +2196,6 @@ async def upload_file_async(
             return await _attempt(True)
 
         return False
-
-
-def _swallow_future_result(fut: asyncio.Future) -> None:
-    """Retrieve a future's exception so asyncio doesn't log it as unhandled."""
-    if not fut.cancelled():
-        fut.exception()
 
 
 async def list_files_async(
@@ -2495,9 +2425,8 @@ async def download_file_bytes_async(
     A deadline that fitted the file's size raises
     :class:`DownloadDeadlineExceeded`, which ``with_ftp_retry`` does not retry.
     """
-    # Unlike ``_download_extension`` there is no 300 s ceiling here: that one
-    # exists because ``on_print_start`` holds a DB session across its 3MF hunt.
-    # Every caller that passes a size releases its session before the transfer.
+    # The 300 s ceiling in _download_extension bounds the print-start wait.
+    # This path lets the transfer budget scale with the expected file size.
     if expected_size and expected_size > 0:
         timeout = max(timeout, expected_size / _DOWNLOAD_FLOOR_BYTES_PER_SEC)
     loop = asyncio.get_event_loop()

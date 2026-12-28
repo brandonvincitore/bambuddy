@@ -35,7 +35,6 @@ from backend.app.services.label_printers.brother_ql import (
     _printer_lock,
     _StatusReader,
     _test_image,
-    build_job,
     build_page,
     fit_to_tape,
     job_timeout_s,
@@ -173,7 +172,7 @@ class TestPackBits:
 
 class TestBuildJob:
     def test_command_sequence_compressed_50mm(self):
-        job = build_job([make_image("50", 10)], "50", cut=True, compress=True)
+        job = prepare_job([make_image("50", 10)], "50", cut=True, compress=True).data
         assert job.startswith(b"\x00" * 400 + b"\x1b@" + b"\x1bia\x01")
         body = job[400 + 2 + 4 :]
         # ESC i z: flags, continuous (0x0A), 50 mm, length 0, 10 lines LE, first page.
@@ -182,23 +181,23 @@ class TestBuildJob:
         assert job.endswith(b"\x1a")
 
     def test_raster_lines_compressed_blank(self):
-        job = build_job([make_image("50", 3)], "50")
+        job = prepare_job([make_image("50", 3)], "50").data
         # A blank line: "g" 00, length 2, packbits(90 x 00) = A7 00.
         assert job.count(b"g\x00\x02\xa7\x00") == 3
 
     def test_uncompressed_has_no_compression_command_and_full_lines(self):
-        job = build_job([make_image("50", 3)], "50", compress=False)
+        job = prepare_job([make_image("50", 3)], "50", compress=False).data
         assert b"M\x02" not in job
         assert job.count(b"g\x00\x5a" + b"\x00" * 90) == 3
 
     def test_no_cut(self):
-        job = build_job([make_image("50", 3)], "50", cut=False)
+        job = prepare_job([make_image("50", 3)], "50", cut=False).data
         assert b"\x1biM\x00" in job
         assert b"\x1biA" not in job
         assert b"\x1biK\x00" in job
 
     def test_every_page_is_a_complete_job_like_brother_ql(self):
-        job = build_job([make_image("50", 3), make_image("50", 5)], "50", compress=False)
+        job = prepare_job([make_image("50", 3), make_image("50", 5)], "50", compress=False).data
         assert job.count(b"\x1biz") == 2
         pages = job.split(b"\x1biz")[1:]
         for page, lines in zip(pages, (3, 5), strict=True):
@@ -210,18 +209,18 @@ class TestBuildJob:
         assert len(page_ends(job)) == 2
 
     def test_62mm_media_width(self):
-        job = build_job([make_image("62", 2)], "62")
+        job = prepare_job([make_image("62", 2)], "62").data
         assert b"\x1biz\xce\x0a\x3e\x00\x02\x00\x00\x00\x00\x00" in job
 
     def test_nothing_to_print(self):
         with pytest.raises(ValueError):
-            build_job([], "50")
+            prepare_job([], "50")
 
     def test_decoded_lines_match_rasterize(self):
         image = make_image("50", 4)
         image.putpixel((5, 2), 0)
         expected = rasterize(image, "50")
-        job = build_job([image], "50", compress=True)
+        job = prepare_job([image], "50", compress=True).data
         lines, i = [], job.index(b"M\x02") + 2
         while job[i : i + 2] == b"g\x00":
             n = job[i + 2]
@@ -331,7 +330,7 @@ def config(port: int, tape: str = "50") -> LabelPrinterConfig:
     return LabelPrinterConfig(type="brother_ql", host="127.0.0.1", port=port, model="QL-820NWB", tape=tape)
 
 
-JOB = build_job([make_image("50", 3)], "50")
+JOB = prepare_job([make_image("50", 3)], "50").data
 
 
 class TestSend:

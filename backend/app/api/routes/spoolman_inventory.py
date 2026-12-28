@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 
@@ -53,7 +54,7 @@ from backend.app.models.spool_filament_preset import SpoolmanFilamentPreset
 from backend.app.models.spool_usage_history import SpoolUsageHistory
 from backend.app.models.spoolman_k_profile import SpoolmanKProfile
 from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
-from backend.app.models.supplier import SpoolmanSpoolSupplier, Supplier
+from backend.app.models.supplier import SpoolmanSpoolSupplier
 from backend.app.models.threedfp_spool_link import ThreeDfpSpoolLink
 from backend.app.models.user import User
 from backend.app.schemas.spool import SpoolFilamentPresetBase, SpoolKProfileBase, naive_utc
@@ -67,6 +68,7 @@ from backend.app.schemas.spoolman import (
 )
 from backend.app.schemas.supplier import SpoolSupplierLinkInput
 from backend.app.services import filament_profile_default as profile_defaults
+from backend.app.services.bambu_mqtt import KProfile, PrinterState
 from backend.app.services.location_service import (
     enrich_spool_dicts_with_location_id,
     maybe_sync_spoolman_locations,
@@ -85,7 +87,7 @@ from backend.app.services.slot_filament_weight import (
     tray_tags,
     weight_handled,
 )
-from backend.app.services.slot_nozzle import resolve_slot_nozzle
+from backend.app.services.slot_nozzle import SlotNozzle, resolve_slot_nozzle
 from backend.app.services.spool_filament_preset import forget_spoolman_spool_own_preset, resolve_spoolman_preset
 from backend.app.services.spoolman import (
     SpoolmanClient,
@@ -117,11 +119,6 @@ router = APIRouter(prefix="/spoolman/inventory", tags=["spoolman-inventory"])
 # every request.  A failed check clears the cache immediately.
 _health_check_cache: dict[str, float] = {}
 _HEALTH_CHECK_TTL = 30.0  # seconds
-
-
-def _tag_cleared(val: str | None) -> bool:
-    """Return True when a PATCH field explicitly removes a tag (null)."""
-    return val is None
 
 
 async def _clear_stale_tag_links(
@@ -330,6 +327,18 @@ def _raise_if_partial_failure(spools: list[dict], results: list, operation: str)
         )
 
 
+async def _update_spool_tares(client: SpoolmanClient, spools: list[dict], weight: float | None, operation: str) -> None:
+    async with _translate_spoolman_errors():
+        updates = (
+            client.update_spool_full(spool_id=spool["id"], clear_spool_weight=True)
+            if weight is None
+            else client.update_spool_full(spool_id=spool["id"], spool_weight=weight)
+            for spool in spools
+        )
+        results = await asyncio.gather(*updates, return_exceptions=True)
+    _raise_if_partial_failure(spools, results, operation)
+
+
 async def _apply_price_if_set(client: SpoolmanClient, spool: dict, cost_per_kg: float | None) -> tuple[dict, list[str]]:
     """Patch the spool price; return (updated_spool, warnings).
 
@@ -426,7 +435,10 @@ class SpoolmanInventoryCreate(BaseModel):
         # material is required only when the caller has not pre-selected a Spoolman filament
         if self.spoolman_filament_id is None and not self.material:
             raise ValueError("material is required when spoolman_filament_id is not provided")
-        if self.weight_used > self.label_weight:
+        # A selected catalog entry may be larger than the 1 kg form default.
+        # _resolve_create_weights validates it against the actual size.
+        uses_catalog_size = self.spoolman_filament_id is not None and "label_weight" not in self.model_fields_set
+        if not uses_catalog_size and self.weight_used > self.label_weight:
             raise ValueError("weight_used must not exceed label_weight")
         return self
 
@@ -591,6 +603,14 @@ async def list_spools(
     return mapped
 
 
+def _map_spool_or_502(spool: dict, spool_id: int) -> MappedSpoolFields:
+    try:
+        return _map_spoolman_spool(spool)
+    except ValueError as exc:
+        logger.warning("Malformed Spoolman spool (id=%r): %s", spool_id, exc)
+        raise HTTPException(status_code=502, detail="Spoolman returned malformed spool data") from exc
+
+
 @router.get("/spools/{spool_id}")
 async def get_spool(
     spool_id: int = Path(..., gt=0),
@@ -601,11 +621,7 @@ async def get_spool(
     client = await _get_client(db)
     async with _translate_spoolman_errors():
         spool = await client.get_spool(spool_id)
-    try:
-        mapped = _map_spoolman_spool(spool)
-    except ValueError as exc:
-        logger.warning("Malformed Spoolman spool (id=%r): %s", spool_id, exc)
-        raise HTTPException(status_code=502, detail="Spoolman returned malformed spool data") from exc
+    mapped = _map_spool_or_502(spool, spool_id)
 
     kp_result = await db.execute(select(SpoolmanKProfile).where(SpoolmanKProfile.spoolman_spool_id == spool_id))
     mapped["k_profiles"] = [_k_profile_to_dict(kp) for kp in kp_result.scalars().all()]
@@ -642,6 +658,29 @@ async def _resolve_filament_id(data: SpoolmanInventoryCreate, client: SpoolmanCl
             label_weight=data.label_weight,
             color_name=data.color_name,
         )
+
+
+async def _resolve_create_weights(
+    data: SpoolmanInventoryCreate, client: SpoolmanClient, filament_id: int
+) -> tuple[float | None, float | None]:
+    """Return initial and remaining weights for the Spoolman create request."""
+    if "label_weight" in data.model_fields_set:
+        return float(data.label_weight), data.label_weight - data.weight_used
+    # Spoolman can inherit the catalog size and start a full spool without either field.
+    if data.weight_used == 0:
+        return None, None
+
+    async with _translate_spoolman_errors():
+        try:
+            filament = await client.get_filament(filament_id)
+        except SpoolmanNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=f"Filament {filament_id} not found in Spoolman") from exc
+    catalog_weight = spoolman_net_weight({"filament": filament})
+    if catalog_weight is None or catalog_weight <= 0:
+        raise HTTPException(status_code=422, detail="label_weight is required when the Spoolman filament has no weight")
+    if data.weight_used > catalog_weight:
+        raise HTTPException(status_code=422, detail="weight_used must not exceed the Spoolman filament weight")
+    return None, catalog_weight - data.weight_used
 
 
 async def _resolve_create_default(
@@ -718,16 +757,7 @@ async def _finish_created_spool(
     return spool
 
 
-@router.post("/spools")
-async def create_spool(
-    data: SpoolmanInventoryCreate,
-    db: AsyncSession = Depends(get_db, scope="function"),
-    _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
-) -> dict:
-    """Create a new spool in Spoolman, auto-creating vendor and filament as needed."""
-    client = await _get_client(db)
-    filament_id = await _resolve_filament_id(data, client)
-
+async def _resolve_create_location(db: AsyncSession, data: SpoolmanInventoryCreate) -> str | None:
     storage_location = data.storage_location
     if "location_id" in data.model_fields_set or "storage_location" in data.model_fields_set:
         try:
@@ -739,20 +769,44 @@ async def create_spool(
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return storage_location
 
-    remaining = max(0.0, data.label_weight - data.weight_used)
+
+async def _create_spool_in_spoolman(
+    client: SpoolmanClient,
+    data: SpoolmanInventoryCreate,
+    filament_id: int,
+    storage_location: str | None,
+    initial_weight: float | None,
+    remaining_weight: float | None,
+) -> dict:
+    return await client.create_spool(
+        filament_id=filament_id,
+        remaining_weight=remaining_weight,
+        comment=data.note or None,
+        location=storage_location or None,
+        spool_weight=(data.core_weight if "core_weight" in data.model_fields_set else None),
+        initial_weight=initial_weight,
+    )
+
+
+@router.post("/spools")
+async def create_spool(
+    data: SpoolmanInventoryCreate,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
+) -> dict:
+    """Create a new spool in Spoolman, auto-creating vendor and filament as needed."""
+    client = await _get_client(db)
+    filament_id = await _resolve_filament_id(data, client)
+
+    storage_location = await _resolve_create_location(db, data)
+
+    initial_weight, remaining_weight = await _resolve_create_weights(data, client, filament_id)
     try:
         async with _translate_spoolman_errors():
-            spool = await client.create_spool(
-                filament_id=filament_id,
-                remaining_weight=remaining,
-                comment=data.note or None,
-                location=storage_location or None,
-                spool_weight=(data.core_weight if "core_weight" in data.model_fields_set else None),
-                # Only a label weight the caller gave: left off, Spoolman uses
-                # the filament's weight, which is the right size for a caller
-                # that didn't say (#3194).
-                initial_weight=(float(data.label_weight) if "label_weight" in data.model_fields_set else None),
+            spool = await _create_spool_in_spoolman(
+                client, data, filament_id, storage_location, initial_weight, remaining_weight
             )
     except HTTPException as exc:
         if exc.status_code == 404 and data.spoolman_filament_id is not None:
@@ -783,29 +837,11 @@ async def bulk_create_spools(
     client = await _get_client(db)
     data = payload.spool
 
-    try:
-        filament_id = await _resolve_filament_id(data, client)
-    except HTTPException as exc:
-        if exc.status_code == 404 and data.spoolman_filament_id is not None:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Filament {data.spoolman_filament_id} not found in Spoolman",
-            ) from exc
-        raise
+    filament_id = await _resolve_filament_id(data, client)
 
-    storage_location = data.storage_location
-    if "location_id" in data.model_fields_set or "storage_location" in data.model_fields_set:
-        try:
-            storage_location, _ = await resolve_spoolman_location_string(
-                db,
-                location_id=data.location_id,
-                storage_location=data.storage_location,
-                fields_set=set(data.model_fields_set),
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    storage_location = await _resolve_create_location(db, data)
 
-    remaining = max(0.0, data.label_weight - data.weight_used)
+    initial_weight, remaining_weight = await _resolve_create_weights(data, client, filament_id)
     created: list[dict] = []
     failures: list[str] = []
     # Every copy is the same product: one lookup for the batch, on the first.
@@ -813,16 +849,8 @@ async def bulk_create_spools(
     resolved_default = False
     for _ in range(payload.quantity):
         try:
-            spool = await client.create_spool(
-                filament_id=filament_id,
-                remaining_weight=remaining,
-                comment=data.note or None,
-                location=storage_location or None,
-                spool_weight=(data.core_weight if "core_weight" in data.model_fields_set else None),
-                # Only a label weight the caller gave: left off, Spoolman uses
-                # the filament's weight, which is the right size for a caller
-                # that didn't say (#3194).
-                initial_weight=(float(data.label_weight) if "label_weight" in data.model_fields_set else None),
+            spool = await _create_spool_in_spoolman(
+                client, data, filament_id, storage_location, initial_weight, remaining_weight
             )
         except (SpoolmanUnavailableError, SpoolmanClientError, SpoolmanNotFoundError) as exc:
             logger.warning("Bulk spool creation: one spool failed: %s", exc)
@@ -1044,8 +1072,8 @@ async def update_spool(
     # set outside Bambuddy are preserved.
     tag_nulled = (
         ("tag_uid" in data.model_fields_set or "tray_uuid" in data.model_fields_set)
-        and _tag_cleared(data.tag_uid)
-        and _tag_cleared(data.tray_uuid)
+        and data.tag_uid is None
+        and data.tray_uuid is None
     )
 
     # Serialise tag-clear + PATCH under the per-spool extra lock to prevent a
@@ -1224,11 +1252,7 @@ async def archive_spool(
     await db.commit()
     await ws_manager.broadcast({"type": "inventory_changed"})
     await _announce_freed_slots(freed)
-    try:
-        mapped = _map_spoolman_spool(spool)
-    except ValueError as exc:
-        logger.warning("Malformed Spoolman spool (id=%r): %s", spool_id, exc)
-        raise HTTPException(status_code=502, detail="Spoolman returned malformed spool data") from exc
+    mapped = _map_spool_or_502(spool, spool_id)
     return mapped
 
 
@@ -1242,11 +1266,7 @@ async def restore_spool(
     client = await _get_client(db)
     async with _translate_spoolman_errors():
         spool = await client.set_spool_archived(spool_id, archived=False)
-    try:
-        mapped = _map_spoolman_spool(spool)
-    except ValueError as exc:
-        logger.warning("Malformed Spoolman spool (id=%r): %s", spool_id, exc)
-        raise HTTPException(status_code=502, detail="Spoolman returned malformed spool data") from exc
+    mapped = _map_spool_or_502(spool, spool_id)
     await ws_manager.broadcast({"type": "inventory_changed"})
     return mapped
 
@@ -1274,11 +1294,7 @@ async def reset_spool_consumed_counter(
     client = await _get_client(db)
     async with _translate_spoolman_errors():
         spool = await client.reset_spool_consumed_counter(spool_id)
-    try:
-        mapped = _map_spoolman_spool(spool)
-    except ValueError as exc:
-        logger.warning("Malformed Spoolman spool (id=%r): %s", spool_id, exc)
-        raise HTTPException(status_code=502, detail="Spoolman returned malformed spool data") from exc
+    mapped = _map_spool_or_502(spool, spool_id)
     await ws_manager.broadcast({"type": "inventory_changed"})
     return mapped
 
@@ -1685,7 +1701,6 @@ async def get_all_spoolman_slot_assignments(
     slots = list(result.scalars().all())
 
     # Build (printer_id, ams_id) -> ams_serial map from live printer states.
-    # Same pattern as inventory.py:765-806 for the local /assignments endpoint.
     printer_ids = {s.printer_id for s in slots}
     serial_map: dict[tuple[int, int], str] = {}
     all_statuses = printer_manager.get_all_statuses()
@@ -1945,6 +1960,53 @@ def _live_slot_tray(state, ams_id: int, tray_id: int) -> dict:
     return {}
 
 
+def _match_spoolman_k_profiles(
+    kp_rows: Sequence[SpoolmanKProfile], slot_nozzle: SlotNozzle, state: PrinterState | None
+) -> tuple[SpoolmanKProfile | None, KProfile | None]:
+    """Find a stored calibration for the slot and its live printer entry."""
+    slot_extruder = slot_nozzle.extruder
+    nozzle_diameter = slot_nozzle.diameter
+    # A compatible stored profile is a fallback if the AMS-extruder mapping shifted.
+    matching_kp = None
+    for kp in kp_rows:
+        if kp.nozzle_diameter != nozzle_diameter or kp.cali_idx is None:
+            continue
+        if not slot_nozzle.applies(kp):
+            continue
+        if slot_extruder is not None and kp.extruder == slot_extruder:
+            matching_kp = kp
+            break
+        if matching_kp is None:
+            matching_kp = kp
+
+    # The printer's calibration entry supplies the authoritative filament ID.
+    printer_kp = None
+    if matching_kp and state and state.kprofiles:
+        for pkp in state.kprofiles:
+            if pkp.slot_id == matching_kp.cali_idx and pkp.nozzle_diameter == nozzle_diameter:
+                printer_kp = pkp
+                break
+    return matching_kp, printer_kp
+
+
+def _spoolman_k_profile_filament_ids(
+    matching_kp: SpoolmanKProfile | None, printer_kp: KProfile | None, tray_info_idx: str, setting_id: str
+) -> tuple[str, str]:
+    # Both MQTT commands must reference the calibration's preset. The slicer
+    # rejects PFUS cloud-user presets in tray_info_idx.
+    if printer_kp and printer_kp.filament_id:
+        if not printer_kp.filament_id.startswith("PFUS"):
+            tray_info_idx = printer_kp.filament_id
+        if printer_kp.setting_id:
+            setting_id = printer_kp.setting_id
+    elif matching_kp and matching_kp.setting_id:
+        derived = normalize_slicer_filament(matching_kp.setting_id)[0]
+        if derived and not derived.startswith("PFUS"):
+            tray_info_idx = derived
+        setting_id = matching_kp.setting_id
+    return tray_info_idx, setting_id
+
+
 async def apply_spoolman_spool_to_slot(
     db: AsyncSession,
     *,
@@ -2106,64 +2168,16 @@ async def apply_spoolman_spool_to_slot(
     temp_min = mapped.get("nozzle_temp_min") or temp_defaults[0]
     temp_max = temp_defaults[1]
 
-    # Pull printer state from printer_manager. The previous
-    # `mqtt_client.printer_state` access via hasattr always returned
-    # None (the attribute is `state`, not `printer_state`), so the
-    # K-profile cascade silently skipped state.kprofiles, defaulted
-    # nozzle_diameter to 0.4, and left slot_extruder unset.
-    slot_extruder = slot_nozzle.extruder
+    matching_kp, printer_kp = _match_spoolman_k_profiles(kp_rows, slot_nozzle, state)
+    if matching_kp and state and state.kprofiles and printer_kp is None:
+        logger.warning(
+            "Spoolman assign: cali_idx=%d not present in printer's calibration table — stored kp may be stale.",
+            matching_kp.cali_idx,
+        )
 
-    # Prefer exact extruder match, fall back to extruder-agnostic kp
-    # for the same nozzle. Hard-skipping on mismatch silently dropped
-    # valid stored profiles when the AMS-extruder mapping had shifted.
-    exact_kp = None
-    fallback_kp = None
-    for kp in kp_rows:
-        if kp.nozzle_diameter != nozzle_diameter or kp.cali_idx is None:
-            continue
-        if not slot_nozzle.applies(kp):
-            continue
-        if slot_extruder is not None and kp.extruder is not None and kp.extruder == slot_extruder:
-            exact_kp = kp
-            break
-        if fallback_kp is None:
-            fallback_kp = kp
-    matching_kp = exact_kp or fallback_kp
-
-    # Resolve the printer-side calibration entry by cali_idx so we
-    # know the authoritative filament_id (the printer indexes its
-    # calibration table by filament_id, not setting_id).
-    printer_kp = None
-    if matching_kp and state and state.kprofiles:
-        for pkp in state.kprofiles:
-            if pkp.slot_id == matching_kp.cali_idx and pkp.nozzle_diameter == nozzle_diameter:
-                printer_kp = pkp
-                break
-        if printer_kp is None:
-            logger.warning(
-                "Spoolman assign: cali_idx=%d not present in printer's calibration table — stored kp may be stale.",
-                matching_kp.cali_idx,
-            )
-
-    # Realign the slot's filament context (tray_info_idx + setting_id)
-    # to the kp's calibration context. Without this, ams_filament_setting
-    # declares the slot under generic PLA while extrusion_cali_sel points
-    # the cali_idx at a different preset — the printer can't link them
-    # and falls back to the default profile. P-prefix local presets are
-    # valid for tray_info_idx; PFUS-prefix cloud-user presets are not
-    # (the slicer rejects them).
-    effective_tray_info_idx = tray_info_idx
-    effective_setting_id = setting_id
-    if printer_kp and printer_kp.filament_id:
-        if not printer_kp.filament_id.startswith("PFUS"):
-            effective_tray_info_idx = printer_kp.filament_id
-        if printer_kp.setting_id:
-            effective_setting_id = printer_kp.setting_id
-    elif matching_kp and matching_kp.setting_id:
-        derived = normalize_slicer_filament(matching_kp.setting_id)[0]
-        if derived and not derived.startswith("PFUS"):
-            effective_tray_info_idx = derived
-        effective_setting_id = matching_kp.setting_id
+    effective_tray_info_idx, effective_setting_id = _spoolman_k_profile_filament_ids(
+        matching_kp, printer_kp, tray_info_idx, setting_id
+    )
     if effective_tray_info_idx != tray_info_idx or effective_setting_id != setting_id:
         logger.info(
             "Spoolman assign: realigning tray_info_idx %r → %r, setting_id %r → %r (kp_id=%s, source=%s)",
@@ -2392,7 +2406,6 @@ async def unassign_spoolman_slot(
     except HTTPException as exc:
         if exc.status_code != 404:
             raise
-        # Spool no longer exists in Spoolman; unassignment still succeeded.
         return {"id": spoolman_spool_id}
 
 
@@ -2539,18 +2552,9 @@ async def save_spoolman_filament_presets(
     async with _translate_spoolman_errors():
         await client.get_spool(spool_id)
 
-    # Same as the internal route: reject a duplicated (model, diameter) before
-    # touching the stored rows, so a bad payload cannot clear what it fails to
-    # replace.
-    seen: set[tuple[str, str]] = set()
-    for preset in presets:
-        key = (preset.printer_model, preset.nozzle_diameter)
-        if key in seen:
-            raise HTTPException(
-                422,
-                f"Duplicate override for model {preset.printer_model!r} nozzle {preset.nozzle_diameter or 'any'!r}",
-            )
-        seen.add(key)
+    from backend.app.api.routes.inventory import _validate_unique_filament_presets
+
+    _validate_unique_filament_presets(presets)
 
     saved: list[SpoolmanFilamentPreset] = []
     try:
@@ -2679,43 +2683,19 @@ async def patch_spoolman_filament(
                 if old_weight is not None:
                     spools_to_fix = [s for s in affected_spools if s.get("spool_weight") is None]
                     if spools_to_fix:
-                        async with _translate_spoolman_errors():
-                            results = await asyncio.gather(
-                                *(
-                                    client.update_spool_full(spool_id=s["id"], spool_weight=old_weight)
-                                    for s in spools_to_fix
-                                ),
-                                return_exceptions=True,
-                            )
-                        _raise_if_partial_failure(spools_to_fix, results, "spool_weight stamp (option A)")
+                        await _update_spool_tares(client, spools_to_fix, old_weight, "spool_weight stamp (option A)")
             else:
                 new_weight = body.spool_weight
                 if new_weight is not None:
                     # Stamp the new weight onto every spool of this filament type so
                     # each spool carries the value explicitly rather than inheriting.
-                    async with _translate_spoolman_errors():
-                        results = await asyncio.gather(
-                            *(
-                                client.update_spool_full(spool_id=s["id"], spool_weight=new_weight)
-                                for s in affected_spools
-                            ),
-                            return_exceptions=True,
-                        )
-                    _raise_if_partial_failure(affected_spools, results, "spool_weight stamp (option B)")
+                    await _update_spool_tares(client, affected_spools, new_weight, "spool_weight stamp (option B)")
                 else:
                     # Filament weight is being cleared — remove any per-spool override
                     # so spools fall back to the vendor's empty_spool_weight, or 250 g.
                     spools_to_clear = [s for s in affected_spools if s.get("spool_weight") is not None]
                     if spools_to_clear:
-                        async with _translate_spoolman_errors():
-                            results = await asyncio.gather(
-                                *(
-                                    client.update_spool_full(spool_id=s["id"], clear_spool_weight=True)
-                                    for s in spools_to_clear
-                                ),
-                                return_exceptions=True,
-                            )
-                        _raise_if_partial_failure(spools_to_clear, results, "spool_weight clear (option B null)")
+                        await _update_spool_tares(client, spools_to_clear, None, "spool_weight clear (option B null)")
 
     normalized = _normalize_filament(updated)
     if normalized is None:
@@ -2902,16 +2882,9 @@ async def save_spoolman_spool_suppliers(
     async with _translate_spoolman_errors():
         await client.get_spool(spool_id)
 
-    supplier_ids = [link.supplier_id for link in links]
-    if len(set(supplier_ids)) != len(supplier_ids):
-        raise HTTPException(400, "Duplicate supplier in assignment list")
-    if sum(1 for link in links if link.is_purchase_source) > 1:
-        raise HTTPException(400, "Only one assignment can be the purchase source")
-    if supplier_ids:
-        found = await db.execute(select(Supplier.id).where(Supplier.id.in_(supplier_ids)))
-        missing = set(supplier_ids) - {row[0] for row in found.all()}
-        if missing:
-            raise HTTPException(404, f"Supplier(s) not found: {sorted(missing)}")
+    from backend.app.api.routes.inventory import _validate_spool_supplier_links
+
+    await _validate_spool_supplier_links(db, links)
 
     await db.execute(delete(SpoolmanSpoolSupplier).where(SpoolmanSpoolSupplier.spoolman_spool_id == spool_id))
     saved: list[SpoolmanSpoolSupplier] = []

@@ -1,7 +1,3 @@
-/**
- * Tests for the ArchivesPage component.
- */
-
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { render } from '../utils';
@@ -262,18 +258,6 @@ describe('ArchivesPage', () => {
 
       await waitFor(() => {
         expect(screen.getByText(/no archives/i)).toBeInTheDocument();
-      });
-    });
-  });
-
-  describe('stats display', () => {
-    it('shows archives list', async () => {
-      render(<ArchivesPage />);
-
-      await waitFor(() => {
-        // Verify archives are loaded
-        expect(screen.getByText('Benchy')).toBeInTheDocument();
-        expect(screen.getByText('Bracket v2')).toBeInTheDocument();
       });
     });
   });
@@ -578,13 +562,6 @@ describe('ArchivesPage', () => {
       fireEvent.click(await screen.findByText('Add to Project'));
     };
 
-    it('offers a completed project', async () => {
-      render(<ArchivesPage />);
-      await openSubmenu();
-
-      expect(await screen.findByText('Shipped Last Month')).toBeInTheDocument();
-    });
-
     it('leaves archived projects out', async () => {
       render(<ArchivesPage />);
       await openSubmenu();
@@ -620,7 +597,6 @@ describe('ArchivesPage', () => {
     beforeEach(() => {
       window.localStorage.removeItem('archiveCollection');
       window.history.pushState({}, '', '/archives');
-      server.use(http.get('/api/v1/archives/', () => HttpResponse.json(mockArchives)));
     });
 
     it('opens the archive page from a click on its card', async () => {

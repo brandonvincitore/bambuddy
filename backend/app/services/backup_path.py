@@ -81,79 +81,47 @@ def classify_backup_dir_error(exc: OSError, backup_dir: Path) -> dict:
     detail = str(exc)
     unit = systemd_unit_name()
 
+    def diagnosis(code: str, message: str, remedy: str | None = None) -> dict:
+        return {
+            "writable": False,
+            "path": str(backup_dir),
+            "code": code,
+            "detail": detail,
+            "remedy": remedy,
+            "message": message,
+        }
+
     if exc.errno == errno.EROFS:
         if unit:
-            return {
-                "writable": False,
-                "path": str(backup_dir),
-                "code": "sandboxed",
-                "detail": detail,
-                "remedy": _systemd_remedy(unit, backup_dir),
-                "message": (
+            return diagnosis(
+                "sandboxed",
+                (
                     f"{backup_dir} is read-only for the Bambuddy service. Its systemd unit runs with "
                     "ProtectSystem=strict, which makes every path outside the install, data and log "
                     f"directories read-only — add ReadWritePaths={backup_dir} to a drop-in "
                     f"(sudo systemctl edit {unit}) and restart. If the path is on a network share, also "
                     "confirm the share itself is not mounted read-only."
                 ),
-            }
-        return {
-            "writable": False,
-            "path": str(backup_dir),
-            "code": "read_only",
-            "detail": detail,
-            "remedy": None,
-            "message": f"{backup_dir} is on a read-only filesystem.",
-        }
+                remedy=_systemd_remedy(unit, backup_dir),
+            )
+        return diagnosis("read_only", f"{backup_dir} is on a read-only filesystem.")
 
     if exc.errno in (errno.EACCES, errno.EPERM):
-        return {
-            "writable": False,
-            "path": str(backup_dir),
-            "code": "permission_denied",
-            "detail": detail,
-            "remedy": None,
-            "message": f"Bambuddy is not allowed to write to {backup_dir}. Check the directory's owner and mode.",
-        }
+        return diagnosis(
+            "permission_denied",
+            f"Bambuddy is not allowed to write to {backup_dir}. Check the directory's owner and mode.",
+        )
 
     if exc.errno == errno.ENOSPC:
-        return {
-            "writable": False,
-            "path": str(backup_dir),
-            "code": "no_space",
-            "detail": detail,
-            "remedy": None,
-            "message": f"No space left on the filesystem holding {backup_dir}.",
-        }
+        return diagnosis("no_space", f"No space left on the filesystem holding {backup_dir}.")
 
     if exc.errno in (errno.ENOTDIR, errno.EEXIST):
-        return {
-            "writable": False,
-            "path": str(backup_dir),
-            "code": "not_a_directory",
-            "detail": detail,
-            "remedy": None,
-            "message": f"{backup_dir} exists but is not a directory.",
-        }
+        return diagnosis("not_a_directory", f"{backup_dir} exists but is not a directory.")
 
     if exc.errno == errno.ENOENT:
-        return {
-            "writable": False,
-            "path": str(backup_dir),
-            "code": "missing",
-            "detail": detail,
-            "remedy": None,
-            "message": f"{backup_dir} does not exist and could not be created.",
-        }
+        return diagnosis("missing", f"{backup_dir} does not exist and could not be created.")
 
-    return {
-        "writable": False,
-        "path": str(backup_dir),
-        "code": "error",
-        "detail": detail,
-        "remedy": None,
-        "message": f"Bambuddy cannot write to {backup_dir}: {exc}",
-    }
+    return diagnosis("error", f"Bambuddy cannot write to {backup_dir}: {exc}")
 
 
 def _is_container_ephemeral(backup_dir: Path) -> bool:

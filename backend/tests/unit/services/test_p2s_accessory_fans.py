@@ -72,10 +72,6 @@ class TestLeftAuxFanParsing:
     def test_defaults_to_none(self, mqtt_client):
         assert mqtt_client.state.left_aux_fan_speed is None
 
-    def test_parses_left_aux_running(self, mqtt_client):
-        mqtt_client._update_state(_airduct_device(P2S_PARTS_LEFT_AUX_80))
-        assert mqtt_client.state.left_aux_fan_speed == 80
-
     def test_parses_left_aux_off(self, mqtt_client):
         mqtt_client._update_state(_airduct_device(P2S_PARTS_LEFT_AUX_OFF))
         assert mqtt_client.state.left_aux_fan_speed == 0
@@ -93,12 +89,6 @@ class TestLeftAuxFanParsing:
         parts = [p for p in P2S_PARTS_LEFT_AUX_80 if p["id"] != 160]
         mqtt_client._update_state(_airduct_device(parts))
         assert mqtt_client.state.left_aux_fan_speed is None
-
-    def test_diff_push_without_device_preserves_value(self, mqtt_client):
-        """P-series diff pushes omit device.airduct — value must survive."""
-        mqtt_client._update_state(_airduct_device(P2S_PARTS_LEFT_AUX_80))
-        mqtt_client._update_state({"nozzle_temper": 250.0})
-        assert mqtt_client.state.left_aux_fan_speed == 80
 
     def test_state_clamped_to_0_100(self, mqtt_client):
         parts = [{"func": 5, "id": 160, "range": 6553600, "state": 250, "tar_state": 0}]
@@ -163,11 +153,6 @@ class TestExhaustFanPresence:
     def test_defaults_to_false(self, mqtt_client):
         assert mqtt_client.state.exhaust_fan_present is False
 
-    def test_present_when_part_3_reported(self, mqtt_client):
-        # Full P2S parts list includes id 48 (>>4 = 3).
-        mqtt_client._update_state(_airduct_device(P2S_PARTS_LEFT_AUX_80))
-        assert mqtt_client.state.exhaust_fan_present is True
-
     def test_absent_when_part_3_missing(self, mqtt_client):
         mqtt_client.state.exhaust_fan_present = True  # previously seen
         parts = [p for p in P2S_PARTS_LEFT_AUX_80 if p["id"] != 48]
@@ -185,9 +170,11 @@ class TestExhaustFanPresence:
         assert mqtt_client.state.left_aux_fan_speed is None
 
     def test_diff_push_without_device_preserves_value(self, mqtt_client):
+        """P-series diff pushes omit device.airduct, so both fields must survive."""
         mqtt_client._update_state(_airduct_device(P2S_PARTS_LEFT_AUX_80))
         mqtt_client._update_state({"nozzle_temper": 250.0})
         assert mqtt_client.state.exhaust_fan_present is True
+        assert mqtt_client.state.left_aux_fan_speed == 80
 
 
 class TestPartialPartsFrames:
@@ -206,20 +193,18 @@ class TestPartialPartsFrames:
     P2S+kit 1,2,3 / X2D 1,2,3,10 / H2C,H2D,H2S 1,2,3,6).
     """
 
-    def test_partial_frame_does_not_retract_the_left_aux_fan(self, mqtt_client):
+    def test_partial_frame_does_not_retract_accessory_fans(self, mqtt_client):
         mqtt_client._update_state(_airduct_device(P2S_PARTS_LEFT_AUX_80))
         assert mqtt_client.state.left_aux_fan_speed == 80
+        assert mqtt_client.state.exhaust_fan_present is True
 
-        # Only the part cooling fan changed — the frame says nothing about the
-        # left aux fan, which is not the same as saying it is gone.
+        # Only the part-cooling fan changed. This frame carries no
+        # information about either accessory fan.
         mqtt_client._update_state(
             _airduct_device([{"func": 0, "id": 16, "range": 6553600, "state": 70, "tar_state": 70}])
         )
 
         assert mqtt_client.state.left_aux_fan_speed == 80
-
-    def test_partial_frame_does_not_retract_the_exhaust_fan(self, mqtt_client):
-        mqtt_client._update_state(_airduct_device(P2S_PARTS_LEFT_AUX_80))
         assert mqtt_client.state.exhaust_fan_present is True
 
         mqtt_client._update_state(
@@ -364,8 +349,6 @@ class TestExhaustLabelModelListsAgree:
     def _frontend_models(self) -> set[str]:
         import re
         from pathlib import Path
-
-        import pytest
 
         # Walk up rather than hard-coding a parent depth, so the test survives
         # the file being moved and works whatever directory pytest runs from.

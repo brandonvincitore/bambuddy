@@ -113,12 +113,3 @@ export interface LibraryFilePlatesResponse extends EmbeddedPresets {
   /** The project defines a mixed-color filament on some plate (#3919). */
   has_mixed_filaments?: boolean;
 }
-
-export interface ViewerPlateSelectionState {
-  selected_plate_id: number | null;
-}
-
-export interface PlateAssignment {
-  object_id: string;
-  plate_id: number | null;
-}

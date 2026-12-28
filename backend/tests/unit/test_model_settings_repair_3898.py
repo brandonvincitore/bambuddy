@@ -53,17 +53,13 @@ def _values(root, key: str) -> list[str]:
 
 
 class TestRepairModelSettingsXml:
-    def test_the_reported_file_did_not_parse(self):
+    def test_repair_preserves_quoted_and_unquoted_values(self):
         with pytest.raises(ET.ParseError):
             ET.fromstring(BROKEN)
 
-    def test_the_quotes_become_part_of_the_value(self):
         root = ET.fromstring(repair_model_settings_xml(BROKEN))
         assert _values(root, "compatible_printers") == ['"Bambu Lab H3C 0.4 nozzle"']
         assert _values(root, "print_extruder_variant") == ['"Direct Drive Standard";"Direct Drive High Flow"']
-
-    def test_values_without_quotes_are_kept(self):
-        root = ET.fromstring(repair_model_settings_xml(BROKEN))
         assert _values(root, "compatible_printers_condition") == [""]
         assert _values(root, "plater_name") == ["Logo Ver."]
         assert _values(root, "name") == ["Fensterbank.stl"]

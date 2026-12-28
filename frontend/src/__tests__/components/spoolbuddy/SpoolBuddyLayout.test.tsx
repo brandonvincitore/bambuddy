@@ -1,7 +1,3 @@
-/**
- * Tests for SpoolBuddyLayout component:
- * - Renders without crashing
- */
 
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, act } from '@testing-library/react';
@@ -38,22 +34,6 @@ vi.mock('../../../api/client', () => ({
 vi.mock('../../../utils/date', () => ({
   formatTimeOnly: () => '12:00',
 }));
-
-vi.mock('lucide-react', () => {
-  const Stub = (props: Record<string, unknown>) => <span {...props} />;
-  return {
-    WifiOff: (props: Record<string, unknown>) => <span data-testid="wifi-off" {...props} />,
-    // ToastProvider, brought in by SpoolBuddyLayout's useToast(), imports these.
-    AlertCircle: Stub,
-    CheckCircle: Stub,
-    ChevronDown: Stub,
-    ChevronUp: Stub,
-    Info: Stub,
-    Loader2: Stub,
-    X: Stub,
-    XCircle: Stub,
-  };
-});
 
 vi.mock('../../../components/VirtualKeyboard', () => ({
   VirtualKeyboard: () => <div data-testid="virtual-keyboard" />,
@@ -106,11 +86,6 @@ describe('SpoolBuddyLayout', () => {
     expect(screen.queryByText('spoolbuddy.status.lookupFailed')).toBeNull();
     expect(screen.getByText('SpoolBuddy device disconnected')).toBeDefined();
     vi.useRealTimers();
-  });
-
-  it('renders without crashing', () => {
-    const { container } = renderLayout();
-    expect(container.firstChild).not.toBeNull();
   });
 
   it('renders the top bar with logo', () => {

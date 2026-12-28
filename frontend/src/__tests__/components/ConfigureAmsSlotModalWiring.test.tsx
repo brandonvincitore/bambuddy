@@ -25,7 +25,6 @@ vi.mock('../../api/client', () => ({
     getBuiltinFilaments: vi.fn(),
     orcaCloudListProfiles: vi.fn(),
     orcaCloudGetProfile: vi.fn(),
-    searchColors: vi.fn(),
     getColorCatalog: vi.fn(),
     resetAmsSlot: vi.fn(),
     getPrinterStatus: vi.fn().mockResolvedValue({}),
@@ -56,16 +55,11 @@ function confirmDialog(): HTMLElement {
 describe('ConfigureAmsSlotModal reset wiring', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    Element.prototype.scrollIntoView = vi.fn();
-    mocked.getPrinterStatus.mockResolvedValue({});
-    mocked.getSettings.mockResolvedValue({});
-    mocked.getSlicerPrinterModels.mockResolvedValue({});
     mocked.getCloudSettings.mockResolvedValue({ filament: [] });
     mocked.getKProfiles.mockResolvedValue({ profiles: [] });
     mocked.getLocalPresets.mockResolvedValue({ filament: [] });
     mocked.orcaCloudListProfiles.mockResolvedValue({ filament: [], printer: [], process: [] });
     mocked.getBuiltinFilaments.mockResolvedValue([]);
-    mocked.searchColors.mockResolvedValue([]);
     mocked.getColorCatalog.mockResolvedValue([]);
     mocked.resetAmsSlot.mockResolvedValue({ success: true, message: 'ok' });
   });

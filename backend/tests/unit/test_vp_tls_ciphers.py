@@ -80,9 +80,10 @@ class TestBindServerTlsCiphers:
 class TestTlsProxyServerCiphers:
     """Slicer-facing side of proxy mode — was not patched by the #620 fix."""
 
-    def test_create_server_ssl_context_offers_plain_rsa_aes_gcm(self, tmp_path):
+    @pytest.fixture
+    def proxy(self, tmp_path):
         cert_path, key_path = _cert_pair(tmp_path)
-        proxy = TLSProxy(
+        return TLSProxy(
             name="Bind-TLS",
             listen_port=3002,
             target_host="127.0.0.1",
@@ -93,23 +94,13 @@ class TestTlsProxyServerCiphers:
             on_disconnect=lambda cid: None,
             bind_address="127.0.0.1",
         )
+
+    def test_create_server_ssl_context_offers_plain_rsa_aes_gcm(self, proxy):
         ctx = proxy._create_server_ssl_context()
         _assert_required_ciphers(ctx, "tcp_proxy._create_server_ssl_context")
 
-    def test_create_client_ssl_context_still_offers_plain_rsa_aes_gcm(self, tmp_path):
+    def test_create_client_ssl_context_still_offers_plain_rsa_aes_gcm(self, proxy):
         """The original #620 fix must remain in place."""
-        cert_path, key_path = _cert_pair(tmp_path)
-        proxy = TLSProxy(
-            name="Bind-TLS",
-            listen_port=3002,
-            target_host="127.0.0.1",
-            target_port=3002,
-            server_cert_path=str(cert_path),
-            server_key_path=str(key_path),
-            on_connect=lambda cid: None,
-            on_disconnect=lambda cid: None,
-            bind_address="127.0.0.1",
-        )
         ctx = proxy._create_client_ssl_context()
         _assert_required_ciphers(ctx, "tcp_proxy._create_client_ssl_context")
 
@@ -118,7 +109,6 @@ class TestMqttServerTlsCiphers:
     """MQTT server builds its SSLContext inline in start(); intercept the
     ``asyncio.start_server`` call so the test doesn't actually bind a port."""
 
-    @pytest.mark.asyncio
     async def test_start_configures_plain_rsa_aes_gcm(self, tmp_path):
         cert_path, key_path = _cert_pair(tmp_path)
         server = SimpleMQTTServer(
@@ -161,7 +151,6 @@ class TestMqttServerTlsCiphers:
 class TestFtpServerTlsCiphers:
     """FTP server builds its SSLContext inline in start()."""
 
-    @pytest.mark.asyncio
     async def test_start_configures_plain_rsa_aes_gcm(self, tmp_path):
         cert_path, key_path = _cert_pair(tmp_path)
         upload_dir = tmp_path / "uploads"

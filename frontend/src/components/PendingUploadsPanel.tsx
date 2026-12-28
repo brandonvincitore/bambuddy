@@ -104,7 +104,6 @@ function PendingUploadItem({
           </div>
         </div>
 
-        {/* Discard Confirmation Modal */}
         {showDiscardConfirm && (
           <ConfirmModal
             title={t('pendingUploads.discardUpload')}
@@ -176,7 +175,6 @@ export function PendingUploadsPanel() {
   const [archivingIds, setArchivingIds] = useState<Set<number>>(new Set());
   const [discardingIds, setDiscardingIds] = useState<Set<number>>(new Set());
 
-  // Fetch pending uploads
   const { data: uploads, isLoading: uploadsLoading } = useQuery({
     queryKey: ['pending-uploads'],
     queryFn: pendingUploadsApi.list,
@@ -216,7 +214,6 @@ export function PendingUploadsPanel() {
     },
   });
 
-  // Discard mutation
   const discardMutation = useMutation({
     mutationFn: (id: number) => pendingUploadsApi.discard(id),
     onMutate: (id) => {
@@ -238,7 +235,6 @@ export function PendingUploadsPanel() {
     },
   });
 
-  // Approve all
   const archiveAllMutation = useMutation({
     mutationFn: pendingUploadsApi.archiveAll,
     onSuccess: (data) => {
@@ -257,7 +253,6 @@ export function PendingUploadsPanel() {
     },
   });
 
-  // Discard all mutation
   const discardAllMutation = useMutation({
     mutationFn: pendingUploadsApi.discardAll,
     onSuccess: (data) => {
@@ -350,7 +345,6 @@ export function PendingUploadsPanel() {
         </CardContent>
       </Card>
 
-      {/* Archive All Confirmation */}
       {showArchiveAllConfirm && (
         <ConfirmModal
           title={t('pendingUploads.addAllUploads')}
@@ -364,7 +358,6 @@ export function PendingUploadsPanel() {
         />
       )}
 
-      {/* Discard All Confirmation */}
       {showDiscardAllConfirm && (
         <ConfirmModal
           title={t('pendingUploads.discardAllUploads')}

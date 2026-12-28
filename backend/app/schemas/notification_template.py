@@ -4,35 +4,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from backend.app.core.compat import StrEnum
 from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
-
-
-class EventType(StrEnum):
-    """Supported notification event types."""
-
-    PRINT_START = "print_start"
-    PRINT_COMPLETE = "print_complete"
-    PRINT_FAILED = "print_failed"
-    PRINT_STOPPED = "print_stopped"
-    PRINT_PROGRESS = "print_progress"
-    PRINT_MISSING_SPOOL_ASSIGNMENT = "print_missing_spool_assignment"
-    BILLING_CHARGE_FAILED = "billing_charge_failed"
-    FILAMENT_OUT_OF_STOCK = "filament_out_of_stock"
-    PRINTER_OFFLINE = "printer_offline"
-    PRINTER_ERROR = "printer_error"
-    AI_FAILURE_DETECTION = "ai_failure_detection"
-    FILAMENT_LOW = "filament_low"
-    MAINTENANCE_DUE = "maintenance_due"
-    AMS_HUMIDITY_HIGH = "ams_humidity_high"
-    AMS_TEMPERATURE_HIGH = "ams_temperature_high"
-    AMS_DRYING_COMPLETE = "ams_drying_complete"
-    AMS_DRYING_SUSPENDED = "ams_drying_suspended"
-    AMS_DRYING_NOT_HEATING = "ams_drying_not_heating"
-    BED_COOLED = "bed_cooled"
-    HA_SENSOR_ALERT = "ha_sensor_alert"
-    TEST = "test"
-
 
 # Available variables for each event type
 EVENT_VARIABLES: dict[str, list[str]] = {

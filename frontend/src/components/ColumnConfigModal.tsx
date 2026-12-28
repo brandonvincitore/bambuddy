@@ -98,7 +98,6 @@ export function ColumnConfigModal({ isOpen, onClose, columns, defaultColumns, on
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" onClick={onClose}>
       <Card className="w-full max-w-md max-h-[80vh] flex flex-col" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
         <CardContent className="p-6 flex flex-col min-h-0">
-          {/* Header */}
           <h3 className="text-lg font-semibold text-white mb-2">{t('inventory.configureColumns')}</h3>
           <p className="text-sm text-bambu-gray mb-4">
             {t('inventory.configureColumnsDesc')}
@@ -107,7 +106,6 @@ export function ColumnConfigModal({ isOpen, onClose, columns, defaultColumns, on
             </span>
           </p>
 
-          {/* Column list */}
           <div className="space-y-1 overflow-y-auto flex-1 min-h-0 pr-1">
             {localColumns.map((column, index) => (
               <div
@@ -123,15 +121,12 @@ export function ColumnConfigModal({ isOpen, onClose, columns, defaultColumns, on
                 onDrop={handleDrop}
                 onDragEnd={handleDragEnd}
               >
-                {/* Drag Handle */}
                 <div className="cursor-grab text-bambu-gray/50 hover:text-bambu-gray">
                   <GripVertical className="w-4 h-4" />
                 </div>
 
-                {/* Column Name */}
                 <span className="flex-1 font-medium text-sm text-white">{column.label}</span>
 
-                {/* Move Buttons */}
                 <div className="flex items-center gap-0.5">
                   <button
                     onClick={() => moveColumn(index, index - 1)}
@@ -151,7 +146,6 @@ export function ColumnConfigModal({ isOpen, onClose, columns, defaultColumns, on
                   </button>
                 </div>
 
-                {/* Visibility Toggle */}
                 <button
                   onClick={() => toggleVisibility(index)}
                   className={`p-1.5 rounded transition-colors ${
@@ -167,7 +161,6 @@ export function ColumnConfigModal({ isOpen, onClose, columns, defaultColumns, on
             ))}
           </div>
 
-          {/* Footer */}
           <div className="flex items-center gap-3 mt-4 pt-4 border-t border-bambu-dark-tertiary">
             <Button variant="secondary" onClick={resetToDefaults} className="mr-auto">
               <RotateCcw className="w-4 h-4" />

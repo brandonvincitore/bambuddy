@@ -77,39 +77,29 @@ async def get_print_log(
     """Get the print log."""
     user, can_read_all = auth_result
     query = select(PrintLogEntry)
-    count_query = select(func.count(PrintLogEntry.id))
     if user is not None and not can_read_all:
         query = query.where(PrintLogEntry.created_by_id == user.id)
-        count_query = count_query.where(PrintLogEntry.created_by_id == user.id)
     # Only prints on printers the caller may see (#1727)
     if (clause := printer_scope.where(PrintLogEntry.printer_id)) is not None:
         query = query.where(clause)
-        count_query = count_query.where(clause)
 
     if printer_id is not None:
         query = query.where(PrintLogEntry.printer_id == printer_id)
-        count_query = count_query.where(PrintLogEntry.printer_id == printer_id)
     if created_by_username:
         query = query.where(PrintLogEntry.created_by_username == created_by_username)
-        count_query = count_query.where(PrintLogEntry.created_by_username == created_by_username)
     if status:
         query = query.where(PrintLogEntry.status == status)
-        count_query = count_query.where(PrintLogEntry.status == status)
     if search:
         # The run's note too: it holds the queue job's label, such as an
         # order number (#3847).
         matches = or_(PrintLogEntry.print_name.ilike(f"%{search}%"), PrintLogEntry.notes.ilike(f"%{search}%"))
         query = query.where(matches)
-        count_query = count_query.where(matches)
     if date_from:
         query = query.where(PrintLogEntry.created_at >= date_from)
-        count_query = count_query.where(PrintLogEntry.created_at >= date_from)
     if date_to:
         query = query.where(PrintLogEntry.created_at <= date_to)
-        count_query = count_query.where(PrintLogEntry.created_at <= date_to)
 
-    # Get total count
-    total_result = await db.execute(count_query)
+    total_result = await db.execute(query.with_only_columns(func.count(PrintLogEntry.id)))
     total = total_result.scalar() or 0
 
     # Sorting happens here rather than in the browser because the table is

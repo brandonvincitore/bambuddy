@@ -10,7 +10,7 @@ import type { SlotSpoolIdentity } from '../../api/client';
 import type { PrintSnapshot } from './usePrintSnapshots';
 import { useFilamentMapping } from '../../hooks/useFilamentMapping';
 import { effectivePreferLowest, filamentTypesCompatible, forcedColorsMatch, FTS_INLET_SIDE, normalizeColorForCompare } from '../../utils/amsHelpers';
-import { disambiguateColorNames, getColorName } from '../../utils/colors';
+import { disambiguateColorNames } from '../../utils/colors';
 import { MixedFilamentList } from '../MixedFilamentList';
 import { SlotPicker } from './SlotPicker';
 import { displayHex } from './displayHex';
@@ -176,7 +176,6 @@ export function FilamentMapping({
   // Filaments this file needs that the user's group may not print with
   // (#3522). The server refuses such a job; this says so before submitting.
   // The dialog passes the list its submit check uses, so the two never disagree.
-  const blockedReqNames = blockedFilaments;
   const blockedSlotReason = (f: { type: string; trayInfoIdx?: string }) =>
     t('printModal.filamentBlockedSlot', { filament: filamentName(f.type, f.trayInfoIdx) });
 
@@ -240,7 +239,6 @@ export function FilamentMapping({
   const budgetCheckCost = totalCost * Math.max(1, quantity);
   const isBudgetInsufficient = budgetAvailable != null && budgetCheckCost > budgetAvailable;
   const hasFilamentReqs = filamentReqs?.filaments && filamentReqs.filaments.length > 0;
-  const isDualNozzle = filamentReqs?.filaments?.some((f) => f.nozzle_id != null) ?? false;
 
   // Nozzle rack (#1784). The 3MF names a filament *group* per slot and says
   // which groups need a hotend off the rack; which of the six positions each
@@ -313,7 +311,6 @@ export function FilamentMapping({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ftsInstalled, amsSwitchInlet, filamentComparison]);
 
-  // Don't render if no filament requirements
   if (!hasFilamentReqs) {
     return null;
   }
@@ -327,10 +324,7 @@ export function FilamentMapping({
   const describeRow = (item: typeof filamentComparison[number], idx: number) => {
     const slotId = item.slot_id ?? 0;
     // #1718: same sub-brand + colour resolution as FilamentOverride.
-    // Indexing is safe because ``useFilamentLabels`` mirrors the input
-    // array shape; defensive fallback covers the empty-reqs render
-    // path that shouldn't reach here anyway.
-    const { resolvedName, colorLabel } = filamentLabels[idx] ?? { resolvedName: item.type, colorLabel: getColorName(item.color) };
+    const { resolvedName, colorLabel } = filamentLabels[idx];
     // Both sides of a colour mismatch routinely resolve to the same
     // name -- a slicer's pure blue and a spool's navy are both "Blue" --
     // which made the warning look like it was contradicting itself
@@ -352,9 +346,8 @@ export function FilamentMapping({
     return { resolvedName, requiredColorLabel, loadedColorLabel, waitsForForcedColor };
   };
 
-  // Determine status indicator color
   // A blocked filament outranks every mismatch: Print is disabled for it (#3522).
-  const blocked = blockedReqNames.length > 0 || (inWorkspace && filamentComparison.some(item => item.loaded?.blocked));
+  const blocked = blockedFilaments.length > 0 || (inWorkspace && filamentComparison.some(item => item.loaded?.blocked));
   const statusColor = blocked
     ? '#ef4444' // red
     : hasTypeMismatch
@@ -366,7 +359,6 @@ export function FilamentMapping({
   const handleSlotChange = (slotId: number, value: string) => {
     if (slotId > 0) {
       if (value === '') {
-        // Clear manual override
         const next = { ...manualMappings };
         delete next[slotId];
         onManualMappingChange(next);
@@ -497,10 +489,10 @@ export function FilamentMapping({
 
       {/* Outside the collapsible part: the panel starts collapsed, and this is
           the reason the submit button is disabled (#3522). */}
-      {blockedReqNames.length > 0 && (
+      {blockedFilaments.length > 0 && (
         <div role="alert" className="mt-2 flex items-start gap-2 px-3 py-2 rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-300 dark:border-red-500/20 text-red-700 dark:text-red-400 text-xs">
           <AlertTriangle className="w-3 h-3 mt-0.5 shrink-0" />
-          {t('printModal.filamentBlockedFile', { filaments: blockedReqNames.join(', ') })}
+          {t('printModal.filamentBlockedFile', { filaments: blockedFilaments.join(', ') })}
         </div>
       )}
 
@@ -575,7 +567,6 @@ export function FilamentMapping({
                     : 'sm:grid-cols-[16px_minmax(70px,1fr)_auto_2fr_16px]'
                 }`}
               >
-                {/* Required color */}
                 <span title={t('printModal.requiredTooltip', { name: resolvedName, color: requiredColorLabel })}>
                   <Circle className="w-3 h-3" fill={item.color} stroke={item.color} />
                 </span>
@@ -613,7 +604,7 @@ export function FilamentMapping({
                         {t('printModal.leftNozzle')}
                       </span>
                     )
-                  ) : isDualNozzle && item.nozzle_id != null ? (
+                  ) : item.nozzle_id != null ? (
                     <span
                       className="inline-flex items-center justify-center w-3.5 h-3.5 rounded text-[9px] font-bold leading-none bg-bambu-gray/20 text-bambu-gray shrink-0"
                       title={item.nozzle_id === 1 ? t('printModal.leftNozzleTooltip') : t('printModal.rightNozzleTooltip')}
@@ -624,7 +615,6 @@ export function FilamentMapping({
                   <span className="truncate min-w-0" title={resolvedName}>{resolvedName}</span>
                   <span className="text-bambu-gray shrink-0 whitespace-nowrap">({item.used_grams}g)</span>
                 </span>
-                {/* Arrow */}
                 <span className="text-bambu-gray">→</span>
                 {/*
                   Slot picker. Not a <select>: an <option> renders text only,
@@ -728,7 +718,6 @@ export function FilamentMapping({
                   </span>
                 )}
               </div>
-              {/* Force Color Match checkbox — matches FilamentOverride's layout. */}
               {canForceMatch && (
                 <label className="inline-flex items-center gap-1.5 text-xs text-bambu-gray cursor-pointer select-none pl-5">
                   <input

@@ -1,17 +1,7 @@
 """Logging filters and redaction helpers for the Bambuddy log pipeline.
 
-Holds two filters: ``WriteRequestsOnlyFilter`` keeps the file-side
-uvicorn access log focused on state-changing HTTP methods, and
-``CancelledPoolNoiseFilter`` drops SQLAlchemy connection-pool log noise
-caused by Starlette's ``BaseHTTPMiddleware`` cancellation propagation
-(see the filter's docstring for details). Both live here so tests can
-import them without pulling in ``backend.app.main``'s startup graph.
-
-Also holds :data:`URL_CREDENTIALS_PATTERN` and
-:func:`redact_url_credentials`, the single place where the shape of a
-credentialed URL is defined for the whole backend, and
-:data:`QUERY_TOKEN_PATTERN` / :class:`QueryTokenRedactFilter` for tokens
-carried in a query string.
+Kept separate from ``backend.app.main`` so callers can import them without
+triggering application startup.
 """
 
 from __future__ import annotations
@@ -21,15 +11,10 @@ import logging
 import re
 from urllib.parse import urlsplit
 
-# ``scheme://user:secret@host`` — the only URL shape that carries a secret.
-# Both userinfo parts exclude ``/`` so the match can never run past the
-# authority into the path, and exclude whitespace so a wrapped log line can't
-# glue two URLs together. ``secret`` is otherwise unrestricted and greedy so
-# it reaches the *last* ``@`` before the path, which is where RFC 3986 ends
-# the userinfo — that keeps an unescaped ``@`` inside a password (legal in an
-# external camera URL) from leaving its tail in the log. Named groups let
-# callers choose how much to mask: the log pipeline keeps the username, the
-# support-bundle sanitizer drops it (see ``log_reader.sanitize_log_content``).
+# Match ``scheme://user:secret@host`` and ``scheme://token@host``. The greedy
+# login group reaches the last `@` before a path slash or whitespace so
+# an unescaped `@` in a password does not leave its tail in the log. The log
+# filter keeps the username when present; support bundles mask the whole login.
 #
 # The scheme's repetition is bounded deliberately. As an unbounded ``*`` the
 # match was quadratic in the length of the subject (CodeQL py/polynomial-redos):

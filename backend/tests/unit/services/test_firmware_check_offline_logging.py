@@ -23,8 +23,7 @@ LOGGER = "backend.app.services.firmware_check"
 class _Offline:
     """Both HTTP clients failing at the transport, as without internet."""
 
-    def __init__(self, service: FirmwareCheckService):
-        self.service = service
+    def __init__(self):
         self.online = False
         self.curl = MagicMock()
         self.curl.get = AsyncMock(side_effect=self._curl_get)
@@ -47,7 +46,7 @@ def _records(caplog, level: int) -> list[logging.LogRecord]:
 @pytest.fixture
 def offline(tmp_path):
     service = FirmwareCheckService()
-    net = _Offline(service)
+    net = _Offline()
     with (
         patch("backend.app.services.firmware_check._data_dir", tmp_path),
         patch.object(service, "_get_bambulab_client", return_value=net.curl),
@@ -56,7 +55,6 @@ def offline(tmp_path):
         yield service, net
 
 
-@pytest.mark.asyncio
 async def test_an_outage_is_logged_once(offline, caplog):
     service, _net = offline
     caplog.set_level(logging.DEBUG, logger=LOGGER)
@@ -73,7 +71,6 @@ async def test_an_outage_is_logged_once(offline, caplog):
     assert all("unreachable" in w for w in warnings)
 
 
-@pytest.mark.asyncio
 async def test_the_recovery_is_logged_and_a_new_outage_warns_again(offline, caplog):
     service, net = offline
     caplog.set_level(logging.DEBUG, logger=LOGGER)
@@ -90,7 +87,6 @@ async def test_the_recovery_is_logged_and_a_new_outage_warns_again(offline, capl
     assert len(_records(caplog, logging.WARNING)) == 2
 
 
-@pytest.mark.asyncio
 async def test_one_host_down_is_logged_once_without_false_recoveries(offline, caplog):
     """The wiki answers while bambulab.com does not: one warning for that host,
     no 'reachable again' from the other."""
@@ -109,7 +105,6 @@ async def test_one_host_down_is_logged_once_without_false_recoveries(offline, ca
     assert [r for r in _records(caplog, logging.INFO) if "reachable again" in r.getMessage()] == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("error", [httpx.TooManyRedirects("loop"), httpx.DecodingError("bad encoding")])
 async def test_a_wiki_error_that_is_not_an_outage_still_degrades_quietly(offline, error):
     service, _net = offline

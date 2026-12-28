@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { LocationHASensorModal } from '../../components/LocationHASensorModal';
-import { api } from '../../api/client';
+import { api, type LocationHASensor } from '../../api/client';
 import { render } from '../utils';
 
 vi.mock('../../api/client', async () => {
@@ -28,6 +28,29 @@ const createSensor = vi.mocked(api.createLocationHASensor);
 const updateSensor = vi.mocked(api.updateLocationHASensor);
 
 const LOCATIONS = [{ id: 7, name: 'Drybox 1' }] as never;
+
+function boundSensor(id: number, entityId: string, deviceClass: string, unit: string): LocationHASensor {
+  return {
+    id,
+    location_id: 7,
+    name: entityId,
+    entity_id: entityId,
+    kind: 'numeric',
+    device_class: deviceClass,
+    unit,
+    alert_state: null,
+    alert_above: null,
+    alert_below: null,
+    notify_on_alert: false,
+    show_on_card: true,
+    sort_order: 0,
+    last_state: null,
+    last_changed: null,
+    last_checked: null,
+    created_at: '',
+    updated_at: '',
+  };
+}
 
 function settings(overrides = {}) {
   return {
@@ -299,28 +322,7 @@ describe('LocationHASensorModal', () => {
         state: '21.0',
       },
     ] as never);
-    getLocationSensors.mockResolvedValue([
-      {
-        id: 1,
-        location_id: 7,
-        name: 'sensor.drybox_1_temp',
-        entity_id: 'sensor.drybox_1_temp',
-        kind: 'numeric',
-        device_class: 'temperature',
-        unit: '°C',
-        alert_state: null,
-        alert_above: null,
-        alert_below: null,
-        notify_on_alert: false,
-        show_on_card: true,
-        sort_order: 0,
-        last_state: null,
-        last_changed: null,
-        last_checked: null,
-        created_at: '',
-        updated_at: '',
-      },
-    ] as never);
+    getLocationSensors.mockResolvedValue([boundSensor(1, 'sensor.drybox_1_temp', 'temperature', '°C')]);
 
     const user = userEvent.setup();
     render(<LocationHASensorModal locations={LOCATIONS} onClose={() => {}} />);
@@ -346,28 +348,7 @@ describe('LocationHASensorModal', () => {
         state: '45',
       },
     ] as never);
-    getLocationSensors.mockResolvedValue([
-      {
-        id: 2,
-        location_id: 7,
-        name: 'sensor.drybox_1_humidity',
-        entity_id: 'sensor.drybox_1_humidity',
-        kind: 'numeric',
-        device_class: 'humidity',
-        unit: '%',
-        alert_state: null,
-        alert_above: null,
-        alert_below: null,
-        notify_on_alert: false,
-        show_on_card: true,
-        sort_order: 0,
-        last_state: null,
-        last_changed: null,
-        last_checked: null,
-        created_at: '',
-        updated_at: '',
-      },
-    ] as never);
+    getLocationSensors.mockResolvedValue([boundSensor(2, 'sensor.drybox_1_humidity', 'humidity', '%')]);
 
     const user = userEvent.setup();
     render(<LocationHASensorModal locations={LOCATIONS} onClose={() => {}} />);

@@ -65,7 +65,6 @@ async def _library_file(
     return lib_file
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestTheQueueSaysWhy:
     async def test_post_queue_names_the_cause(self, async_client, db_session, printer_factory, tmp_path, monkeypatch):
@@ -130,30 +129,7 @@ class TestTheQueueSaysWhy:
         assert [r["file_id"] for r in body["added"]] == [exported.id]
 
 
-@pytest.mark.asyncio
 class TestRowsAlreadyStored:
-    @pytest.fixture(autouse=True)
-    def _sqlite(self, monkeypatch):
-        from backend.app.core import database as database_module, db_dialect
-
-        monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-        monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-        monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
-
-    @pytest.fixture
-    async def engine(self):
-        from sqlalchemy.ext.asyncio import create_async_engine
-
-        from backend.app.core.database import Base
-        from backend.tests.unit.test_library_file_type_backfill_migration import _register_all_models
-
-        _register_all_models()
-        eng = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
-        async with eng.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        yield eng
-        await eng.dispose()
-
     async def _insert(self, conn, file_id, filename, path, file_type="gcode.3mf", external=0):
         await conn.execute(
             text(
@@ -163,33 +139,33 @@ class TestRowsAlreadyStored:
             {"id": file_id, "f": filename, "p": str(path), "t": file_type, "e": external},
         )
 
-    async def _types(self, engine):
-        async with engine.connect() as conn:
+    async def _types(self, sqlite_engine):
+        async with sqlite_engine.connect() as conn:
             return dict((await conn.execute(text("SELECT id, file_type FROM library_files ORDER BY id"))).fetchall())
 
-    async def test_only_readable_projects_are_re_typed(self, engine, tmp_path):
+    async def test_only_readable_projects_are_re_typed(self, sqlite_engine, tmp_path):
         from backend.app.core.database import run_migrations
 
-        async with engine.begin() as conn:
+        async with sqlite_engine.begin() as conn:
             await self._insert(conn, 1, "Unbenannt.gcode.3mf", _zip(tmp_path / "a.gcode.3mf", PROJECT))
             await self._insert(conn, 2, "Benchy.gcode.3mf", _zip(tmp_path / "b.gcode.3mf", SLICED))
             await self._insert(conn, 3, "Gone.gcode.3mf", tmp_path / "missing.gcode.3mf")
             await self._insert(conn, 4, "Ext.gcode.3mf", _zip(tmp_path / "c.gcode.3mf", PROJECT), external=1)
-        async with engine.begin() as conn:
+        async with sqlite_engine.begin() as conn:
             await run_migrations(conn)
 
-        assert await self._types(engine) == {1: "3mf", 2: "gcode.3mf", 3: "gcode.3mf", 4: "gcode.3mf"}
+        assert await self._types(sqlite_engine) == {1: "3mf", 2: "gcode.3mf", 3: "gcode.3mf", 4: "gcode.3mf"}
 
-    async def test_a_later_boot_does_not_turn_them_back(self, engine, tmp_path):
+    async def test_a_later_boot_does_not_turn_them_back(self, sqlite_engine, tmp_path):
         """The #1600 name backfill used to run on every boot and would flip a
         re-typed project straight back to printable."""
         from backend.app.core.database import run_migrations
 
-        async with engine.begin() as conn:
+        async with sqlite_engine.begin() as conn:
             await self._insert(conn, 1, "Unbenannt.gcode.3mf", _zip(tmp_path / "a.gcode.3mf", PROJECT))
-        async with engine.begin() as conn:
+        async with sqlite_engine.begin() as conn:
             await run_migrations(conn)
-        async with engine.begin() as conn:
+        async with sqlite_engine.begin() as conn:
             await run_migrations(conn)
 
-        assert await self._types(engine) == {1: "3mf"}
+        assert await self._types(sqlite_engine) == {1: "3mf"}

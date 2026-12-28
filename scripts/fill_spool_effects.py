@@ -23,8 +23,6 @@ API_PATH_BULK_CREATE = "/api/v1/inventory/spools/bulk"
 
 @dataclass(frozen=True)
 class TestSpool:
-    "Class representing a spool definition and count for the test spool set"
-
     effect_type: str
     colors: dict[str, str]
     quantity: int = 1
@@ -121,7 +119,6 @@ SPOOLS: list[TestSpool] = [
 
 
 def build_spool_payload(variant: TestSpool) -> dict:
-    "Function to build the payload for a single spool variant"
     color_values = list(variant.colors.values())
     color_names = list(variant.colors.keys())
     return {
@@ -135,15 +132,7 @@ def build_spool_payload(variant: TestSpool) -> dict:
         "label_weight": 1000,
         "core_weight": 250,
         "weight_used": 0,
-        "core_weight_catalog_id": None,
-        "slicer_filament": None,
-        "slicer_filament_name": None,
-        "nozzle_temp_min": None,
-        "nozzle_temp_max": None,
         "note": "Dev effect overview seed",
-        "cost_per_kg": None,
-        "category": None,
-        "low_stock_threshold_pct": None,
     }
 
 
@@ -154,7 +143,6 @@ def create_bulk_spools(
     api_key: str | None,
     timeout: int,
 ) -> list[dict]:
-    "Function that creates multiple spools using the bulk API endpoint and returns the list of created spools"
     url = f"{bambuddy_url.rstrip('/')}{API_PATH_BULK_CREATE}"
     headers: dict[str, str] = {}
     if api_key:

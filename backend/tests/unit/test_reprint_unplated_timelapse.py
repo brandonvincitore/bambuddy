@@ -8,17 +8,14 @@ still kept when the archive's 3MF has several plates or cannot be read.
 """
 
 import zipfile
-from contextlib import ExitStack
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.app.core.config import settings as app_settings
 from backend.app.main import register_expected_print
 from backend.tests.unit.test_reprint_clears_stale_timelapse import (  # noqa: F401
-    _build_mocks,
     _clear_dicts,
-    _patches,
+    _drive_expected_start,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -41,7 +38,6 @@ async def _reprint(tmp_path, plates):
     video.write_bytes(b"old video")
     _three_mf(tmp_path / "archives/42/MyModel.3mf", plates)
 
-    printer = MagicMock(id=1, auto_archive=True, external_camera_enabled=False, external_camera_url=None)
     archive = MagicMock(
         id=42,
         filename="MyModel.3mf",
@@ -57,27 +53,12 @@ async def _reprint(tmp_path, plates):
         timelapse_plate_id=None,  # not on record
     )
     register_expected_print(1, "MyModel.3mf", archive_id=42, ams_mapping=None, plate_id=1)
-    session = _build_mocks(printer, archive)
-    patches = _patches()
-    with ExitStack() as stack:
-        maker, notif, plug, ws, pm, relay = (stack.enter_context(p) for p in patches[:6])
-        for extra in patches[6:]:
-            stack.enter_context(extra)
-        stack.enter_context(patch.object(app_settings, "base_dir", tmp_path))
-        # The mock printer has no camera to reach.
-        stack.enter_context(
-            patch("backend.app.services.camera.capture_camera_frame_bytes", AsyncMock(return_value=None))
-        )
-        maker.return_value = session
-        notif.on_print_start = AsyncMock()
-        plug.on_print_start = AsyncMock()
-        ws.send_print_start = AsyncMock()
-        ws.send_archive_updated = AsyncMock()
-        relay.on_print_start = AsyncMock()
-        pm.get_printer = MagicMock(return_value=MagicMock(name="Test", serial_number="TEST123"))
-        from backend.app.main import on_print_start
-
-        await on_print_start(1, {"filename": "MyModel.3mf", "subtask_name": "MyModel"})
+    # The mock printer has no camera to reach.
+    await _drive_expected_start(
+        tmp_path,
+        archive,
+        extra_patches=(patch("backend.app.services.camera.capture_camera_frame_bytes", AsyncMock(return_value=None)),),
+    )
     return video, archive
 
 

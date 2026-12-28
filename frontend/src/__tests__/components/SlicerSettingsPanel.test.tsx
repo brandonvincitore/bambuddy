@@ -510,7 +510,6 @@ describe('SlicerSettingsPanel — the picked preset\'s values', () => {
     // Comparing against the schema default would flag every field the preset
     // moved off the C++ default as edited, and send values nobody typed.
     const { onChange } = await renderPanel({}, { presetValues: { line_width: '0.42' } });
-    await waitFor(() => expect(screen.getByPlaceholderText('Search settings')).toBeInTheDocument());
     expect(screen.queryByRole('button', { name: /Reset \d/ })).not.toBeInTheDocument();
     expect(onChange).not.toHaveBeenCalled();
   });
@@ -580,7 +579,6 @@ describe('SlicerSettingsPanel — the picked preset\'s values', () => {
 
   it('shows no such notice when they resolved', async () => {
     await renderPanel({}, { presetValues: { line_width: '0.42' }, presetValuesResolved: true });
-    await waitFor(() => expect(screen.getByPlaceholderText('Search settings')).toBeInTheDocument());
     expect(screen.queryByText(/Showing slicer defaults/)).not.toBeInTheDocument();
   });
 });

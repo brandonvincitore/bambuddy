@@ -24,7 +24,6 @@ from backend.app.services import archive_work
 from backend.app.services.archive import ArchiveService
 from backend.app.services.archive_gcode_hash import gcode_fingerprint
 from backend.tests.integration.test_external_print_confirmation_1898 import (
-    _clear_print_state,  # noqa: F401 - autouse fixture
     _drive_print_start,
 )
 

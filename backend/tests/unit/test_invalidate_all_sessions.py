@@ -16,9 +16,9 @@ from backend.app.core.config import settings as app_settings
 from backend.app.core.database import invalidate_all_sessions
 from backend.app.models.auth_ephemeral import AuthEphemeralToken, AuthRateLimitEvent, EventType, TokenType
 from backend.app.models.user import User
+from backend.tests._fixtures.sqlite_backup import create_legacy_backup_schema
 
 
-@pytest.mark.asyncio
 async def test_signs_every_user_out_and_drops_short_lived_auth_records(test_engine, db_session):
     db_session.add_all(
         [
@@ -51,14 +51,13 @@ async def test_signs_every_user_out_and_drops_short_lived_auth_records(test_engi
 
 
 @pytest.mark.sqlite_only  # switches the app to its own SQLite database file
-@pytest.mark.asyncio
 async def test_restore_ends_by_invalidating_all_sessions(async_client, monkeypatch, tmp_path):
     from backend.app.api.routes.settings import create_backup_zip
 
     # Keep the restored database separate from the test engine.
     db_path = tmp_path / "bambuddy.db"
     with sqlite3.connect(db_path) as db:
-        db.execute("CREATE TABLE backup_marker (id INTEGER PRIMARY KEY)")
+        create_legacy_backup_schema(db)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(app_settings, "base_dir", tmp_path)
     monkeypatch.setattr(app_settings, "database_url", f"sqlite+aiosqlite:///{db_path}")

@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from httpx import AsyncClient
 
+from backend.app.models.spoolman_k_profile import SpoolmanKProfile
+
 SAMPLE_SPOOL = {
     "id": 10,
     "filament": {
@@ -63,13 +65,11 @@ async def test_printer(db_session):
 @pytest.fixture
 def mock_spoolman_client():
     client = MagicMock()
-    client.base_url = "http://localhost:7912"
     client.health_check = AsyncMock(return_value=True)
     client.get_spool = AsyncMock(return_value=SAMPLE_SPOOL)
     # #1457: assign route enumerates spools to clear stale fallback-tag links.
     client.get_spools = AsyncMock(return_value=[])
     client.merge_spool_extra = AsyncMock(return_value={"id": 0, "extra": {}})
-    client.get_distinct_locations = AsyncMock(return_value=[])
 
     with patch(
         "backend.app.api.routes.spoolman_inventory._get_client",
@@ -79,16 +79,11 @@ def mock_spoolman_client():
 
 
 class TestAssignSlotMqtt:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_mqtt_ams_set_filament_called_on_assign(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
     ):
-        """Assigning a Spoolman spool fires ams_set_filament_setting via MQTT."""
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        mqtt_mock.printer_state = None
 
         with patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm_mock:
             pm_mock.get_client = MagicMock(return_value=mqtt_mock)
@@ -110,7 +105,6 @@ class TestAssignSlotMqtt:
         assert call_kwargs["tray_id"] == 1
         assert call_kwargs["tray_type"] == "PLA"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_silk_spool_gets_the_silk_generic(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -120,7 +114,6 @@ class TestAssignSlotMqtt:
             return_value={**SAMPLE_SPOOL, "filament": {**SAMPLE_SPOOL["filament"], "name": "PLA Silk+"}}
         )
         mqtt_mock = MagicMock()
-        mqtt_mock.printer_state = None
 
         with patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm_mock:
             pm_mock.get_client = MagicMock(return_value=mqtt_mock)
@@ -132,7 +125,6 @@ class TestAssignSlotMqtt:
         assert response.status_code == 200
         assert mqtt_mock.ams_set_filament_setting.call_args[1]["tray_info_idx"] == "GFL96"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_mqtt_failure_does_not_rollback_assignment(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -140,7 +132,6 @@ class TestAssignSlotMqtt:
         """A crash inside the MQTT block must not un-persist the slot assignment."""
         mqtt_mock = MagicMock()
         mqtt_mock.ams_set_filament_setting = MagicMock(side_effect=RuntimeError("MQTT down"))
-        mqtt_mock.printer_state = None
 
         with patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm_mock:
             pm_mock.get_client = MagicMock(return_value=mqtt_mock)
@@ -157,7 +148,6 @@ class TestAssignSlotMqtt:
 
         assert response.status_code == 200
 
-        # Verify the assignment IS in the DB despite the MQTT crash
         all_resp = await async_client.get(
             "/api/v1/spoolman/inventory/slot-assignments/all",
             params={"printer_id": test_printer.id},
@@ -166,14 +156,10 @@ class TestAssignSlotMqtt:
         rows = all_resp.json()
         assert any(r["spoolman_spool_id"] == 10 for r in rows)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_extrusion_cali_sel_called_when_k_profile_exists(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client, db_session
     ):
-        """extrusion_cali_sel is fired when a matching SpoolmanKProfile row exists."""
-        from backend.app.models.spoolman_k_profile import SpoolmanKProfile
-
         kp = SpoolmanKProfile(
             spoolman_spool_id=10,
             printer_id=test_printer.id,
@@ -191,12 +177,6 @@ class TestAssignSlotMqtt:
         printer_state.ams_extruder_map = {"0": 0}
 
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        # Legacy attribute — production never had it set; keep for any code
-        # path that still reads `mqtt_client.printer_state` directly. State
-        # for the K-profile cascade now comes from printer_manager.get_status.
-        mqtt_mock.printer_state = printer_state
         # Empty list = no printer-side kprofiles, so the realignment skips
         # printer_kp lookup. Tests that exercise realignment explicitly
         # populate this list themselves.
@@ -228,13 +208,11 @@ class TestAssignSlotMqtt:
         assert call_kwargs["ams_id"] == 0
         assert call_kwargs["tray_id"] == 2
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_extrusion_cali_sel_resets_default_on_nozzle_mismatch(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client, db_session
     ):
         """When nozzle diameter doesn't match K-profile (no usable kp), slot resets to Default K."""
-        from backend.app.models.spoolman_k_profile import SpoolmanKProfile
 
         kp = SpoolmanKProfile(
             spoolman_spool_id=10,
@@ -253,21 +231,6 @@ class TestAssignSlotMqtt:
         printer_state.ams_extruder_map = {"0": 0}
 
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        # Legacy attribute — production never had it set; keep for any code
-        # path that still reads `mqtt_client.printer_state` directly. State
-        # for the K-profile cascade now comes from printer_manager.get_status.
-        mqtt_mock.printer_state = printer_state
-        # Empty list = no printer-side kprofiles, so the realignment skips
-        # printer_kp lookup. Tests that exercise realignment explicitly
-        # populate this list themselves.
-        if (
-            not hasattr(printer_state, "kprofiles")
-            or printer_state.kprofiles is None
-            or isinstance(printer_state.kprofiles, MagicMock)
-        ):
-            printer_state.kprofiles = []
 
         with patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm_mock:
             pm_mock.get_client = MagicMock(return_value=mqtt_mock)
@@ -287,13 +250,11 @@ class TestAssignSlotMqtt:
         mqtt_mock.extrusion_cali_sel.assert_called_once()
         assert mqtt_mock.extrusion_cali_sel.call_args[1]["cali_idx"] == -1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_extrusion_cali_sel_resets_default_when_cali_idx_none(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client, db_session
     ):
         """When stored K-profile has cali_idx=None (unusable), slot resets to Default K."""
-        from backend.app.models.spoolman_k_profile import SpoolmanKProfile
 
         kp = SpoolmanKProfile(
             spoolman_spool_id=10,
@@ -312,21 +273,6 @@ class TestAssignSlotMqtt:
         printer_state.ams_extruder_map = {"0": 0}
 
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        # Legacy attribute — production never had it set; keep for any code
-        # path that still reads `mqtt_client.printer_state` directly. State
-        # for the K-profile cascade now comes from printer_manager.get_status.
-        mqtt_mock.printer_state = printer_state
-        # Empty list = no printer-side kprofiles, so the realignment skips
-        # printer_kp lookup. Tests that exercise realignment explicitly
-        # populate this list themselves.
-        if (
-            not hasattr(printer_state, "kprofiles")
-            or printer_state.kprofiles is None
-            or isinstance(printer_state.kprofiles, MagicMock)
-        ):
-            printer_state.kprofiles = []
 
         with patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm_mock:
             pm_mock.get_client = MagicMock(return_value=mqtt_mock)
@@ -347,23 +293,15 @@ class TestAssignSlotMqtt:
         assert mqtt_mock.extrusion_cali_sel.call_args[1]["cali_idx"] == -1
 
 
-# ---------------------------------------------------------------------------
-# F7: ams_id=255 External-Slot Extruder-Inversion
-# ---------------------------------------------------------------------------
-
-
 class TestExternalSlotExtruderInversion:
     """F7: ams_id=255 maps tray_id→extruder via inversion (0→1, 1→0)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_external_slot_tray0_maps_to_extruder1(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client, db_session
     ):
         """tray_id=0 on ams_id=255 → extruder=1 (ext-L)."""
-        from backend.app.models.spoolman_k_profile import SpoolmanKProfile
 
-        # Create K-profiles for both extruders so we can verify which one matches
         kp_extruder_1 = SpoolmanKProfile(
             spoolman_spool_id=10,
             printer_id=test_printer.id,
@@ -378,15 +316,8 @@ class TestExternalSlotExtruderInversion:
 
         printer_state = MagicMock()
         printer_state.nozzles = [MagicMock(nozzle_diameter="0.4"), MagicMock(nozzle_diameter="0.4")]
-        printer_state.ams_extruder_map = {"0": 0}  # present so external inversion logic triggers
 
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        # Legacy attribute — production never had it set; keep for any code
-        # path that still reads `mqtt_client.printer_state` directly. State
-        # for the K-profile cascade now comes from printer_manager.get_status.
-        mqtt_mock.printer_state = printer_state
         # Empty list = no printer-side kprofiles, so the realignment skips
         # printer_kp lookup. Tests that exercise realignment explicitly
         # populate this list themselves.
@@ -412,19 +343,16 @@ class TestExternalSlotExtruderInversion:
             )
 
         assert resp.status_code == 200
-        # extrusion_cali_sel should be called with the K-profile for extruder=1 (cali_idx=1)
         # The extruder itself is not passed as an argument — it's used internally to filter profiles
         mqtt_mock.extrusion_cali_sel.assert_called_once()
         call_kwargs = mqtt_mock.extrusion_cali_sel.call_args[1]
         assert call_kwargs["cali_idx"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_external_slot_tray1_maps_to_extruder0(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client, db_session
     ):
         """tray_id=1 on ams_id=255 → extruder=0 (ext-R)."""
-        from backend.app.models.spoolman_k_profile import SpoolmanKProfile
 
         kp_extruder_0 = SpoolmanKProfile(
             spoolman_spool_id=10,
@@ -440,15 +368,8 @@ class TestExternalSlotExtruderInversion:
 
         printer_state = MagicMock()
         printer_state.nozzles = [MagicMock(nozzle_diameter="0.4"), MagicMock(nozzle_diameter="0.4")]
-        printer_state.ams_extruder_map = {"0": 0}
 
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        # Legacy attribute — production never had it set; keep for any code
-        # path that still reads `mqtt_client.printer_state` directly. State
-        # for the K-profile cascade now comes from printer_manager.get_status.
-        mqtt_mock.printer_state = printer_state
         # Empty list = no printer-side kprofiles, so the realignment skips
         # printer_kp lookup. Tests that exercise realignment explicitly
         # populate this list themselves.
@@ -474,22 +395,13 @@ class TestExternalSlotExtruderInversion:
             )
 
         assert resp.status_code == 200
-        # extrusion_cali_sel should be called with the K-profile for extruder=0 (cali_idx=2)
         mqtt_mock.extrusion_cali_sel.assert_called_once()
         call_kwargs = mqtt_mock.extrusion_cali_sel.call_args[1]
         assert call_kwargs["cali_idx"] == 2
 
 
-# ---------------------------------------------------------------------------
-# P9-TEST-BE: Live cali_idx fallback when no K-profile is stored (Bug #10)
-# ---------------------------------------------------------------------------
-
-
 class TestAssignSpoolmanSlotLiveCaliIdx:
-    """When no SpoolmanKProfile exists, live tray cali_idx is used as fallback."""
-
     def _make_printer_state(self, ams_id: int, tray_id: int, cali_idx: int | None):
-        """Build a minimal printer_state mock with one AMS tray."""
         tray_mock = {
             "id": tray_id,
             "cali_idx": cali_idx,
@@ -501,7 +413,6 @@ class TestAssignSpoolmanSlotLiveCaliIdx:
         state.raw_data = {"ams": [ams_mock]}
         return state
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_kprofile_resets_to_default_k(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -510,21 +421,6 @@ class TestAssignSpoolmanSlotLiveCaliIdx:
         printer_state = self._make_printer_state(ams_id=0, tray_id=1, cali_idx=42)
 
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        # Legacy attribute — production never had it set; keep for any code
-        # path that still reads `mqtt_client.printer_state` directly. State
-        # for the K-profile cascade now comes from printer_manager.get_status.
-        mqtt_mock.printer_state = printer_state
-        # Empty list = no printer-side kprofiles, so the realignment skips
-        # printer_kp lookup. Tests that exercise realignment explicitly
-        # populate this list themselves.
-        if (
-            not hasattr(printer_state, "kprofiles")
-            or printer_state.kprofiles is None
-            or isinstance(printer_state.kprofiles, MagicMock)
-        ):
-            printer_state.kprofiles = []
 
         with patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm_mock:
             pm_mock.get_client = MagicMock(return_value=mqtt_mock)
@@ -547,7 +443,6 @@ class TestAssignSpoolmanSlotLiveCaliIdx:
         assert call_kwargs["ams_id"] == 0
         assert call_kwargs["tray_id"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_kprofile_no_live_cali_idx_sends_default(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -556,21 +451,6 @@ class TestAssignSpoolmanSlotLiveCaliIdx:
         printer_state = self._make_printer_state(ams_id=0, tray_id=2, cali_idx=None)
 
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        # Legacy attribute — production never had it set; keep for any code
-        # path that still reads `mqtt_client.printer_state` directly. State
-        # for the K-profile cascade now comes from printer_manager.get_status.
-        mqtt_mock.printer_state = printer_state
-        # Empty list = no printer-side kprofiles, so the realignment skips
-        # printer_kp lookup. Tests that exercise realignment explicitly
-        # populate this list themselves.
-        if (
-            not hasattr(printer_state, "kprofiles")
-            or printer_state.kprofiles is None
-            or isinstance(printer_state.kprofiles, MagicMock)
-        ):
-            printer_state.kprofiles = []
 
         with patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm_mock:
             pm_mock.get_client = MagicMock(return_value=mqtt_mock)
@@ -590,13 +470,11 @@ class TestAssignSpoolmanSlotLiveCaliIdx:
         mqtt_mock.extrusion_cali_sel.assert_called_once()
         assert mqtt_mock.extrusion_cali_sel.call_args[1]["cali_idx"] == -1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_kprofile_takes_priority_over_live_cali_idx(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client, db_session
     ):
         """Stored K-profile cali_idx wins over live tray cali_idx."""
-        from backend.app.models.spoolman_k_profile import SpoolmanKProfile
 
         kp = SpoolmanKProfile(
             spoolman_spool_id=10,
@@ -610,16 +488,9 @@ class TestAssignSpoolmanSlotLiveCaliIdx:
         db_session.add(kp)
         await db_session.commit()
 
-        # Live tray has a different cali_idx — stored profile must win
         printer_state = self._make_printer_state(ams_id=0, tray_id=3, cali_idx=99)
 
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        # Legacy attribute — production never had it set; keep for any code
-        # path that still reads `mqtt_client.printer_state` directly. State
-        # for the K-profile cascade now comes from printer_manager.get_status.
-        mqtt_mock.printer_state = printer_state
         # Empty list = no printer-side kprofiles, so the realignment skips
         # printer_kp lookup. Tests that exercise realignment explicitly
         # populate this list themselves.
@@ -647,10 +518,8 @@ class TestAssignSpoolmanSlotLiveCaliIdx:
         assert resp.status_code == 200
         mqtt_mock.extrusion_cali_sel.assert_called_once()
         call_kwargs = mqtt_mock.extrusion_cali_sel.call_args[1]
-        # Must use stored K-profile (10), NOT live cali_idx (99)
         assert call_kwargs["cali_idx"] == 10
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_live_cali_idx_negative_falls_back_to_default(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -659,21 +528,6 @@ class TestAssignSpoolmanSlotLiveCaliIdx:
         printer_state = self._make_printer_state(ams_id=0, tray_id=0, cali_idx=-1)
 
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        # Legacy attribute — production never had it set; keep for any code
-        # path that still reads `mqtt_client.printer_state` directly. State
-        # for the K-profile cascade now comes from printer_manager.get_status.
-        mqtt_mock.printer_state = printer_state
-        # Empty list = no printer-side kprofiles, so the realignment skips
-        # printer_kp lookup. Tests that exercise realignment explicitly
-        # populate this list themselves.
-        if (
-            not hasattr(printer_state, "kprofiles")
-            or printer_state.kprofiles is None
-            or isinstance(printer_state.kprofiles, MagicMock)
-        ):
-            printer_state.kprofiles = []
 
         with patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm_mock:
             pm_mock.get_client = MagicMock(return_value=mqtt_mock)
@@ -694,9 +548,6 @@ class TestAssignSpoolmanSlotLiveCaliIdx:
         assert mqtt_mock.extrusion_cali_sel.call_args[1]["cali_idx"] == -1
 
 
-# ---------------------------------------------------------------------------
-# Realignment of slot filament context to K-profile preset
-# ---------------------------------------------------------------------------
 # When the user assigns a Spoolman spool whose stored kp was calibrated under
 # a specific filament preset (e.g. P-prefix local, or a named cloud preset),
 # the slot must be configured under THAT preset for the printer to find the
@@ -707,7 +558,6 @@ class TestAssignSpoolmanSlotLiveCaliIdx:
 class TestAssignSpoolmanSlotKProfileRealignment:
     """assign_spoolman_slot realigns tray_info_idx + setting_id to kp context."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_realigns_to_printer_reported_filament_id(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client, db_session
@@ -718,7 +568,6 @@ class TestAssignSpoolmanSlotKProfileRealignment:
         For a P-prefix local preset (printer-registered), filament_id and
         tray_info_idx must match for the cali_idx to apply.
         """
-        from backend.app.models.spoolman_k_profile import SpoolmanKProfile
 
         # Stored kp with setting_id but no filament_id (the schema gap)
         kp = SpoolmanKProfile(
@@ -748,9 +597,6 @@ class TestAssignSpoolmanSlotKProfileRealignment:
         printer_state.kprofiles = [printer_kp]
 
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        mqtt_mock.printer_state = printer_state
 
         with patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm_mock:
             pm_mock.get_client = MagicMock(return_value=mqtt_mock)
@@ -776,7 +622,6 @@ class TestAssignSpoolmanSlotKProfileRealignment:
         assert cs_kwargs["cali_idx"] == 8948
         assert cs_kwargs["filament_id"] == "P4d64437"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_skips_realignment_for_pfus_prefix(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client, db_session
@@ -787,7 +632,6 @@ class TestAssignSpoolmanSlotKProfileRealignment:
         can render the slot. setting_id can still be realigned to the cloud
         preset (slicer uses that for display), but tray_info_idx stays GF*.
         """
-        from backend.app.models.spoolman_k_profile import SpoolmanKProfile
 
         kp = SpoolmanKProfile(
             spoolman_spool_id=10,
@@ -805,7 +649,6 @@ class TestAssignSpoolmanSlotKProfileRealignment:
         printer_state.nozzles = [MagicMock(nozzle_diameter="0.4")]
         printer_state.ams_extruder_map = {"0": 0}
         printer_state.raw_data = None
-        # Printer-side kp filament_id is PFUS-prefix → realignment must skip
         printer_kp = MagicMock()
         printer_kp.slot_id = 42
         printer_kp.nozzle_diameter = "0.4"
@@ -814,9 +657,6 @@ class TestAssignSpoolmanSlotKProfileRealignment:
         printer_state.kprofiles = [printer_kp]
 
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        mqtt_mock.printer_state = printer_state
 
         with patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm_mock:
             pm_mock.get_client = MagicMock(return_value=mqtt_mock)
@@ -834,12 +674,9 @@ class TestAssignSpoolmanSlotKProfileRealignment:
 
         assert response.status_code == 200
         amf_kwargs = mqtt_mock.ams_set_filament_setting.call_args[1]
-        # tray_info_idx stays as the resolved generic (slicer accepts GF*)
         assert amf_kwargs["tray_info_idx"] == "GFL99"
-        # setting_id may be realigned to the cloud preset for slicer display
         assert amf_kwargs["setting_id"] == "PFUSedbf16b803ff3e"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_extruder_relax_falls_back_to_any_extruder_kp(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client, db_session
@@ -848,7 +685,6 @@ class TestAssignSpoolmanSlotKProfileRealignment:
         when the AMS-extruder map shifted. The cascade now prefers exact
         extruder match but falls back to any kp on the same printer + nozzle.
         """
-        from backend.app.models.spoolman_k_profile import SpoolmanKProfile
 
         # kp is for extruder=1, but slot will be on extruder=0 (mismatch)
         kp = SpoolmanKProfile(
@@ -870,9 +706,6 @@ class TestAssignSpoolmanSlotKProfileRealignment:
         printer_state.kprofiles = []
 
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        mqtt_mock.printer_state = printer_state
 
         with patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm_mock:
             pm_mock.get_client = MagicMock(return_value=mqtt_mock)
@@ -889,7 +722,6 @@ class TestAssignSpoolmanSlotKProfileRealignment:
             )
 
         assert response.status_code == 200
-        # extruder mismatch was hard-skipped pre-fix; now used as fallback
         cs_kwargs = mqtt_mock.extrusion_cali_sel.call_args[1]
         assert cs_kwargs["cali_idx"] == 42
 
@@ -904,17 +736,12 @@ class TestAssignSpoolmanSlotKProfileRealignment:
 # manually re-configure each slot through the printer card. The internal-mode
 # route did the resolution correctly via _apply_spool_to_slot_inner; the
 # Spoolman route was never ported.
-#
-# These tests pin the parity: an assign of a Spoolman spool whose
-# bambu_slicer_filament extra-field points at a real preset must publish that
-# preset's tray_info_idx + setting_id, not the generic-material bucket.
 
 
 class TestSlicerFilamentResolutionParity:
     """#1713: Spoolman-mode assign honours the spool's configured slicer
     filament profile, matching internal-mode behaviour."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_gf_prefix_slicer_filament_resolves_to_tray_info_idx(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -927,9 +754,6 @@ class TestSlicerFilamentResolutionParity:
         )
 
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        mqtt_mock.printer_state = None
 
         with patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm_mock:
             pm_mock.get_client = MagicMock(return_value=mqtt_mock)
@@ -955,7 +779,6 @@ class TestSlicerFilamentResolutionParity:
             "setting_id must be derived from the resolved filament_id, not left empty as the pre-fix path did."
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_local_preset_int_id_resolves_to_filament_id_from_json(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client, db_session
@@ -966,10 +789,6 @@ class TestSlicerFilamentResolutionParity:
         carry that filament_id + its derived setting_id — not the generic
         material bucket.
 
-        From his support bundle:
-          11:33:01 — assign_spoolman_slot published tray_info_idx=GFL99 (BUG)
-          11:33:13 — user manually fired /printers/.../configure with
-                     tray_info_idx=P20bd830, setting_id=PFUS3822acb73c88cc
         """
         from backend.app.models.local_preset import LocalPreset
 
@@ -994,9 +813,6 @@ class TestSlicerFilamentResolutionParity:
         )
 
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        mqtt_mock.printer_state = None
 
         with patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm_mock:
             pm_mock.get_client = MagicMock(return_value=mqtt_mock)
@@ -1014,11 +830,9 @@ class TestSlicerFilamentResolutionParity:
 
         assert response.status_code == 200
         call_kwargs = mqtt_mock.ams_set_filament_setting.call_args[1]
-        # Pre-fix the publish here was tray_info_idx="GFL99", setting_id="".
         assert call_kwargs["tray_info_idx"] == "P20bd830"
         assert call_kwargs["setting_id"], "setting_id must not be empty post-fix"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_empty_slicer_filament_still_falls_back_to_generic_material(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -1027,13 +841,8 @@ class TestSlicerFilamentResolutionParity:
         generic-material fallback so the slot is at least minimally
         configured. Guards against the resolver path swallowing the empty
         case and leaving tray_info_idx empty."""
-        # extra dict has no bambu_slicer_filament key
-        mock_spoolman_client.get_spool = AsyncMock(return_value={**SAMPLE_SPOOL, "extra": {}})
 
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        mqtt_mock.printer_state = None
 
         with patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm_mock:
             pm_mock.get_client = MagicMock(return_value=mqtt_mock)
@@ -1053,15 +862,12 @@ class TestSlicerFilamentResolutionParity:
         call_kwargs = mqtt_mock.ams_set_filament_setting.call_args[1]
         # PLA → GFL99 (the generic-PLA bucket from GENERIC_FILAMENT_IDS).
         assert call_kwargs["tray_info_idx"] == "GFL99"
-        # The generic-fallback path must STILL produce a non-empty setting_id
-        # (matches the internal-mode tail). Pre-fix this was "".
         assert call_kwargs["setting_id"], (
             "Even on the generic-material fallback, setting_id must be "
             "filament_id_to_setting_id-derived so the slot detail modal "
             "doesn't render with empty fields."
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "material,expected",
@@ -1076,9 +882,6 @@ class TestSlicerFilamentResolutionParity:
         mock_spoolman_client.get_spool = AsyncMock(return_value=spool)
 
         mqtt_mock = MagicMock()
-        mqtt_mock.ams_set_filament_setting = MagicMock()
-        mqtt_mock.extrusion_cali_sel = MagicMock()
-        mqtt_mock.printer_state = None
 
         with patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm_mock:
             pm_mock.get_client = MagicMock(return_value=mqtt_mock)
@@ -1123,7 +926,6 @@ class TestSpoolWithoutPresetKeepsTheSlotsFilament:
         assert response.status_code == 200
         return mqtt_mock.ams_set_filament_setting.call_args[1]["tray_info_idx"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_reporters_external_slot_keeps_pla_basic(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -1131,7 +933,6 @@ class TestSpoolWithoutPresetKeepsTheSlotsFilament:
         raw = {"vt_tray": [{"id": "255", "tray_type": "PLA", "tray_info_idx": "GFA00", "tray_sub_brands": "PLA Basic"}]}
         assert await self._assign(async_client, test_printer, ams_id=255, tray_id=1, raw_data=raw) == "GFA00"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_ams_slot_keeps_its_filament_too(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -1139,7 +940,6 @@ class TestSpoolWithoutPresetKeepsTheSlotsFilament:
         raw = {"ams": [{"id": "0", "tray": [{"id": "1", "tray_type": "PLA", "tray_info_idx": "GFA00"}]}]}
         assert await self._assign(async_client, test_printer, ams_id=0, tray_id=1, raw_data=raw) == "GFA00"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         ("current", "expected"),
@@ -1157,7 +957,6 @@ class TestSpoolWithoutPresetKeepsTheSlotsFilament:
         raw = {"ams": [{"id": "0", "tray": [{"id": "1", **current}]}]}
         assert await self._assign(async_client, test_printer, ams_id=0, tray_id=1, raw_data=raw) == expected
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_another_finish_is_not_kept(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -1176,7 +975,6 @@ class TestSpoolWithoutPresetKeepsTheSlotsFilament:
         )
         assert tray_info_idx == "GFL96"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_spools_own_preset_still_wins(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -1217,7 +1015,6 @@ class TestAssignSendsTheSpoolsWeight:
         assert response.status_code == 200
         return mqtt_mock.ams_set_filament_setting.call_args[1]["then_weight"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_untagged_spool_sends_its_remaining_weight(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -1227,7 +1024,6 @@ class TestAssignSendsTheSpoolsWeight:
         weight = await self._assign(async_client, test_printer, mock_spoolman_client, spool=SAMPLE_SPOOL)
         assert weight == FilamentWeight(total=1000, remain=800, rfid=False)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_total_is_the_spools_own_size(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -1238,7 +1034,6 @@ class TestAssignSendsTheSpoolsWeight:
         weight = await self._assign(async_client, test_printer, mock_spoolman_client, spool=quarter)
         assert weight == FilamentWeight(total=250, remain=120, rfid=False)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_bambu_spool_is_capped_at_1000_g(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -1252,7 +1047,6 @@ class TestAssignSendsTheSpoolsWeight:
         # The tag is in no spool in Spoolman yet: the assignment says which spool it is.
         assert weight == FilamentWeight(total=3000, remain=1000, rfid=True)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_weight_to_a_tray_holding_another_spools_tag(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -1270,7 +1064,6 @@ class TestAssignSendsTheSpoolsWeight:
         )
         assert weight is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_weight_without_one_in_spoolman(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -1278,7 +1071,6 @@ class TestAssignSendsTheSpoolsWeight:
         bare = {**SAMPLE_SPOOL, "remaining_weight": None}
         assert await self._assign(async_client, test_printer, mock_spoolman_client, spool=bare) is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_linking_the_trays_tag_to_a_spool_sends_its_weight(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -1309,7 +1101,6 @@ class TestAssignSendsTheSpoolsWeight:
         then_weight = mqtt_mock.ams_set_filament_setting.call_args[1]["then_weight"]
         assert then_weight == FilamentWeight(total=1000, remain=800, rfid=True)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_link_the_printer_refuses_leaves_the_weight_due(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
@@ -1342,7 +1133,6 @@ class TestAssignSendsTheSpoolsWeight:
         assert response.status_code == 200
         assert weights.needs_weight((test_printer.id, 32, 4), (weights.SPOOLMAN, 10), {"remain": 80})
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_setting_sent_without_the_spools_record_leaves_the_weight_due(
         self, db_session, slot_settings, test_printer, mock_spoolman_client

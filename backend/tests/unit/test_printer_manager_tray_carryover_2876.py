@@ -51,7 +51,6 @@ def _seed(manager, raw_data):
     client.state = PrinterState()
     client.state.raw_data = raw_data
     manager._clients[1] = client
-    return client
 
 
 async def _connect(manager):
@@ -63,15 +62,6 @@ async def _connect(manager):
     return created
 
 
-@pytest.mark.asyncio
-async def test_the_loaded_filament_survives_a_reconnect(manager):
-    _seed(manager, {"ams": AMS, "vt_tray": VT_TRAY})
-
-    await _connect(manager)
-
-    assert manager.last_known_trays(1) == {"ams": AMS, "vt_tray": VT_TRAY}
-
-
 def test_the_loaded_filament_survives_a_plain_disconnect(manager):
     _seed(manager, {"ams": AMS})
 
@@ -80,8 +70,7 @@ def test_the_loaded_filament_survives_a_plain_disconnect(manager):
     assert manager.last_known_trays(1) == {"ams": AMS}
 
 
-@pytest.mark.asyncio
-async def test_the_new_client_starts_empty(manager):
+async def test_reconnect_preserves_history_without_seeding_live_status(manager):
     """The record is history, not status.
 
     Writing it into the reconnecting client's ``raw_data`` would put it in
@@ -93,10 +82,10 @@ async def test_the_new_client_starts_empty(manager):
 
     created = await _connect(manager)
 
+    assert manager.last_known_trays(1) == {"ams": AMS, "vt_tray": VT_TRAY}
     assert created.state.raw_data == {}
 
 
-@pytest.mark.asyncio
 async def test_nothing_but_the_trays_is_kept(manager):
     """A stale temperature or print state read as current would be worse
     than nothing; what is physically loaded survives a power cycle."""
@@ -107,14 +96,12 @@ async def test_nothing_but_the_trays_is_kept(manager):
     assert manager.last_known_trays(1) == {"ams": AMS}
 
 
-@pytest.mark.asyncio
 async def test_a_first_connection_has_nothing_to_remember(manager):
     await _connect(manager)
 
     assert manager.last_known_trays(1) == {}
 
 
-@pytest.mark.asyncio
 async def test_an_empty_reading_is_not_remembered_as_a_reading(manager):
     """A printer that reported no trays leaves no trays behind.
 
@@ -129,7 +116,6 @@ async def test_an_empty_reading_is_not_remembered_as_a_reading(manager):
     assert manager.last_known_trays(1) == {}
 
 
-@pytest.mark.asyncio
 async def test_a_later_reading_replaces_the_remembered_one(manager):
     _seed(manager, {"vt_tray": VT_TRAY})
     await _connect(manager)

@@ -34,9 +34,6 @@ async def find_material_number_for_product(
     if not material:
         return None
 
-    def _same(column, value):
-        return column.is_(None) if value is None else column == value
-
     result = await db.execute(
         select(Spool.material_number)
         .where(
@@ -44,9 +41,9 @@ async def find_material_number_for_product(
             # NULL is the only "unset" state left to exclude.
             Spool.material_number.is_not(None),
             Spool.material == material,
-            _same(Spool.subtype, subtype),
-            _same(Spool.brand, brand),
-            _same(Spool.color_name, color_name),
+            Spool.subtype == subtype,
+            Spool.brand == brand,
+            Spool.color_name == color_name,
         )
         .order_by(Spool.updated_at.desc(), Spool.id.desc())
         .limit(1)

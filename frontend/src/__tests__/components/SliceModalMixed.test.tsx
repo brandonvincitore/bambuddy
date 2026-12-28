@@ -15,25 +15,10 @@ import { SliceJobTrackerProvider } from '../../contexts/SliceJobTrackerContext';
 import { api, type UnifiedPresetsResponse } from '../../api/client';
 import { loadMixRecipes } from '../../utils/filamentMixer';
 
-vi.mock('../../api/client', () => ({
-  api: {
-    getSlicerPresets: vi.fn(),
-    sliceLibraryFile: vi.fn(),
-    sliceArchive: vi.fn(),
-    getSliceJob: vi.fn(),
-    getLibraryFilePlates: vi.fn(),
-    getArchivePlates: vi.fn(),
-    getLibraryFileFilamentRequirements: vi.fn(),
-    getArchiveFilamentRequirements: vi.fn(),
-    getSettings: vi.fn().mockResolvedValue({}),
-    updateSettings: vi.fn().mockResolvedValue({}),
-    listSlicerPipelines: vi.fn(),
-    createSlicerPipeline: vi.fn(),
-    getSlicerPrinterModels: vi.fn(),
-    getSlicerPresetValues: vi.fn(),
-    getSlicerLoadedSpools: vi.fn(),
-  },
-}));
+vi.mock('../../api/client', async () => {
+  const { createSliceModalApiMock } = await import('./fixtures/sliceModalMocks');
+  return { api: createSliceModalApiMock() };
+});
 
 const mockApi = api as unknown as Record<string, ReturnType<typeof vi.fn>>;
 
@@ -94,6 +79,12 @@ async function ready() {
   await waitFor(() => expect(filamentSelects()[0].value).toBe('cloud:F-PLA'));
 }
 
+async function slice(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('button', { name: /^Slice$/ }));
+  await waitFor(() => expect(mockApi.sliceLibraryFile).toHaveBeenCalledTimes(1));
+  return mockApi.sliceLibraryFile.mock.calls[0][1];
+}
+
 describe('SliceModal — mixed-color project (#3919)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -128,10 +119,7 @@ describe('SliceModal — mixed-color project (#3919)', () => {
     renderModal();
     await ready();
 
-    await user.click(screen.getByRole('button', { name: /^Slice$/ }));
-
-    await waitFor(() => expect(mockApi.sliceLibraryFile).toHaveBeenCalledTimes(1));
-    const [, body] = mockApi.sliceLibraryFile.mock.calls[0];
+    const body = await slice(user);
     expect(body.filament_presets).toHaveLength(5);
     expect(body.filament_colours).toEqual(COLOURS);
   });
@@ -143,10 +131,7 @@ describe('SliceModal — mixed-color project (#3919)', () => {
 
     await user.click(screen.getByRole('button', { name: 'Add filament' }));
     expect(filamentSelects()).toHaveLength(6);
-    await user.click(screen.getByRole('button', { name: /^Slice$/ }));
-
-    await waitFor(() => expect(mockApi.sliceLibraryFile).toHaveBeenCalledTimes(1));
-    const [, body] = mockApi.sliceLibraryFile.mock.calls[0];
+    const body = await slice(user);
     expect(body.filament_presets).toHaveLength(6);
     // The mixes still read from the five physical slots.
     expect(screen.getAllByTestId(/^mix-row-/)).toHaveLength(3);
@@ -199,12 +184,6 @@ describe('SliceModal — mixed-color project (#3919)', () => {
     beforeEach(async () => {
       await loadMixRecipes();
     });
-
-    async function slice(user: ReturnType<typeof userEvent.setup>) {
-      await user.click(screen.getByRole('button', { name: /^Slice$/ }));
-      await waitFor(() => expect(mockApi.sliceLibraryFile).toHaveBeenCalledTimes(1));
-      return mockApi.sliceLibraryFile.mock.calls[0][1];
-    }
 
     it('sends the edited mix only', async () => {
       const user = userEvent.setup();
@@ -335,9 +314,7 @@ describe('SliceModal — mixed-color project (#3919)', () => {
       await user.click(screen.getByRole('button', { name: 'Turn it on' }));
       await waitFor(() => expect(screen.queryByText(/alternating 50\/50 layers/)).toBeNull());
 
-      await user.click(screen.getByRole('button', { name: /^Slice$/ }));
-      await waitFor(() => expect(mockApi.sliceLibraryFile).toHaveBeenCalledTimes(1));
-      expect(mockApi.sliceLibraryFile.mock.calls[0][1].process_overrides).toMatchObject({
+      expect((await slice(user)).process_overrides).toMatchObject({
         enable_mixed_color_sublayer: '1',
       });
     });
@@ -363,9 +340,7 @@ describe('SliceModal — mixed-color project (#3919)', () => {
       await screen.findByTestId('mix-row-9');
 
       expect(screen.queryByText(/alternating 50\/50 layers/)).toBeNull();
-      await user.click(screen.getByRole('button', { name: /^Slice$/ }));
-      await waitFor(() => expect(mockApi.sliceLibraryFile).toHaveBeenCalledTimes(1));
-      const body = mockApi.sliceLibraryFile.mock.calls[0][1];
+      const body = await slice(user);
       expect(body.design_overrides).toEqual(['enable_mixed_color_sublayer']);
       expect(body.process_overrides?.enable_mixed_color_sublayer).toBeUndefined();
     });
@@ -388,9 +363,7 @@ describe('SliceModal — mixed-color project (#3919)', () => {
       await user.click(tick);
 
       expect(await screen.findByText(/alternating 50\/50 layers/)).toBeTruthy();
-      await user.click(screen.getByRole('button', { name: /^Slice$/ }));
-      await waitFor(() => expect(mockApi.sliceLibraryFile).toHaveBeenCalledTimes(1));
-      const body = mockApi.sliceLibraryFile.mock.calls[0][1];
+      const body = await slice(user);
       expect(body.design_overrides).toEqual([]);
       // The slicer keeps a project's own value unless it is told otherwise.
       expect(body.process_overrides).toMatchObject({ enable_mixed_color_sublayer: '0' });
@@ -516,9 +489,7 @@ describe('SliceModal — mixed-color project (#3919)', () => {
       fireEvent.change(screen.getByRole('slider', { name: /Share of/ }), { target: { value: '40' } });
       await useFileSettings(user);
 
-      await user.click(screen.getByRole('button', { name: /^Slice$/ }));
-      await waitFor(() => expect(mockApi.sliceLibraryFile).toHaveBeenCalledTimes(1));
-      const body = mockApi.sliceLibraryFile.mock.calls[0][1];
+      const body = await slice(user);
       expect(body.use_embedded_settings).toBe(true);
       // The same color as the edit gets with the project's own Magenta.
       expect(body.mixed_edits).toEqual([{ slot_id: 6, ratios: [0.4, 0.6], color: '#7B4D77' }]);

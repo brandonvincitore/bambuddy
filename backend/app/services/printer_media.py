@@ -546,9 +546,6 @@ async def build_printer_file(
     except DownloadDeadlineExceeded as exc:
         await asyncio.shield(asyncio.to_thread(shutil.rmtree, bundle_dir, ignore_errors=True))
         raise TimeoutError(f"Downloading {remote_path} from the printer took longer than its size allows") from exc
-    except PrinterFileDownloadError:
-        await asyncio.shield(asyncio.to_thread(shutil.rmtree, bundle_dir, ignore_errors=True))
-        raise
     except DownloadLimitExceeded as exc:
         await asyncio.shield(asyncio.to_thread(shutil.rmtree, bundle_dir, ignore_errors=True))
         raise PrinterFilesZipTooLargeError(f"Downloaded file exceeds the {MAX_PRINTER_ZIP_BYTES}-byte limit") from exc
@@ -640,12 +637,12 @@ async def _run_printer_files_job(
                 PrinterFilesJobStatus(job_id, printer.id, "cancelled", len(paths), filename=filename),
             )
         )
-    except PrinterFilesZipTooLargeError as exc:
-        await asyncio.to_thread(
-            _write_job_status,
-            PrinterFilesJobStatus(job_id, printer.id, "failed", len(paths), filename=filename, message=str(exc)),
-        )
-    except PrinterFilesZipInsufficientSpaceError as exc:
+    except (
+        PrinterFilesZipTooLargeError,
+        PrinterFilesZipInsufficientSpaceError,
+        PrinterFileDownloadError,
+        FileNotFoundError,
+    ) as exc:
         await asyncio.to_thread(
             _write_job_status,
             PrinterFilesJobStatus(job_id, printer.id, "failed", len(paths), filename=filename, message=str(exc)),
@@ -661,16 +658,6 @@ async def _run_printer_files_job(
                 filename=filename,
                 message=str(exc) or "Printer download preparation exceeded the 30-minute limit",
             ),
-        )
-    except PrinterFileDownloadError as exc:
-        await asyncio.to_thread(
-            _write_job_status,
-            PrinterFilesJobStatus(job_id, printer.id, "failed", len(paths), filename=filename, message=str(exc)),
-        )
-    except FileNotFoundError as exc:
-        await asyncio.to_thread(
-            _write_job_status,
-            PrinterFilesJobStatus(job_id, printer.id, "failed", len(paths), filename=filename, message=str(exc)),
         )
     except Exception:
         logger.exception("Printer download job %s failed", job_id)

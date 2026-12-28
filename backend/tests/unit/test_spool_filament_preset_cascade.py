@@ -100,16 +100,11 @@ class TestModelDefault:
     cascade so a client using it does not break silently.
     """
 
-    async def test_model_row_wins_over_the_spool_default(self, test_engine):
-        maker, spool_id = await _spool(test_engine)
-        await _add(maker, spool_id, "H2C", "", "GFSA09", "Bambu PLA Basic @BBL H2C")
-        assert await _resolve(maker, spool_id, "H2C", "0.4") == ("GFSA09", "Bambu PLA Basic @BBL H2C")
-
     async def test_it_applies_to_every_nozzle_of_that_model(self, test_engine):
         maker, spool_id = await _spool(test_engine)
         await _add(maker, spool_id, "H2C", "", "GFSA09", "Bambu PLA Basic @BBL H2C")
         for diameter in ("0.2", "0.4", "0.6", "0.8", ""):
-            assert (await _resolve(maker, spool_id, "H2C", diameter))[0] == "GFSA09", diameter
+            assert await _resolve(maker, spool_id, "H2C", diameter) == ("GFSA09", "Bambu PLA Basic @BBL H2C"), diameter
 
     async def test_other_models_are_untouched(self, test_engine):
         maker, spool_id = await _spool(test_engine)

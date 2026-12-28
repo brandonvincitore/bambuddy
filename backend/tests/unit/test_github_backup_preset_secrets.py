@@ -9,8 +9,6 @@ back.
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.services.github_backup import GitHubBackupService
 from backend.app.services.secret_fields import SECRET_PLACEHOLDER
 
@@ -30,64 +28,17 @@ MASKED = {
 }
 
 
-@pytest.mark.asyncio
-async def test_an_orca_printer_preset_keeps_its_connection_secrets_out(db_session):
+async def _collect_orca(db_session, files, content):
     svc = MagicMock()
-    svc.list_profiles = AsyncMock(return_value=[{"id": 1, "name": "p", "content": {"type": "machine", **CONNECTION}}])
+    svc.list_profiles = AsyncMock(return_value=[{"id": 1, "name": "p", "content": dict(content)}])
     svc.close = AsyncMock()
-    files: dict = {}
     with patch(
         "backend.app.api.routes.orca_cloud._build_authenticated_service", new_callable=AsyncMock, return_value=svc
     ):
         await GitHubBackupService()._collect_orca_profiles(db_session, files, "global", None)
 
-    (path,) = files
-    assert files[path]["profiles"][0]["content"] == {"type": "machine", **MASKED}
-    assert "value-" not in json.dumps(files)
 
-
-@pytest.mark.asyncio
-async def test_a_bambu_printer_preset_keeps_its_connection_secrets_out(db_session):
-    cloud = MagicMock()
-    cloud.is_authenticated = True
-    cloud.get_slicer_settings = AsyncMock(
-        return_value={"printer": {"private": [{"setting_id": "PMUS1", "name": "p", "version": "1"}], "public": []}}
-    )
-    cloud.get_setting_detail = AsyncMock(
-        return_value={"setting_id": "PMUS1", "name": "p", "base_id": "GM001", "setting": dict(CONNECTION)}
-    )
-    cloud.close = AsyncMock()
-    files: dict = {}
-    with patch("backend.app.api.routes.cloud.build_authenticated_cloud", new_callable=AsyncMock, return_value=cloud):
-        await GitHubBackupService()._collect_bambu_profiles(db_session, files, "global", None)
-
-    assert files["cloud_profiles/bambu/global/printer.json"]["profiles"][0]["setting"] == MASKED
-    assert "value-" not in json.dumps(files)
-
-
-@pytest.mark.asyncio
-async def test_an_empty_connection_secret_stays_empty(db_session):
-    svc = MagicMock()
-    svc.list_profiles = AsyncMock(return_value=[{"id": 1, "name": "p", "content": {"printhost_apikey": ""}}])
-    svc.close = AsyncMock()
-    files: dict = {}
-    with patch(
-        "backend.app.api.routes.orca_cloud._build_authenticated_service", new_callable=AsyncMock, return_value=svc
-    ):
-        await GitHubBackupService()._collect_orca_profiles(db_session, files, "global", None)
-
-    (path,) = files
-    assert files[path]["profiles"][0]["content"] == {"printhost_apikey": ""}
-
-
-@pytest.mark.asyncio
-async def test_a_login_in_a_preset_url_is_masked(db_session):
-    content = {
-        "print_host": "http://pi:value-four@octopi.local",
-        "print_host_webui": "https://value-five@octopi.local/ui",
-        "printer_settings_id": "http://octopi.local",
-        "post_process": ["http://u:value-six@octopi.local/hook", "plain"],
-    }
+async def _collect_bambu(db_session, files, content):
     cloud = MagicMock()
     cloud.is_authenticated = True
     cloud.get_slicer_settings = AsyncMock(
@@ -97,18 +48,45 @@ async def test_a_login_in_a_preset_url_is_masked(db_session):
         return_value={"setting_id": "PMUS1", "name": "p", "base_id": "GM001", "setting": dict(content)}
     )
     cloud.close = AsyncMock()
-    svc = MagicMock()
-    svc.list_profiles = AsyncMock(return_value=[{"id": 1, "name": "p", "content": dict(content)}])
-    svc.close = AsyncMock()
-    files: dict = {}
-    with (
-        patch("backend.app.api.routes.cloud.build_authenticated_cloud", new_callable=AsyncMock, return_value=cloud),
-        patch(
-            "backend.app.api.routes.orca_cloud._build_authenticated_service", new_callable=AsyncMock, return_value=svc
-        ),
-    ):
+    with patch("backend.app.api.routes.cloud.build_authenticated_cloud", new_callable=AsyncMock, return_value=cloud):
         await GitHubBackupService()._collect_bambu_profiles(db_session, files, "global", None)
-        await GitHubBackupService()._collect_orca_profiles(db_session, files, "global", None)
+
+
+async def test_an_orca_printer_preset_keeps_its_connection_secrets_out(db_session):
+    files: dict = {}
+    await _collect_orca(db_session, files, {"type": "machine", **CONNECTION})
+
+    (path,) = files
+    assert files[path]["profiles"][0]["content"] == {"type": "machine", **MASKED}
+    assert "value-" not in json.dumps(files)
+
+
+async def test_a_bambu_printer_preset_keeps_its_connection_secrets_out(db_session):
+    files: dict = {}
+    await _collect_bambu(db_session, files, CONNECTION)
+
+    assert files["cloud_profiles/bambu/global/printer.json"]["profiles"][0]["setting"] == MASKED
+    assert "value-" not in json.dumps(files)
+
+
+async def test_an_empty_connection_secret_stays_empty(db_session):
+    files: dict = {}
+    await _collect_orca(db_session, files, {"printhost_apikey": ""})
+
+    (path,) = files
+    assert files[path]["profiles"][0]["content"] == {"printhost_apikey": ""}
+
+
+async def test_a_login_in_a_preset_url_is_masked(db_session):
+    content = {
+        "print_host": "http://pi:value-four@octopi.local",
+        "print_host_webui": "https://value-five@octopi.local/ui",
+        "printer_settings_id": "http://octopi.local",
+        "post_process": ["http://u:value-six@octopi.local/hook", "plain"],
+    }
+    files: dict = {}
+    await _collect_bambu(db_session, files, content)
+    await _collect_orca(db_session, files, content)
 
     masked = {
         "print_host": "http://pi:[REDACTED]@octopi.local",

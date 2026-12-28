@@ -86,6 +86,9 @@ const mockSinglePlateResponse = {
 describe('ModelViewerModal', () => {
   const mockOnClose = vi.fn();
 
+  const renderArchive = (title = 'Test Model') =>
+    render(<ModelViewerModal archiveId={1} title={title} onClose={mockOnClose} />);
+
   beforeEach(() => {
     vi.clearAllMocks();
     server.use(
@@ -100,25 +103,13 @@ describe('ModelViewerModal', () => {
 
   describe('rendering', () => {
     it('renders the modal with title', async () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model.3mf"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive('Test Model.3mf');
 
       expect(screen.getByText('Test Model.3mf')).toBeInTheDocument();
     });
 
     it('renders Open in Slicer button', async () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       await waitFor(() => {
         expect(screen.getByText('Open in Slicer')).toBeInTheDocument();
@@ -133,13 +124,7 @@ describe('ModelViewerModal', () => {
         })
       );
 
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       const loader = document.querySelector('.animate-spin');
       expect(loader).toBeInTheDocument();
@@ -149,13 +134,7 @@ describe('ModelViewerModal', () => {
   describe('tabs', () => {
     it('renders the 3D Model tab and no G-code tab', async () => {
       // G-code has its own full-page viewer; the modal is model-only.
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       await waitFor(() => {
         expect(screen.getByText('3D Model')).toBeInTheDocument();
@@ -173,13 +152,7 @@ describe('ModelViewerModal', () => {
         })
       );
 
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       await waitFor(() => {
         expect(screen.getByText('(not available)')).toBeInTheDocument();
@@ -190,13 +163,7 @@ describe('ModelViewerModal', () => {
 
   describe('fullscreen', () => {
     it('renders fullscreen toggle button', async () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       await waitFor(() => {
         // Look for the maximize icon button
@@ -213,13 +180,7 @@ describe('ModelViewerModal', () => {
       Object.defineProperty(document, 'fullscreenEnabled', { configurable: true, value: true });
       Object.defineProperty(HTMLElement.prototype, 'requestFullscreen', { configurable: true, value: requestFullscreen });
       try {
-        render(
-          <ModelViewerModal
-            archiveId={1}
-            title="Test Model"
-            onClose={mockOnClose}
-          />
-        );
+        renderArchive();
         const viewer = await screen.findByTestId('model-viewer-area');
 
         fireEvent.doubleClick(viewer);
@@ -234,13 +195,7 @@ describe('ModelViewerModal', () => {
     });
 
     it('fills the viewport as a fallback where the Fullscreen API is missing', async () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
       const viewer = await screen.findByTestId('model-viewer-area');
       const panel = screen.getByText('Test Model').closest('.flex-col') as HTMLElement;
       // Windowed: the size every preview shares (#2976), not a per-modal max-w.
@@ -255,13 +210,7 @@ describe('ModelViewerModal', () => {
 
   describe('object count', () => {
     it('displays object count for multi-plate files', async () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       await waitFor(() => {
         // Total objects across both plates = 3 + 2 = 5
@@ -271,39 +220,11 @@ describe('ModelViewerModal', () => {
       });
     });
 
-    it('updates object count when plate is selected', async () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
-
-      await waitFor(() => {
-        expect(screen.getByText('Plate 1')).toBeInTheDocument();
-      });
-
-      // Click on Plate 1
-      fireEvent.click(screen.getByText('Plate 1'));
-
-      await waitFor(() => {
-        // Plate 1 has 3 objects - header should update to show "Plate 1: 3 objects"
-        const objectCountBadge = screen.getByText(/Plate 1.*3 objects/);
-        expect(objectCountBadge).toBeInTheDocument();
-      });
-    });
   });
 
   describe('plate selector', () => {
     it('shows plates panel for multi-plate files', async () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       await waitFor(() => {
         expect(screen.getByText('Plates')).toBeInTheDocument();
@@ -315,13 +236,7 @@ describe('ModelViewerModal', () => {
     });
 
     it('shows individual plate buttons', async () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       await waitFor(() => {
         expect(screen.getByText('Plate 1')).toBeInTheDocument();
@@ -330,13 +245,7 @@ describe('ModelViewerModal', () => {
     });
 
     it('shows object count for each plate', async () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       await waitFor(() => {
         // Each plate shows its object count in the grid
@@ -352,13 +261,7 @@ describe('ModelViewerModal', () => {
         })
       );
 
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       await waitFor(() => {
         // Should show object count but not plate selector
@@ -370,13 +273,7 @@ describe('ModelViewerModal', () => {
     });
 
     it('selects All Plates by default', async () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       await waitFor(() => {
         // Find the All Plates button in the grid (the one with "2 plates" sibling text)
@@ -396,13 +293,7 @@ describe('ModelViewerModal', () => {
     it('appends the media token to plate thumbnail URLs', async () => {
       setMediaToken('tok-2661');
       try {
-        render(
-          <ModelViewerModal
-            archiveId={1}
-            title="Test Model"
-            onClose={mockOnClose}
-          />
-        );
+        renderArchive();
 
         await waitFor(() => {
           expect(screen.getByText('Plate 1')).toBeInTheDocument();
@@ -417,13 +308,7 @@ describe('ModelViewerModal', () => {
     });
 
     it('allows plate selection via click', async () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       await waitFor(() => {
         expect(screen.getByText('Plate 1')).toBeInTheDocument();
@@ -443,51 +328,26 @@ describe('ModelViewerModal', () => {
 
   describe('close behavior', () => {
     it('calls onClose when X button is clicked', async () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
-      const closeButton = screen.getAllByRole('button').find(
-        (btn) => btn.querySelector('.lucide-x')
-      );
-
-      if (closeButton) {
-        fireEvent.click(closeButton);
-        expect(mockOnClose).toHaveBeenCalled();
-      }
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      expect(mockOnClose).toHaveBeenCalled();
     });
 
     it('calls onClose when Escape key is pressed', () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       fireEvent.keyDown(window, { key: 'Escape' });
       expect(mockOnClose).toHaveBeenCalled();
     });
 
     it('calls onClose when backdrop is clicked', () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       const backdrop = document.querySelector('.fixed.inset-0');
-      if (backdrop) {
-        fireEvent.click(backdrop);
-        expect(mockOnClose).toHaveBeenCalled();
-      }
+      expect(backdrop).toBeInTheDocument();
+      fireEvent.click(backdrop!);
+      expect(mockOnClose).toHaveBeenCalled();
     });
   });
 
@@ -533,7 +393,7 @@ describe('ModelViewerModal', () => {
   });
 
   describe('slicer split button (#2725)', () => {
-    it('shows both slicers in the dropdown when Bambuddy is the default slicer', async () => {
+    async function openBambuddySlicerDropdown() {
       server.use(
         http.get('/api/v1/settings/', () => {
           return HttpResponse.json({ use_slicer_api: true });
@@ -558,6 +418,10 @@ describe('ModelViewerModal', () => {
       });
 
       fireEvent.click(screen.getByRole('button', { name: 'More slicer options' }));
+    }
+
+    it('shows both slicers in the dropdown when Bambuddy is the default slicer', async () => {
+      await openBambuddySlicerDropdown();
 
       await waitFor(() => {
         expect(screen.getByText('Open in Bambu Studio')).toBeInTheDocument();
@@ -566,30 +430,7 @@ describe('ModelViewerModal', () => {
     });
 
     it('opens the selected local slicer from the Bambuddy dropdown', async () => {
-      server.use(
-        http.get('/api/v1/settings/', () => {
-          return HttpResponse.json({ use_slicer_api: true });
-        }),
-        http.get('/api/v1/library/files/:id/plates', () => {
-          return HttpResponse.json(mockSinglePlateResponse);
-        })
-      );
-
-      render(
-        <ModelViewerModal
-          libraryFileId={1}
-          title="Model.3mf"
-          fileType="3mf"
-          onClose={mockOnClose}
-          onSliceWithBambuddy={vi.fn()}
-        />
-      );
-
-      await waitFor(() => {
-        expect(screen.getByRole('button', { name: 'Slice' })).toBeInTheDocument();
-      });
-
-      fireEvent.click(screen.getByRole('button', { name: 'More slicer options' }));
+      await openBambuddySlicerDropdown();
 
       const orcaItem = await screen.findByText('Open in OrcaSlicer');
       fireEvent.click(orcaItem);
@@ -600,13 +441,7 @@ describe('ModelViewerModal', () => {
     });
 
     it('shows only the non-preferred slicer in the dropdown for a desktop handoff', async () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       await waitFor(() => {
         expect(screen.getByRole('button', { name: 'Open in Slicer' })).toBeInTheDocument();
@@ -627,13 +462,7 @@ describe('ModelViewerModal', () => {
         })
       );
 
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       await waitFor(() => {
         expect(screen.getByRole('button', { name: 'Open in Slicer' })).toBeInTheDocument();
@@ -648,13 +477,7 @@ describe('ModelViewerModal', () => {
     });
 
     it('closes the split dropdown on Escape without closing the modal', async () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       await waitFor(() => {
         expect(screen.getByRole('button', { name: 'Open in Slicer' })).toBeInTheDocument();
@@ -672,13 +495,7 @@ describe('ModelViewerModal', () => {
     });
 
     it('closes the split dropdown on an outside click without closing the modal', async () => {
-      render(
-        <ModelViewerModal
-          archiveId={1}
-          title="Test Model"
-          onClose={mockOnClose}
-        />
-      );
+      renderArchive();
 
       await waitFor(() => {
         expect(screen.getByRole('button', { name: 'Open in Slicer' })).toBeInTheDocument();

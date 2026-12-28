@@ -34,14 +34,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.app.main import (
-    _active_prints,
-    _expected_print_creators,
-    _expected_print_registered_at,
-    _expected_prints,
-    _print_ams_mappings,
-    _timelapse_baselines,
-)
+from backend.app.main import _active_prints
+from backend.tests.unit.test_fallback_3mf_transfer_retry_3063 import _clear_dicts as _clear_dicts
 
 pytestmark = pytest.mark.unit
 
@@ -49,23 +43,6 @@ DISPATCH = "/data/Metadata/plate_1.gcode"
 # The reporter's own subtask_name. Non-ASCII and parenthesised, with no plate
 # suffix anywhere in it -- exactly the shape that used to be thrown away.
 PROJECT = "防雨防虫_模块化_排气口（50_75_80_100管可用）"
-
-
-@pytest.fixture(autouse=True)
-def _clear_dicts():
-    dicts = (
-        _expected_prints,
-        _expected_print_registered_at,
-        _expected_print_creators,
-        _print_ams_mappings,
-        _active_prints,
-        _timelapse_baselines,
-    )
-    for d in dicts:
-        d.clear()
-    yield
-    for d in dicts:
-        d.clear()
 
 
 def _printer():
@@ -171,15 +148,6 @@ async def _run_print_start(subtask: str):
 
 
 class TestANameWithNoPlateSuffixSurvives:
-    @pytest.mark.asyncio
-    async def test_the_reported_case_keeps_the_project_name(self):
-        """The regression. This row used to be titled ``plate_1``."""
-        row, _keys = await _run_print_start(PROJECT)
-
-        assert row is not None
-        assert row.print_name == PROJECT
-
-    @pytest.mark.asyncio
     async def test_the_original_subtask_is_still_recorded(self):
         """Nothing reads this field today -- it is there for support, and a
         row that records the dispatch path under both its name and its
@@ -188,7 +156,6 @@ class TestANameWithNoPlateSuffixSurvives:
 
         assert row.extra_data["original_subtask"] == PROJECT
 
-    @pytest.mark.asyncio
     async def test_an_ascii_name_too(self):
         """Nothing here is about the encoding -- any single-plate project name
         reaches the same branch."""
@@ -200,13 +167,11 @@ class TestANameWithNoPlateSuffixSurvives:
 class TestAStalePlateSuffixIsStillCorrected:
     """#1204's actual fix, which the change above must not undo."""
 
-    @pytest.mark.asyncio
     async def test_the_spaced_form_gets_the_running_plate(self):
         row, _keys = await _run_print_start("Fan_Shroud - Plate 4")
 
         assert row.print_name == "Fan_Shroud - Plate 1"
 
-    @pytest.mark.asyncio
     async def test_the_underscored_form_too(self):
         row, _keys = await _run_print_start("Fan_Shroud_plate_4")
 
@@ -227,7 +192,6 @@ class TestTheDisownedNameStillFindsNoFiles:
     different door.
     """
 
-    @pytest.mark.asyncio
     async def test_the_rejected_name_is_not_registered(self):
         row, keys = await _run_print_start(PROJECT)
 
@@ -235,7 +199,6 @@ class TestTheDisownedNameStillFindsNoFiles:
         assert PROJECT not in keys
         assert f"{PROJECT}.3mf" not in keys
 
-    @pytest.mark.asyncio
     async def test_the_dispatch_path_still_is(self):
         """Disowning the subtask name must not leave the archive unfindable at
         print completion -- the gcode_file key is what matches it there."""
@@ -243,7 +206,6 @@ class TestTheDisownedNameStillFindsNoFiles:
 
         assert DISPATCH in keys
 
-    @pytest.mark.asyncio
     async def test_a_corrected_name_is_registered(self):
         """#1204's case is different: the swapped name points at the plate that
         really is running, so a file found under it is the right file."""

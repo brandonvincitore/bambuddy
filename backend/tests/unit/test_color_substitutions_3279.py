@@ -114,14 +114,12 @@ class TestColorSubstitutionsFor:
             setattr(item, key, value)
         return item
 
-    @pytest.mark.asyncio
     async def test_reports_the_substituted_slot(self):
         with patch("backend.app.services.print_scheduler.printer_manager") as pm:
             pm.get_status.return_value = MagicMock()
             found = await self._scheduler()._color_substitutions_for(AsyncMock(), self._item())
         assert json.loads(found) == [{"slot_id": 1, "type": "PLA", "wanted": "#A4AAAC", "got": "#000000", "tray": 1}]
 
-    @pytest.mark.asyncio
     async def test_a_colour_swapped_on_purpose_is_not_reported(self):
         swapped = json.dumps([{"slot_id": 1, "type": "PLA", "color": "#000000"}])
         with patch("backend.app.services.print_scheduler.printer_manager") as pm:
@@ -131,7 +129,6 @@ class TestColorSubstitutionsFor:
             )
         assert found is None
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "fields",
         [{"ams_mapping": None}, {"ams_mapping": "not json"}, {"ams_mapping": '{"0": 1}'}, {"printer_id": None}],
@@ -142,7 +139,6 @@ class TestColorSubstitutionsFor:
             found = await self._scheduler()._color_substitutions_for(AsyncMock(), self._item(**fields))
         assert found is None
 
-    @pytest.mark.asyncio
     async def test_no_status_or_no_file_records_nothing(self):
         with patch("backend.app.services.print_scheduler.printer_manager") as pm:
             pm.get_status.return_value = None
@@ -150,7 +146,6 @@ class TestColorSubstitutionsFor:
             pm.get_status.return_value = MagicMock()
             assert await self._scheduler(requirements=None)._color_substitutions_for(AsyncMock(), self._item()) is None
 
-    @pytest.mark.asyncio
     async def test_a_failing_check_records_nothing(self):
         scheduler = self._scheduler()
         scheduler._get_filament_requirements = AsyncMock(side_effect=RuntimeError("boom"))
@@ -163,7 +158,6 @@ SUBSTITUTED = json.dumps([{"slot_id": 1, "type": "PLA", "wanted": "#A4AAAC", "go
 
 
 class TestRecordedWhenSent:
-    @pytest.mark.asyncio
     async def test_stored_with_the_move_to_printing(self, queue_factory):
         ctx = await queue_factory()
 
@@ -175,7 +169,6 @@ class TestRecordedWhenSent:
         assert item.status == "printing"
         assert item.color_substitutions == SUBSTITUTED
 
-    @pytest.mark.asyncio
     async def test_a_new_send_replaces_the_last_answer(self, queue_factory):
         """A retried job is compared again; a stale note must not survive."""
         ctx = await queue_factory()
@@ -204,7 +197,6 @@ class TestDroppedWhenThePrintNeverStarts:
             item.color_substitutions = SUBSTITUTED
             await db.commit()
 
-    @pytest.mark.asyncio
     async def test_back_to_the_queue(self, queue_factory):
         ctx = await queue_factory()
         await self._printing_with_a_note(ctx)
@@ -217,7 +209,6 @@ class TestDroppedWhenThePrintNeverStarts:
             item = await db.get(PrintQueueItem, ctx.queue_item_id)
         assert (item.status, item.color_substitutions) == ("pending", None)
 
-    @pytest.mark.asyncio
     async def test_failed_before_it_started(self, queue_factory):
         ctx = await queue_factory()
         await self._printing_with_a_note(ctx)

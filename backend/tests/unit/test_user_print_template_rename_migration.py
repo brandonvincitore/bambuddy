@@ -12,8 +12,6 @@ the row still has the old default name — admins who renamed the template
 themselves keep their custom name. This test verifies both branches.
 """
 
-from __future__ import annotations
-
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -98,9 +96,7 @@ async def test_migration_preserves_user_edited_names(engine):
         await _migrate_rename_user_print_template_names(conn)
 
     async with engine.begin() as conn:
-        # Custom name preserved
         assert await _name_for(conn, "user_print_complete") == "My Custom Renamed Template"
-        # Default name renamed
         assert await _name_for(conn, "user_print_failed") == "User Print Failed Email"
 
 
@@ -131,9 +127,7 @@ async def test_migration_is_idempotent(engine):
 
     async with engine.begin() as conn:
         for event_type, new_name in _NEW_DEFAULTS.items():
-            current = await _name_for(conn, event_type)
-            assert current == new_name
-            assert "Email Email" not in current
+            assert await _name_for(conn, event_type) == new_name
 
 
 async def test_migration_handles_empty_table(engine):

@@ -351,8 +351,7 @@ AUX_FANS_LEFT_FIRST_MODELS = frozenset(["X2D", "N6"])
 
 def aux_fan_sides(model: str | None) -> tuple[str, str]:
     """Which side the ``aux`` (part 2) and ``aux2`` (part 10) fans are on: ("left"|"right", ...)."""
-    normalized = (model or "").strip().upper().replace(" ", "").replace("-", "")
-    if normalized in AUX_FANS_LEFT_FIRST_MODELS:
+    if _model_key(model) in AUX_FANS_LEFT_FIRST_MODELS:
         return "left", "right"
     return "right", "left"
 
@@ -371,8 +370,7 @@ def has_ethernet(model: str | None) -> bool:
     """Return True if the printer model has an ethernet port."""
     if not model:
         return False
-    normalized = model.strip().upper().replace(" ", "").replace("-", "")
-    return normalized in ETHERNET_MODELS
+    return _model_key(model) in ETHERNET_MODELS
 
 
 def has_external_storage(model: str | None) -> bool:
@@ -386,8 +384,7 @@ def has_external_storage(model: str | None) -> bool:
     """
     if not model:
         return True
-    normalized = model.strip().upper().replace(" ", "").replace("-", "")
-    return normalized not in NO_EXTERNAL_STORAGE_MODELS
+    return _model_key(model) not in NO_EXTERNAL_STORAGE_MODELS
 
 
 def has_remote_storage_toggle(model: str | None) -> bool:
@@ -404,16 +401,14 @@ def has_remote_storage_toggle(model: str | None) -> bool:
     """
     if not model:
         return True
-    normalized = model.strip().upper().replace(" ", "").replace("-", "")
-    return normalized not in NO_REMOTE_STORAGE_TOGGLE_MODELS
+    return _model_key(model) not in NO_REMOTE_STORAGE_TOGGLE_MODELS
 
 
 def is_dual_nozzle_model(model: str | None) -> bool:
     """Return True if the printer model has two nozzles (H2D family / X2D)."""
     if not model:
         return False
-    normalized = model.strip().upper().replace(" ", "").replace("-", "")
-    return normalized in DUAL_NOZZLE_MODELS
+    return _model_key(model) in DUAL_NOZZLE_MODELS
 
 
 # Printers Bambu Studio offers nozzle offset calibration for (its printer
@@ -506,8 +501,7 @@ def is_nozzle_rack_model(model: str | None) -> bool:
     """
     if not model:
         return False
-    normalized = model.strip().upper().replace(" ", "").replace("-", "")
-    return normalized in NOZZLE_RACK_MODELS
+    return _model_key(model) in NOZZLE_RACK_MODELS
 
 
 def supports_nozzle_flow_type(model: str | None) -> bool:
@@ -533,8 +527,7 @@ def supports_nozzle_flow_type(model: str | None) -> bool:
     """
     if not model:
         return True
-    normalized = model.strip().upper().replace(" ", "").replace("-", "")
-    return normalized not in SINGLE_NOZZLE_FLOW_MODELS
+    return _model_key(model) not in SINGLE_NOZZLE_FLOW_MODELS
 
 
 # Models whose firmware predates Bambu's newer MQTT protocol, so Bambu Studio
@@ -562,7 +555,7 @@ def get_rod_type(model: str | None) -> str | None:
     """
     if not model:
         return None
-    normalized = model.strip().upper().replace(" ", "").replace("-", "")
+    normalized = _model_key(model)
     if normalized in CARBON_ROD_MODELS:
         return "carbon"
     if normalized in STEEL_ROD_MODELS:

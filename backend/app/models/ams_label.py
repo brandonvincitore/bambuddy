@@ -4,8 +4,8 @@ Users can assign a custom label to each AMS (e.g. "Workshop AMS", "Silk Colours"
 that is displayed in place of or alongside the auto-generated label (AMS-A, HT-A, …).
 
 Labels are keyed by AMS serial number so they persist when the AMS is moved to a
-different printer.  A fallback (printer_id + ams_id) is retained for units whose
-serial number is not yet known.
+different printer. For a unit with no known serial, the route stores a
+synthetic serial key derived from the printer and AMS IDs.
 """
 
 from datetime import datetime

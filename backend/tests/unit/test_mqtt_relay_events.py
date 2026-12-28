@@ -58,7 +58,6 @@ def relay():
         yield relay
 
 
-@pytest.mark.asyncio
 async def test_each_enabled_plug_publishes_its_energy(db_session, relay):
     plug = await _plug(db_session)
     await _plug(db_session, name="Off", enabled=False)
@@ -70,7 +69,6 @@ async def test_each_enabled_plug_publishes_its_energy(db_session, relay):
     relay.on_smart_plug_energy.assert_awaited_once_with(plug.id, "Printer plug", 120.5, 1.25, 310.0)
 
 
-@pytest.mark.asyncio
 async def test_a_plug_that_cannot_be_read_publishes_nothing(db_session, relay):
     await _plug(db_session)
     with patch("backend.app.services.smart_plug_manager.get_plug_energy", AsyncMock(return_value=None)):
@@ -79,7 +77,6 @@ async def test_a_plug_that_cannot_be_read_publishes_nothing(db_session, relay):
     relay.on_smart_plug_energy.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_one_failing_plug_does_not_stop_the_others(db_session, relay):
     await _plug(db_session, name="Broken")
     good = await _plug(db_session, name="Good")
@@ -96,7 +93,6 @@ async def test_one_failing_plug_does_not_stop_the_others(db_session, relay):
 
 
 @pytest.mark.parametrize(("enabled", "connected"), [(False, False), (True, False)])
-@pytest.mark.asyncio
 async def test_no_plug_is_read_while_the_relay_is_off(db_session, relay, enabled, connected):
     """The loop runs on every install; only relay users pay for the reads."""
     await _plug(db_session)
@@ -111,7 +107,6 @@ async def test_no_plug_is_read_while_the_relay_is_off(db_session, relay, enabled
     relay.on_smart_plug_energy.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_an_mqtt_plug_that_stopped_reporting_publishes_nothing(db_session, relay):
     """An MQTT plug's values are the last message received; once the plug goes
     quiet they are stale, and publishing them every minute would report a dead
@@ -181,7 +176,6 @@ def session_for(db_session):
         yield
 
 
-@pytest.mark.asyncio
 async def test_publish_plug_state_names_the_printer_from_the_database(db_session, session_for):
     """Not from the connection cache: that keeps a renamed printer's old name
     and has none for an inactive printer."""
@@ -208,7 +202,6 @@ async def test_publish_plug_state_names_the_printer_from_the_database(db_session
     assert relay.on_smart_plug_state.await_args_list[1].kwargs["state"] == "on"
 
 
-@pytest.mark.asyncio
 async def test_a_home_assistant_script_is_not_a_plug_switching(session_for):
     """Running a script through its entity changes no power state."""
     from backend.app.services.smart_plug_manager import publish_plug_state
@@ -222,7 +215,6 @@ async def test_a_home_assistant_script_is_not_a_plug_switching(session_for):
     assert relay.on_smart_plug_state.await_args.kwargs["plug_id"] == 6
 
 
-@pytest.mark.asyncio
 async def test_publish_plug_state_never_raises():
     """Switching the plug worked; a broker problem must not turn that into an error."""
     from backend.app.services.smart_plug_manager import publish_plug_state
@@ -232,7 +224,6 @@ async def test_publish_plug_state_never_raises():
         await publish_plug_state(3, "X1C plug", None, on=True)
 
 
-@pytest.mark.asyncio
 async def test_the_delayed_auto_off_publishes_with_the_plug_name():
     manager = SmartPlugManager()
     service = AsyncMock()
@@ -249,9 +240,6 @@ async def test_the_delayed_auto_off_publishes_with_the_plug_name():
         )
 
     publish.assert_awaited_once_with(3, "X1C plug", 1, on=False, ha_entity_id=None)
-
-
-# -- maintenance/alert carries the real values -----------------------------------
 
 
 def test_a_print_hours_item_reports_hours_since_and_the_interval():

@@ -13,7 +13,6 @@ from httpx import AsyncClient
 from backend.app.models.print_log import PrintLogEntry
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_stats_count_reprints_independently(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -69,13 +68,10 @@ async def test_stats_count_reprints_independently(
     assert body["successful_prints"] == 1
     assert body["failed_prints"] == 1
 
-    # 100g + 10g — NOT 10g (which is what archives.filament_used_grams alone
-    # would give if the archive's runtime fields were the source of truth).
     assert body["total_filament_grams"] == pytest.approx(110.0)
     assert body["total_cost"] == pytest.approx(2.75)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_archive_list_includes_run_aggregates(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -124,7 +120,6 @@ async def test_archive_list_includes_run_aggregates(
     assert row["last_run_at"] is not None  # max(started_at) populated
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_runs_endpoint_returns_runs_newest_first(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -170,7 +165,6 @@ async def test_runs_endpoint_returns_runs_newest_first(
     assert body["items"][1]["filament_used_grams"] == pytest.approx(50.0)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_purge_stats_also_deletes_linked_runs(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -220,7 +214,6 @@ async def test_purge_stats_also_deletes_linked_runs(
     assert keep_remaining.scalar() == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_soft_delete_keeps_runs_for_stats(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -247,7 +240,6 @@ async def test_soft_delete_keeps_runs_for_stats(
     assert stats["total_filament_grams"] >= 75.0
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_time_accuracy_excludes_multi_plate_plate_by_plate_outliers(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -350,9 +342,9 @@ class TestComputeTimeAccuracyMultiRun:
             plate_estimates=None,
         )
 
-    def test_single_run_keeps_original_behaviour(self):
-        """``run_count == 1`` is the case the badge was designed for —
-        compute and return both actual + accuracy as before."""
+    @pytest.mark.parametrize("run_count", [0, 1], ids=["legacy-no-runs", "single-run"])
+    def test_at_most_one_run_keeps_original_behaviour(self, run_count):
+        """Legacy imports can have valid archive timestamps without a print log."""
         from backend.app.api.routes.archives import compute_time_accuracy
 
         archive = self._make_archive(
@@ -360,7 +352,7 @@ class TestComputeTimeAccuracyMultiRun:
             started_at=datetime(2026, 5, 1, 10, 0, tzinfo=timezone.utc),
             completed_at=datetime(2026, 5, 1, 11, 0, tzinfo=timezone.utc),
         )
-        result = compute_time_accuracy(archive, run_aggregate={"run_count": 1})
+        result = compute_time_accuracy(archive, run_aggregate={"run_count": run_count})
 
         assert result["actual_time_seconds"] == 3600
         assert result["time_accuracy"] == 100.0
@@ -400,27 +392,7 @@ class TestComputeTimeAccuracyMultiRun:
         assert result["actual_time_seconds"] == 6364
         assert result["time_accuracy"] is None
 
-    def test_run_count_zero_keeps_original_behaviour(self):
-        """A run_aggregate that exists but reports zero runs (edge case from
-        the LEFT JOIN-style helper) must not trigger suppression — that's
-        not the multi-run shape, it's the no-runs shape, and the
-        per-archive timestamps are still meaningful (the archive was
-        marked completed without a PrintLogEntry trail, e.g. legacy
-        imports)."""
-        from backend.app.api.routes.archives import compute_time_accuracy
 
-        archive = self._make_archive(
-            print_time_seconds=3600,
-            started_at=datetime(2026, 5, 1, 10, 0, tzinfo=timezone.utc),
-            completed_at=datetime(2026, 5, 1, 11, 0, tzinfo=timezone.utc),
-        )
-        result = compute_time_accuracy(archive, run_aggregate={"run_count": 0})
-
-        assert result["actual_time_seconds"] == 3600
-        assert result["time_accuracy"] == 100.0
-
-
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_archive_list_suppresses_time_accuracy_for_multi_run_archives(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -467,10 +439,9 @@ async def test_archive_list_suppresses_time_accuracy_for_multi_run_archives(
     assert row["run_count"] == 3
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_archive_list_keeps_time_accuracy_for_single_run_archives(
-    async_client: AsyncClient, archive_factory, printer_factory, db_session
+    async_client: AsyncClient, archive_factory, printer_factory
 ):
     """Sanity check for the #1608 fix: single-run archives (the case the
     badge was designed for) keep their original badge behaviour."""
@@ -482,19 +453,7 @@ async def test_archive_list_keeps_time_accuracy_for_single_run_archives(
         print_time_seconds=3600,
         started_at=datetime(2026, 5, 1, 10, 0, tzinfo=timezone.utc),
         completed_at=datetime(2026, 5, 1, 11, 0, tzinfo=timezone.utc),
-        with_run=False,
     )
-    db_session.add(
-        PrintLogEntry(
-            archive_id=archive.id,
-            printer_id=archive.printer_id,
-            status="completed",
-            started_at=datetime(2026, 5, 1, 10, 0, tzinfo=timezone.utc),
-            completed_at=datetime(2026, 5, 1, 11, 0, tzinfo=timezone.utc),
-            duration_seconds=3600,
-        )
-    )
-    await db_session.commit()
 
     row = next(r for r in (await async_client.get("/api/v1/archives/")).json() if r["id"] == archive.id)
 
@@ -510,7 +469,6 @@ async def test_archive_list_keeps_time_accuracy_for_single_run_archives(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_estimated_run_shows_no_time_accuracy(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -542,7 +500,6 @@ async def test_an_estimated_run_shows_no_time_accuracy(
     assert row["print_time_seconds"] == 3600
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_estimated_run_is_no_accuracy_sample_but_counts_its_time(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -570,7 +527,6 @@ async def test_an_estimated_run_is_no_accuracy_sample_but_counts_its_time(
     assert body["total_print_time_hours"] == pytest.approx(11200 / 3600, abs=0.06)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_run_without_an_estimate_shows_no_reconnect_gap(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -624,7 +580,6 @@ def _plate_run(archive, day: int, *, grams: float, cost: float, energy_kwh=None,
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_archive_printed_plate_by_plate_carries_what_all_its_prints_cost(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -668,7 +623,6 @@ async def test_an_archive_printed_plate_by_plate_carries_what_all_its_prints_cos
     assert stats["total_cost"] == pytest.approx(body["total_cost"])
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_no_energy_total_when_no_print_measured_any(
     async_client: AsyncClient, archive_factory, printer_factory, db_session

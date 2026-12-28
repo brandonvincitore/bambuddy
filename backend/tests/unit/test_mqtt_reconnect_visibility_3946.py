@@ -52,19 +52,13 @@ class TestFailedAttemptsAreLogged:
         assert len(_attempt_lines(caplog)) == 1
         assert printer._connect_failures == 5
 
-    def test_reconnect_reports_the_failed_attempts(self, caplog):
+    def test_reconnect_reports_the_failed_attempts_and_ends_the_outage(self, caplog):
         printer = _printer()
         for _ in range(3):
             _fail(printer, TimeoutError("timed out"))
         with caplog.at_level("INFO", logger="backend.app.services.bambu_mqtt"):
             printer._on_connect(mqtt.Client(mqtt.CallbackAPIVersion.VERSION2), None, {}, 0)
         assert any("MQTT reconnected after 3 failed attempt(s)" in r.getMessage() for r in caplog.records)
-
-    def test_a_successful_connect_ends_the_outage(self, caplog):
-        printer = _printer()
-        _fail(printer, TimeoutError("timed out"))
-        _fail(printer, TimeoutError("timed out"))
-        printer._on_connect(mqtt.Client(mqtt.CallbackAPIVersion.VERSION2), None, {}, 0)
         assert printer._connect_failures == 0
         caplog.clear()
         with caplog.at_level("INFO", logger="backend.app.services.bambu_mqtt"):

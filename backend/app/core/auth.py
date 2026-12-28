@@ -4,10 +4,11 @@ import logging
 import os
 import secrets
 import time
+from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 import anyio
 import jwt
@@ -559,12 +560,6 @@ def require_api_key_scope(
             if not await is_auth_enabled(db):
                 return ScopedCaller()
 
-            credentials_exception = HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Could not validate credentials",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-
             # API key path — X-API-Key header or Bearer bb_xxx
             api_key_value: str | None = None
             if x_api_key:
@@ -603,27 +598,9 @@ def require_api_key_scope(
                     )
                 return ScopedCaller(api_key=api_key)
 
-            # JWT path
             if credentials is None:
-                raise credentials_exception
-
-            try:
-                payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
-                username: str = payload.get("sub")
-                if username is None:
-                    raise credentials_exception
-                jti: str | None = payload.get("jti")
-                if not jti or await is_jti_revoked(jti, db):
-                    raise credentials_exception
-                iat: int | float | None = payload.get("iat")
-            except JWTError:
-                raise credentials_exception
-
-            user = await get_user_by_username(db, username)
-            if user is None or not user.is_active:
-                raise credentials_exception
-            if not _is_token_fresh(iat, user):
-                raise credentials_exception
+                raise _invalid_credentials()
+            user = await _user_from_jwt(credentials, db)
             if not user.has_all_permissions(user_permission.value):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
@@ -925,11 +902,6 @@ def _api_key_still_the_minter(current_prefix: str | None, minted_prefix: str | N
 # tags (these cannot send Authorization headers).  Unlike slicer tokens they are
 # NOT single-use — streams reconnect on errors.  Stored in AuthEphemeralToken
 # (token_type="camera_stream") for multi-worker compatibility (M-3).
-#
-# Anonymous by design: the row records no username, so a route guarded by this
-# token knows only "some camera viewer", never which one.  That is fine for a
-# live stream, which is per-printer and not per-user, and is precisely why
-# non-camera media moved to the identified media token in #3025.
 CAMERA_STREAM_TOKEN_EXPIRE_MINUTES = 60
 
 
@@ -942,21 +914,32 @@ async def create_camera_stream_token(
     API key -- so the streams it opens stay within that caller's printer scope
     (#1727). Neither is set when auth is off.
     """
+    return await _mint_ephemeral_token(
+        "camera_stream", CAMERA_STREAM_TOKEN_EXPIRE_MINUTES, username, api_key_id, api_key_prefix
+    )
+
+
+async def _mint_ephemeral_token(
+    token_type: Literal["camera_stream", "websocket", "media"],
+    lifetime_minutes: int,
+    username: str | None,
+    api_key_id: int | None = None,
+    api_key_prefix: str | None = None,
+) -> str:
     now = datetime.now(timezone.utc)
-    expires_at = now + timedelta(minutes=CAMERA_STREAM_TOKEN_EXPIRE_MINUTES)
+    expires_at = now + timedelta(minutes=lifetime_minutes)
     token = secrets.token_urlsafe(24)
     async with async_session() as db:
-        # Prune expired tokens opportunistically
         await db.execute(
             delete(AuthEphemeralToken).where(
-                AuthEphemeralToken.token_type == "camera_stream",
+                AuthEphemeralToken.token_type == token_type,
                 AuthEphemeralToken.expires_at < now,
             )
         )
         db.add(
             AuthEphemeralToken(
                 token=token,
-                token_type="camera_stream",
+                token_type=token_type,
                 username=username or "",
                 api_key_id=api_key_id,
                 nonce=api_key_prefix if api_key_id is not None else None,
@@ -989,30 +972,9 @@ async def create_websocket_token(
     page reloads / brief disconnects, short enough that a leaked token
     is not a credential.
     """
-    now = datetime.now(timezone.utc)
-    expires_at = now + timedelta(minutes=WEBSOCKET_TOKEN_EXPIRE_MINUTES)
-    token = secrets.token_urlsafe(24)
-    async with async_session() as db:
-        # Prune expired tokens opportunistically (same shape as camera).
-        await db.execute(
-            delete(AuthEphemeralToken).where(
-                AuthEphemeralToken.token_type == "websocket",
-                AuthEphemeralToken.expires_at < now,
-            )
-        )
-        db.add(
-            AuthEphemeralToken(
-                token=token,
-                token_type="websocket",
-                username=username or "",
-                api_key_id=api_key_id,
-                nonce=api_key_prefix if api_key_id is not None else None,
-                expires_at=expires_at,
-                **session_dated(username),
-            )
-        )
-        await db.commit()
-    return token
+    return await _mint_ephemeral_token(
+        "websocket", WEBSOCKET_TOKEN_EXPIRE_MINUTES, username, api_key_id, api_key_prefix
+    )
 
 
 async def verify_websocket_token_principal(token: str) -> tuple[str, int | None] | None:
@@ -1054,14 +1016,8 @@ async def usable_api_key_prefix(db: AsyncSession, api_key_id: int) -> str | None
     tell whether its key is still the one it connected with.
     """
     api_key = (await db.execute(select(APIKey).where(APIKey.id == api_key_id))).scalar_one_or_none()
-    if api_key is None or not api_key.enabled:
+    if api_key is None or not api_key.enabled or _api_key_expired(api_key):
         return None
-    if api_key.expires_at is not None:
-        expires = api_key.expires_at
-        if expires.tzinfo is None:
-            expires = expires.replace(tzinfo=timezone.utc)
-        if expires < datetime.now(timezone.utc):
-            return None
     return api_key.key_prefix
 
 
@@ -1122,14 +1078,8 @@ async def principal_printer_scope(db: AsyncSession, username: str | None, api_ke
     """
     if api_key_id is not None:
         api_key = (await db.execute(select(APIKey).where(APIKey.id == api_key_id))).scalar_one_or_none()
-        if api_key is None or not api_key.enabled:
+        if api_key is None or not api_key.enabled or _api_key_expired(api_key):
             return _NO_PRINTERS
-        if api_key.expires_at is not None:
-            expires = api_key.expires_at
-            if expires.tzinfo is None:
-                expires = expires.replace(tzinfo=timezone.utc)
-            if expires < datetime.now(timezone.utc):
-                return _NO_PRINTERS
         try:
             return await api_key_printer_scope(db, api_key)
         except HTTPException:
@@ -1223,16 +1173,6 @@ async def camera_stream_access(token: str) -> tuple[PrinterScope, StreamOpener] 
         )
 
 
-async def verify_camera_stream_token(token: str) -> PrinterScope | None:
-    """Verify a camera stream token (reusable -- does not consume it).
-
-    Returns the printer scope of whoever minted it (#1727), or None when the
-    token is invalid. See camera_stream_access.
-    """
-    access = await camera_stream_access(token)
-    return access[0] if access is not None else None
-
-
 async def stream_opener_still_allowed(opener: StreamOpener, printer_id: int) -> bool:
     """Whether a stream's opener may still watch this printer. Raises when it
     can't be read: the stream decides how long it may run unchecked.
@@ -1300,7 +1240,7 @@ async def verify_camwall_token(token: str) -> PrinterScope | None:
 
     Returns the token owner's printer scope (#1727), or None when invalid.
 
-    Deliberately narrower than :func:`verify_camera_stream_token`: only the
+    Deliberately narrower than :func:`camera_stream_access`: only the
     long-lived ``camwall`` scope passes. The 60-minute ephemeral token belongs
     to a logged-in browser, which already reaches the wall's metadata through
     the ordinary printers API and has no need of this endpoint; and a
@@ -1308,14 +1248,7 @@ async def verify_camwall_token(token: str) -> PrinterScope | None:
     acquire the ability to enumerate printers by name just because a new
     feature shipped.
     """
-    async with async_session() as db:
-        from backend.app.services.long_lived_tokens import verify_token as verify_long_lived
-
-        record = await verify_long_lived(db, token, scope="camwall")
-        # Minting it needed camera:view; a group change can take it away.
-        if record is None or not await user_id_holds(db, record.user_id, Permission.CAMERA_VIEW, record.created_at):
-            return None
-        return await resolve_user_id_printer_scope(db, record.user_id)
+    return await _long_lived_camera_scope(token, "camwall")
 
 
 async def verify_overlay_token(token: str) -> PrinterScope | None:
@@ -1330,10 +1263,14 @@ async def verify_overlay_token(token: str) -> PrinterScope | None:
     ephemeral token belongs to a logged-in browser, which reaches the same data
     through the ordinary printers API and has no need of this endpoint.
     """
+    return await _long_lived_camera_scope(token, "overlay")
+
+
+async def _long_lived_camera_scope(token: str, scope: Literal["camwall", "overlay"]) -> PrinterScope | None:
     async with async_session() as db:
         from backend.app.services.long_lived_tokens import verify_token as verify_long_lived
 
-        record = await verify_long_lived(db, token, scope="overlay")
+        record = await verify_long_lived(db, token, scope=scope)
         # Minting it needed camera:view; a group change can take it away.
         if record is None or not await user_id_holds(db, record.user_id, Permission.CAMERA_VIEW, record.created_at):
             return None
@@ -1370,28 +1307,7 @@ async def create_media_token(username: str | None) -> str:
     an API key has no per-row ownership identity, and it does not need one
     here because the media routes accept ``X-API-Key`` directly.
     """
-    now = datetime.now(timezone.utc)
-    expires_at = now + timedelta(minutes=MEDIA_TOKEN_EXPIRE_MINUTES)
-    token = secrets.token_urlsafe(24)
-    async with async_session() as db:
-        # Prune expired tokens opportunistically (same shape as camera/websocket).
-        await db.execute(
-            delete(AuthEphemeralToken).where(
-                AuthEphemeralToken.token_type == "media",
-                AuthEphemeralToken.expires_at < now,
-            )
-        )
-        db.add(
-            AuthEphemeralToken(
-                token=token,
-                token_type="media",
-                username=username or "",
-                expires_at=expires_at,
-                **session_dated(username),
-            )
-        )
-        await db.commit()
-    return token
+    return await _mint_ephemeral_token("media", MEDIA_TOKEN_EXPIRE_MINUTES, username)
 
 
 async def verify_media_token(token: str) -> str | None:
@@ -1401,7 +1317,7 @@ async def verify_media_token(token: str) -> str | None:
     ``None`` when the token is missing / expired / unknown. Not consumed --
     one token serves every image on a page.
 
-    Deliberately narrower than :func:`verify_camera_stream_token`: no
+    Deliberately narrower than :func:`camera_stream_access`: no
     long-lived scope passes here. ``camera_stream`` / ``camwall`` / ``overlay``
     tokens are handed to kiosks, walls and Home Assistant to display *video*,
     and are anonymous by construction, so accepting one would reinstate the
@@ -1545,16 +1461,7 @@ async def authenticate_user(db: AsyncSession, username: str, password: str) -> U
     Username lookup is case-insensitive. Password is case-sensitive.
     LDAP and OIDC users must authenticate via their respective providers.
     """
-    user = await get_user_by_username(db, username)
-    if not user:
-        return None
-    if getattr(user, "auth_source", "local") in ("ldap", "oidc"):
-        return None  # LDAP/OIDC users must authenticate via their provider
-    if not user.password_hash or not verify_password(password, user.password_hash):
-        return None
-    if not user.is_active:
-        return None
-    return user
+    return _authenticate_local_user(await get_user_by_username(db, username), password)
 
 
 async def authenticate_user_by_email(db: AsyncSession, email: str, password: str) -> User | None:
@@ -1563,7 +1470,10 @@ async def authenticate_user_by_email(db: AsyncSession, email: str, password: str
     Email lookup is case-insensitive. Password is case-sensitive.
     LDAP and OIDC users must authenticate via their respective providers.
     """
-    user = await get_user_by_email(db, email)
+    return _authenticate_local_user(await get_user_by_email(db, email), password)
+
+
+def _authenticate_local_user(user: User | None, password: str) -> User | None:
     if not user:
         return None
     if getattr(user, "auth_source", "local") in ("ldap", "oidc"):
@@ -1770,6 +1680,45 @@ async def _validate_api_key(db: AsyncSession, api_key_value: str) -> APIKey | No
     return None
 
 
+def _invalid_credentials() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+async def _user_from_jwt(
+    credentials: HTTPAuthorizationCredentials,
+    db: AsyncSession | None = None,
+    *,
+    forbidden_if_disabled: bool = False,
+) -> User:
+    """Verify the token and session. Only get_current_user exposes disabled accounts as 403."""
+    try:
+        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+    except JWTError as exc:
+        raise _invalid_credentials() from exc
+    username = payload.get("sub")
+    jti = payload.get("jti")
+    if username is None or not jti:
+        raise _invalid_credentials()
+
+    async with async_session() if db is None else nullcontext(db) as session:
+        if await is_jti_revoked(jti, session):
+            raise _invalid_credentials()
+        user = await get_user_by_username(session, username)
+        if user is None:
+            raise _invalid_credentials()
+        if not user.is_active:
+            if forbidden_if_disabled:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User account is disabled")
+            raise _invalid_credentials()
+        if not _is_token_fresh(payload.get("iat"), user):
+            raise _invalid_credentials()
+        return user
+
+
 async def get_current_user_optional(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)] = None,
 ) -> User | None:
@@ -1781,84 +1730,47 @@ async def get_current_user_optional(
     """
     if credentials is None:
         return None
-
-    _unauthorized = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-
-    try:
-        token = credentials.credentials
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username: str = payload.get("sub")
-        if username is None:
-            raise _unauthorized
-        jti: str | None = payload.get("jti")
-        iat: int | float | None = payload.get("iat")
-    except JWTError:
-        raise _unauthorized
-
-    if not jti:
-        raise _unauthorized  # I6: revoked token → 401, not anonymous
-
-    async with async_session() as db:
-        if await is_jti_revoked(jti, db):
-            raise _unauthorized  # I6: revoked token → 401, not anonymous
-        user = await get_user_by_username(db, username)
-        if user is None or not user.is_active:
-            raise _unauthorized
-        if not _is_token_fresh(iat, user):
-            raise _unauthorized
-        return user
+    return await _user_from_jwt(credentials)
 
 
 async def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)] = None,
 ) -> User:
     """Get the current authenticated user from JWT token."""
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
     if credentials is None:
-        raise credentials_exception
-    try:
-        token = credentials.credentials
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username: str = payload.get("sub")
-        if username is None:
-            raise credentials_exception
-        jti: str | None = payload.get("jti")
-        iat: int | float | None = payload.get("iat")
-    except JWTError:
-        raise credentials_exception
-
-    if not jti:
-        raise credentials_exception
-
-    async with async_session() as db:
-        if await is_jti_revoked(jti, db):
-            raise credentials_exception
-        user = await get_user_by_username(db, username)
-        if user is None:
-            raise credentials_exception
-        if not user.is_active:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="User account is disabled",
-            )
-        if not _is_token_fresh(iat, user):
-            raise credentials_exception
-        # What this request mints counts from this session (_minting_session_start)
-        _authenticated_user.set((token, user))
-        return user
+        raise _invalid_credentials()
+    user = await _user_from_jwt(credentials, forbidden_if_disabled=True)
+    _authenticated_user.set((credentials.credentials, user))
+    return user
 
 
 async def get_current_active_user(current_user: Annotated[User, Depends(get_current_user)]) -> User:
     """Get the current active user (alias for clarity)."""
     return current_user
+
+
+async def _api_key_with_bearer_fallback(
+    db: AsyncSession, x_api_key: str | None, credentials: HTTPAuthorizationCredentials | None
+) -> APIKey | None:
+    """These gates allow a rejected X-API-Key to fall through to Bearer.
+
+    An explicit Bearer API key must validate. Strict header-only dependencies
+    use validated_api_key_from_request instead.
+    """
+    if x_api_key:
+        api_key = await _validate_api_key(db, x_api_key)
+        if api_key:
+            return api_key
+    if credentials is None or not credentials.credentials.startswith("bb_"):
+        return None
+    api_key = await _validate_api_key(db, credentials.credentials)
+    if not api_key:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid API key",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return api_key
 
 
 async def require_auth_if_enabled(
@@ -1881,69 +1793,14 @@ async def require_auth_if_enabled(
         if not auth_enabled:
             return None
 
-        # Check for API key first (X-API-Key header). The owner is resolved
-        # purely for its side effect: a key whose owner has been deactivated
-        # must be dead everywhere, not just on the permission-gated routes.
-        # There is no permission to check here -- this dep is auth-only.
-        if x_api_key:
-            api_key = await _validate_api_key(db, x_api_key)
-            if api_key:
-                await resolve_apikey_owner(db, api_key)
-                return None  # API key valid, allow access
+        api_key = await _api_key_with_bearer_fallback(db, x_api_key, credentials)
+        if api_key is not None:
+            # Deactivating the owner must invalidate the key even on auth-only routes.
+            await resolve_apikey_owner(db, api_key)
+            return None
 
-        # Check for Bearer token (could be JWT or API key)
         if credentials is not None:
-            token = credentials.credentials
-            # Check if it's an API key (starts with bb_)
-            if token.startswith("bb_"):
-                api_key = await _validate_api_key(db, token)
-                if api_key:
-                    await resolve_apikey_owner(db, api_key)
-                    return None  # API key valid, allow access
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Invalid API key",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-
-            # Otherwise treat as JWT
-            try:
-                payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-                username: str = payload.get("sub")
-                if username is None:
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Could not validate credentials",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-                jti: str | None = payload.get("jti")
-                if not jti or await is_jti_revoked(jti, db):
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Could not validate credentials",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-                iat: int | float | None = payload.get("iat")
-            except JWTError:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Could not validate credentials",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-
-            user = await get_user_by_username(db, username)
-            if user is None or not user.is_active:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Could not validate credentials",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-            if not _is_token_fresh(iat, user):
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Could not validate credentials",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
+            user = await _user_from_jwt(credentials, db)
             # What this request mints counts from this session (_minting_session_start)
             _authenticated_user.set((credentials.credentials, user))
             return user
@@ -2004,43 +1861,7 @@ def require_admin_if_auth_enabled():
                     detail="Authentication required",
                     headers={"WWW-Authenticate": "Bearer"},
                 )
-            try:
-                payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
-                username: str = payload.get("sub")
-                if username is None:
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Could not validate credentials",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-                jti: str | None = payload.get("jti")
-                if not jti or await is_jti_revoked(jti, db):
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Could not validate credentials",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-                iat: int | float | None = payload.get("iat")
-            except JWTError:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Could not validate credentials",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-
-            user = await get_user_by_username(db, username)
-            if user is None or not user.is_active:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Could not validate credentials",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-            if not _is_token_fresh(iat, user):
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Could not validate credentials",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
+            user = await _user_from_jwt(credentials, db)
             if not user.is_admin:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
@@ -2060,7 +1881,6 @@ def generate_api_key() -> tuple[str, str, str]:
             - key_hash: Hashed version for storage and verification
             - key_prefix: First 8 characters for display purposes
     """
-    # Generate a secure random API key (32 bytes = 64 hex characters)
     full_key = f"bb_{secrets.token_urlsafe(32)}"
     key_hash = get_password_hash(full_key)
     key_prefix = full_key[:8] + "..." if len(full_key) > 8 else full_key
@@ -2111,6 +1931,14 @@ async def caller_is_api_key(
     return credentials is not None and credentials.credentials.startswith("bb_")
 
 
+# Each legacy webhook scope has a flag on the key and an equivalent owner permission.
+_WEBHOOK_PERMISSIONS: dict[str, tuple[str, Permission]] = {
+    "queue": ("can_queue", Permission.QUEUE_CREATE),
+    "control_printer": ("can_control_printer", Permission.PRINTERS_CONTROL),
+    "read_status": ("can_read_status", Permission.PRINTERS_READ),
+}
+
+
 def check_permission(api_key: APIKey, permission: str) -> None:
     """Check if API key has the required permission.
 
@@ -2121,34 +1949,19 @@ def check_permission(api_key: APIKey, permission: str) -> None:
     Raises:
         HTTPException: If permission is not granted
     """
-    permission_map = {
-        "queue": "can_queue",
-        "control_printer": "can_control_printer",
-        "read_status": "can_read_status",
-    }
-
-    if permission not in permission_map:
+    webhook_permission = _WEBHOOK_PERMISSIONS.get(permission)
+    if webhook_permission is None:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Unknown permission: {permission}",
         )
 
-    attr_name = permission_map[permission]
+    attr_name, _ = webhook_permission
     if not getattr(api_key, attr_name, False):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"API key does not have '{permission}' permission",
         )
-
-
-# The coarse webhook permission names predate the Permission enum. Each maps to
-# the enum member that best represents it, so the owner can be held to the same
-# standard here as on the modern routes.
-_WEBHOOK_PERMISSION_EQUIVALENT: dict[str, Permission] = {
-    "queue": Permission.QUEUE_CREATE,
-    "control_printer": Permission.PRINTERS_CONTROL,
-    "read_status": Permission.PRINTERS_READ,
-}
 
 
 async def check_webhook_permission(db: AsyncSession, api_key: APIKey, permission: str) -> None:
@@ -2162,8 +1975,8 @@ async def check_webhook_permission(db: AsyncSession, api_key: APIKey, permission
     """
     check_permission(api_key, permission)
     owner = await resolve_apikey_owner(db, api_key)
-    equivalent = _WEBHOOK_PERMISSION_EQUIVALENT.get(permission)
-    if owner is not None and equivalent is not None and not owner.has_permission(equivalent.value):
+    _, equivalent = _WEBHOOK_PERMISSIONS[permission]
+    if owner is not None and not owner.has_permission(equivalent.value):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"API key owner does not have '{equivalent.value}' permission",
@@ -2232,6 +2045,13 @@ async def current_api_key_if_present(
     return await validated_api_key_from_request(credentials, x_api_key)
 
 
+async def _request_user(credentials: HTTPAuthorizationCredentials) -> User | None:
+    cached = _authenticated_user.get()
+    if cached is not None and cached[0] == credentials.credentials:
+        return cached[1]
+    return await get_current_user_optional(credentials)
+
+
 async def resolve_request_printer_scope(
     credentials: HTTPAuthorizationCredentials | None,
     x_api_key: str | None,
@@ -2251,13 +2071,9 @@ async def resolve_request_printer_scope(
             return await api_key_printer_scope(db, api_key)
         if credentials is None:
             return PrinterScope(frozenset())
-        cached = _authenticated_user.get()
-        if cached is not None and cached[0] == credentials.credentials:
-            user = cached[1]
-        else:
-            user = await get_current_user_optional(credentials)
-            if user is None:
-                return PrinterScope(frozenset())
+        user = await _request_user(credentials)
+        if user is None:
+            return PrinterScope(frozenset())
         return await resolve_user_printer_scope(db, user)
 
 
@@ -2323,13 +2139,9 @@ async def get_queue_review_required(
             return queue_review_required_for(await resolve_apikey_owner(db, api_key))
         if credentials is None:
             return True
-        cached = _authenticated_user.get()
-        if cached is not None and cached[0] == credentials.credentials:
-            user = cached[1]
-        else:
-            user = await get_current_user_optional(credentials)
-            if user is None:
-                return True
+        user = await _request_user(credentials)
+        if user is None:
+            return True
         return queue_review_required_for(user)
 
 
@@ -2352,13 +2164,7 @@ async def get_request_actor(
         api_key = await validated_api_key_from_request(credentials, x_api_key)
         if api_key is not None:
             return ApiKeyActor(api_key, await resolve_apikey_owner(db, api_key))
-    user = None
-    if credentials is not None:
-        cached = _authenticated_user.get()
-        if cached is not None and cached[0] == credentials.credentials:
-            user = cached[1]
-        else:
-            user = await get_current_user_optional(credentials)
+    user = await _request_user(credentials) if credentials is not None else None
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -2528,72 +2334,19 @@ def require_permission_if_auth_enabled(*permissions: str | Permission):
             # access to fenced surfaces like long-lived-token management.
             # Cloud routes (#1182) resolve the API-key owner separately via
             # their own router-level dependency; see ``cloud.py``.
-            if x_api_key:
-                api_key = await _validate_api_key(db, x_api_key)
-                if api_key:
-                    await authorize_api_key(db, api_key, perm_strings)
-                    return None  # API key valid, allow access
+            api_key = await _api_key_with_bearer_fallback(db, x_api_key, credentials)
+            if api_key is not None:
+                await authorize_api_key(db, api_key, perm_strings)
+                return None
 
-            # Check for Bearer token (could be JWT or API key)
             if credentials is not None:
-                token = credentials.credentials
-                # Check if it's an API key (starts with bb_)
-                if token.startswith("bb_"):
-                    api_key = await _validate_api_key(db, token)
-                    if api_key:
-                        await authorize_api_key(db, api_key, perm_strings)
-                        return None  # API key valid, allow access
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Invalid API key",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-
-                # Otherwise treat as JWT
-                try:
-                    payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-                    username: str = payload.get("sub")
-                    if username is None:
-                        raise HTTPException(
-                            status_code=status.HTTP_401_UNAUTHORIZED,
-                            detail="Could not validate credentials",
-                            headers={"WWW-Authenticate": "Bearer"},
-                        )
-                    jti: str | None = payload.get("jti")
-                    if not jti or await is_jti_revoked(jti, db):
-                        raise HTTPException(
-                            status_code=status.HTTP_401_UNAUTHORIZED,
-                            detail="Could not validate credentials",
-                            headers={"WWW-Authenticate": "Bearer"},
-                        )
-                    iat: int | float | None = payload.get("iat")
-                except JWTError:
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Could not validate credentials",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-
-                user = await get_user_by_username(db, username)
-                if user is None or not user.is_active:
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Could not validate credentials",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-                if not _is_token_fresh(iat, user):
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Could not validate credentials",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-
+                user = await _user_from_jwt(credentials, db)
                 if not user.has_all_permissions(*perm_strings):
                     raise HTTPException(
                         status_code=status.HTTP_403_FORBIDDEN,
                         detail=f"Missing required permissions: {', '.join(perm_strings)}",
                     )
-                _authenticated_user.set((token, user))
+                _authenticated_user.set((credentials.credentials, user))
                 return user
 
             # No credentials provided
@@ -2655,72 +2408,20 @@ def require_any_permission_if_auth_enabled(*permissions: str | Permission):
             if not auth_enabled:
                 return None
 
-            if x_api_key:
-                api_key = await _validate_api_key(db, x_api_key)
-                if api_key:
-                    # GHSA-r2qv-8222-hqg3: previously returned None unconditionally,
-                    # letting any valid API key satisfy admin "any-of" route
-                    # dependencies. require_any → at-least-one must pass the scope check.
-                    await authorize_api_key(db, api_key, perm_strings, require_any=True)
-                    return None
+            api_key = await _api_key_with_bearer_fallback(db, x_api_key, credentials)
+            if api_key is not None:
+                # GHSA-r2qv-8222-hqg3: a valid key still needs a matching scope.
+                await authorize_api_key(db, api_key, perm_strings, require_any=True)
+                return None
 
             if credentials is not None:
-                token = credentials.credentials
-                if token.startswith("bb_"):
-                    api_key = await _validate_api_key(db, token)
-                    if api_key:
-                        await authorize_api_key(db, api_key, perm_strings, require_any=True)
-                        return None
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Invalid API key",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-
-                try:
-                    payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-                    username: str = payload.get("sub")
-                    if username is None:
-                        raise HTTPException(
-                            status_code=status.HTTP_401_UNAUTHORIZED,
-                            detail="Could not validate credentials",
-                            headers={"WWW-Authenticate": "Bearer"},
-                        )
-                    jti: str | None = payload.get("jti")
-                    if not jti or await is_jti_revoked(jti, db):
-                        raise HTTPException(
-                            status_code=status.HTTP_401_UNAUTHORIZED,
-                            detail="Could not validate credentials",
-                            headers={"WWW-Authenticate": "Bearer"},
-                        )
-                    iat: int | float | None = payload.get("iat")
-                except JWTError:
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Could not validate credentials",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-
-                user = await get_user_by_username(db, username)
-                if user is None or not user.is_active:
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Could not validate credentials",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-                if not _is_token_fresh(iat, user):
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Could not validate credentials",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-
+                user = await _user_from_jwt(credentials, db)
                 if not user.has_any_permission(*perm_strings):
                     raise HTTPException(
                         status_code=status.HTTP_403_FORBIDDEN,
                         detail=f"Missing required permissions: {', '.join(perm_strings)}",
                     )
-                _authenticated_user.set((token, user))
+                _authenticated_user.set((credentials.credentials, user))
                 return user
 
             raise HTTPException(
@@ -2748,9 +2449,7 @@ def require_camera_stream_token_if_auth_enabled():
 
     Camera routes only. Non-camera media (thumbnails, plate previews,
     timelapses, cover images, icons) takes ``require_media_token_*``: minting a
-    camera-stream token costs ``camera:view``, which no thumbnail should
-    require, and the token names no principal, so a route guarded by it cannot
-    tell one user's rows from another's (#3025).
+    camera-stream token costs ``camera:view``, which a thumbnail should not require (#3025).
     """
 
     async def checker(
@@ -2926,64 +2625,12 @@ def require_ownership_permission(
             # unconditionally on ownership-modify routes — a "queue-only" key
             # could delete any user's archives, library files, queue items.
             # A key now passes only with the scope flag, and acts as its owner.
-            if x_api_key:
-                api_key = await _validate_api_key(db, x_api_key)
-                if api_key:
-                    return await _api_key_ownership(db, api_key)
+            api_key = await _api_key_with_bearer_fallback(db, x_api_key, credentials)
+            if api_key is not None:
+                return await _api_key_ownership(db, api_key)
 
-            # Check for Bearer token (could be JWT or API key)
             if credentials is not None:
-                token = credentials.credentials
-                # Check if it's an API key (starts with bb_)
-                if token.startswith("bb_"):
-                    api_key = await _validate_api_key(db, token)
-                    if api_key:
-                        return await _api_key_ownership(db, api_key)
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Invalid API key",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-
-                # Otherwise treat as JWT
-                try:
-                    payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-                    username: str = payload.get("sub")
-                    if username is None:
-                        raise HTTPException(
-                            status_code=status.HTTP_401_UNAUTHORIZED,
-                            detail="Could not validate credentials",
-                            headers={"WWW-Authenticate": "Bearer"},
-                        )
-                    jti: str | None = payload.get("jti")
-                    if not jti or await is_jti_revoked(jti, db):
-                        raise HTTPException(
-                            status_code=status.HTTP_401_UNAUTHORIZED,
-                            detail="Could not validate credentials",
-                            headers={"WWW-Authenticate": "Bearer"},
-                        )
-                    iat: int | float | None = payload.get("iat")
-                except JWTError:
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Could not validate credentials",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-
-                user = await get_user_by_username(db, username)
-                if user is None or not user.is_active:
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Could not validate credentials",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-                if not _is_token_fresh(iat, user):
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Could not validate credentials",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-
+                user = await _user_from_jwt(credentials, db)
                 if user.has_permission(all_perm):
                     return user, True
                 if user.has_permission(own_perm):

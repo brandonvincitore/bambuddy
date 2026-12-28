@@ -35,7 +35,6 @@ async def printer(printer_factory, db_session):
     return printer
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestPrinterCard:
     async def test_still_shown(self, async_client: AsyncClient, printer):
@@ -64,7 +63,6 @@ class TestPrinterCard:
         assert await _labels(db_session) == {f"p{printer.id}a0": "Lite"}
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_inventory_location_shows_it(async_client: AsyncClient, printer, db_session):
     from backend.app.models.spool import Spool
@@ -84,7 +82,6 @@ async def test_inventory_location_shows_it(async_client: AsyncClient, printer, d
     assert [a["ams_label"] for a in resp.json()] == ["Desk Lite"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_spoolman_location_shows_it(async_client: AsyncClient, printer, db_session):
     from backend.app.models.settings import Settings

@@ -101,7 +101,6 @@ async def assigned_spool(db_session, printer_factory):
 
 @pytest.mark.integration
 class TestSlotSpoolDefaults:
-    @pytest.mark.asyncio
     async def test_answers_for_the_hotend_this_slot_feeds(
         self, async_client: AsyncClient, assigned_spool, dual_nozzle_printer_state
     ):
@@ -120,7 +119,6 @@ class TestSlotSpoolDefaults:
         assert body["k_value"] == pytest.approx(0.018)
         assert body["profile_name"] == "PLA left"
 
-    @pytest.mark.asyncio
     async def test_a_slot_with_no_spool_answers_nulls_not_404(
         self, async_client: AsyncClient, assigned_spool, dual_nozzle_printer_state
     ):
@@ -136,7 +134,6 @@ class TestSlotSpoolDefaults:
         assert body["extruder"] == RIGHT
         assert body["nozzle_diameter"] == "0.4"
 
-    @pytest.mark.asyncio
     async def test_falls_back_to_the_spools_own_preset_without_an_override(
         self, async_client: AsyncClient, assigned_spool, dual_nozzle_printer_state, db_session
     ):
@@ -152,7 +149,6 @@ class TestSlotSpoolDefaults:
         assert body["slicer_filament"] == "GFSA00"
         assert body["cali_idx"] == 15
 
-    @pytest.mark.asyncio
     async def test_an_offline_printer_still_answers(self, async_client: AsyncClient, assigned_spool):
         """Opening the dialog on a disconnected printer must not 500 -- it just
         cannot say which hotend the slot feeds."""

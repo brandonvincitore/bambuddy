@@ -305,6 +305,12 @@ class TestPrimeKProfileTable:
             nozzles=[SimpleNamespace(nozzle_diameter=d) for d in nozzles],
         )
 
+    @pytest.fixture
+    def client(self):
+        client = MagicMock()
+        client.get_kprofiles = AsyncMock(return_value=[])
+        return client
+
     async def _prime(self, printer_state, client):
         from backend.app import main as main_module
 
@@ -314,62 +320,40 @@ class TestPrimeKProfileTable:
         ):
             return await main_module.prime_kprofile_table(7)
 
-    @pytest.mark.asyncio
-    async def test_it_asks_for_every_fitted_nozzle(self):
+    async def test_it_asks_for_every_fitted_nozzle(self, client):
         """A dual-nozzle H2 needs both tables: cali_idx is numbered per nozzle."""
-        client = MagicMock()
-        client.get_kprofiles = AsyncMock(return_value=[])
-
         primed = await self._prime(self._printer_state(nozzles=("0.4", "0.6")), client)
 
         assert primed == 2
         assert [call.kwargs["nozzle_diameter"] for call in client.get_kprofiles.await_args_list] == ["0.4", "0.6"]
 
-    @pytest.mark.asyncio
-    async def test_two_identical_nozzles_are_asked_for_once(self):
-        client = MagicMock()
-        client.get_kprofiles = AsyncMock(return_value=[])
-
+    async def test_two_identical_nozzles_are_asked_for_once(self, client):
         primed = await self._prime(self._printer_state(nozzles=("0.4", "0.4")), client)
 
         assert primed == 1
 
-    @pytest.mark.asyncio
-    async def test_it_never_probes_sizes_the_printer_does_not_have(self):
+    async def test_it_never_probes_sizes_the_printer_does_not_have(self, client):
         """Blind 0.2/0.4/0.6/0.8 probing is what the backup does, and it is
         exactly what used to blank the table."""
-        client = MagicMock()
-        client.get_kprofiles = AsyncMock(return_value=[])
-
         await self._prime(self._printer_state(nozzles=("0.6",)), client)
 
         assert [call.kwargs["nozzle_diameter"] for call in client.get_kprofiles.await_args_list] == ["0.6"]
 
-    @pytest.mark.asyncio
-    async def test_no_reported_nozzle_yet_asks_nothing(self):
-        client = MagicMock()
-        client.get_kprofiles = AsyncMock(return_value=[])
-
+    async def test_no_reported_nozzle_yet_asks_nothing(self, client):
         primed = await self._prime(self._printer_state(nozzles=("",)), client)
 
         assert primed == 0
         client.get_kprofiles.assert_not_awaited()
 
-    @pytest.mark.asyncio
-    async def test_a_disconnected_printer_is_left_alone(self):
-        client = MagicMock()
-        client.get_kprofiles = AsyncMock(return_value=[])
-
+    async def test_a_disconnected_printer_is_left_alone(self, client):
         primed = await self._prime(self._printer_state(nozzles=("0.4",), connected=False), client)
 
         assert primed == 0
         client.get_kprofiles.assert_not_awaited()
 
-    @pytest.mark.asyncio
-    async def test_one_nozzle_failing_does_not_cost_the_other_its_table(self):
+    async def test_one_nozzle_failing_does_not_cost_the_other_its_table(self, client):
         """This runs on the back of a connection; it may not raise into it."""
-        client = MagicMock()
-        client.get_kprofiles = AsyncMock(side_effect=[TimeoutError("no answer"), []])
+        client.get_kprofiles.side_effect = [TimeoutError("no answer"), []]
 
         primed = await self._prime(self._printer_state(nozzles=("0.4", "0.6")), client)
 
@@ -409,7 +393,6 @@ class TestPrimeOnConnectEdge:
         main_module._printer_kprofiles_primed_since_connect.pop(31, None)
         main_module._printer_reconciled_since_connect.pop(31, None)
 
-    @pytest.mark.asyncio
     async def test_a_connected_printer_with_a_known_nozzle_is_primed(self):
         from backend.app import main as main_module
 
@@ -417,7 +400,6 @@ class TestPrimeOnConnectEdge:
 
         assert any(name.startswith("prime-kprofiles") for name in names)
 
-    @pytest.mark.asyncio
     async def test_it_is_primed_once_per_connection(self):
         from backend.app import main as main_module
 
@@ -426,7 +408,6 @@ class TestPrimeOnConnectEdge:
 
         assert not any(name.startswith("prime-kprofiles") for name in names)
 
-    @pytest.mark.asyncio
     async def test_a_state_that_names_no_nozzle_yet_does_not_spend_the_attempt(self):
         """The first push_status makes the state known but need not carry the
         nozzle fields. Latching there would leave the table unread all session."""
@@ -438,7 +419,6 @@ class TestPrimeOnConnectEdge:
         later = await self._edge(self._state(), main_module)
         assert any(name.startswith("prime-kprofiles") for name in later)
 
-    @pytest.mark.asyncio
     async def test_a_reconnect_re_arms_it(self):
         from backend.app import main as main_module
 

@@ -57,7 +57,6 @@ def _assert_png_thumbnail(base_dir, thumbnail_path):
         assert img.size == (256, 256)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_upload_renders_pdf_thumbnail(async_client: AsyncClient, isolated_storage):
     response = await async_client.post(
@@ -70,7 +69,6 @@ async def test_upload_renders_pdf_thumbnail(async_client: AsyncClient, isolated_
     _assert_png_thumbnail(isolated_storage, body["thumbnail_path"])
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_upload_of_unreadable_pdf_still_lands_without_thumbnail(async_client: AsyncClient, isolated_storage):
     response = await async_client.post(
@@ -84,7 +82,6 @@ async def test_upload_of_unreadable_pdf_still_lands_without_thumbnail(async_clie
     assert body["thumbnail_path"] is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_zip_extraction_renders_pdf_thumbnail(async_client: AsyncClient, db_session, isolated_storage):
     buf = io.BytesIO()
@@ -100,7 +97,6 @@ async def test_zip_extraction_renders_pdf_thumbnail(async_client: AsyncClient, d
     _assert_png_thumbnail(isolated_storage, row.thumbnail_path)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_external_scan_renders_pdf_thumbnail(
     async_client: AsyncClient, db_session, isolated_storage, tmp_path, monkeypatch
@@ -143,18 +139,25 @@ async def test_external_scan_renders_pdf_thumbnail(
     _assert_png_thumbnail(isolated_storage, row.thumbnail_path)
 
 
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_batch_generate_backfills_pdf_without_thumbnail(async_client: AsyncClient, db_session, isolated_storage):
-    pdf_path = isolated_storage / "archive" / "library" / "files" / "old.pdf"
+async def _pdf_row(db_session, base_dir, name, owner_id):
+    pdf_path = base_dir / "archive" / "library" / "files" / name
     pdf_path.parent.mkdir(parents=True, exist_ok=True)
     pdf_path.write_bytes(_pdf_bytes())
-    old = LibraryFile(
-        filename="old.pdf",
-        file_path="archive/library/files/old.pdf",
+    row = LibraryFile(
+        filename=name,
+        file_path=f"archive/library/files/{name}",
         file_type="pdf",
         file_size=pdf_path.stat().st_size,
+        created_by_id=owner_id,
     )
+    db_session.add(row)
+    await db_session.commit()
+    return row
+
+
+@pytest.mark.integration
+async def test_batch_generate_backfills_pdf_without_thumbnail(async_client: AsyncClient, db_session, isolated_storage):
+    old = await _pdf_row(db_session, isolated_storage, "old.pdf", owner_id=None)
     # A spreadsheet is a client-thumbnail type too, but the server has no
     # renderer for it - the batch must leave it alone.
     sheet = LibraryFile(
@@ -163,7 +166,7 @@ async def test_batch_generate_backfills_pdf_without_thumbnail(async_client: Asyn
         file_type="csv",
         file_size=10,
     )
-    db_session.add_all([old, sheet])
+    db_session.add(sheet)
     await db_session.commit()
 
     response = await async_client.post("/api/v1/library/generate-stl-thumbnails", json={"all_missing": True})
@@ -184,31 +187,13 @@ class TestBatchThumbnailOwnership(TestOwnershipPermissionsSetup):
     toolbar button and the per-file "Generate Thumbnail" entry, so the batch
     route must serve them - narrowed to their own files."""
 
-    @staticmethod
-    async def _pdf_row(db_session, base_dir, name, owner_id):
-        pdf_path = base_dir / "archive" / "library" / "files" / name
-        pdf_path.parent.mkdir(parents=True, exist_ok=True)
-        pdf_path.write_bytes(_pdf_bytes())
-        row = LibraryFile(
-            filename=name,
-            file_path=f"archive/library/files/{name}",
-            file_type="pdf",
-            file_size=pdf_path.stat().st_size,
-            created_by_id=owner_id,
-        )
-        db_session.add(row)
-        await db_session.commit()
-        await db_session.refresh(row)
-        return row
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_all_missing_covers_only_their_own_files(
         self, async_client: AsyncClient, db_session, auth_setup, isolated_storage
     ):
-        mine = await self._pdf_row(db_session, isolated_storage, "mine.pdf", auth_setup["operator_user"]["id"])
-        theirs = await self._pdf_row(db_session, isolated_storage, "theirs.pdf", auth_setup["operator2_user"]["id"])
-        ownerless = await self._pdf_row(db_session, isolated_storage, "ownerless.pdf", None)
+        mine = await _pdf_row(db_session, isolated_storage, "mine.pdf", auth_setup["operator_user"]["id"])
+        theirs = await _pdf_row(db_session, isolated_storage, "theirs.pdf", auth_setup["operator2_user"]["id"])
+        ownerless = await _pdf_row(db_session, isolated_storage, "ownerless.pdf", None)
 
         response = await async_client.post(
             "/api/v1/library/generate-stl-thumbnails",
@@ -224,12 +209,11 @@ class TestBatchThumbnailOwnership(TestOwnershipPermissionsSetup):
         assert theirs.thumbnail_path is None
         assert ownerless.thumbnail_path is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_generate_for_someone_elses_file(
         self, async_client: AsyncClient, db_session, auth_setup, isolated_storage
     ):
-        theirs = await self._pdf_row(db_session, isolated_storage, "theirs.pdf", auth_setup["operator2_user"]["id"])
+        theirs = await _pdf_row(db_session, isolated_storage, "theirs.pdf", auth_setup["operator2_user"]["id"])
 
         response = await async_client.post(
             "/api/v1/library/generate-stl-thumbnails",
@@ -242,13 +226,12 @@ class TestBatchThumbnailOwnership(TestOwnershipPermissionsSetup):
         await db_session.refresh(theirs)
         assert theirs.thumbnail_path is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_all_missing_covers_everyone(
         self, async_client: AsyncClient, db_session, auth_setup, isolated_storage
     ):
-        mine = await self._pdf_row(db_session, isolated_storage, "mine.pdf", auth_setup["operator_user"]["id"])
-        ownerless = await self._pdf_row(db_session, isolated_storage, "ownerless.pdf", None)
+        mine = await _pdf_row(db_session, isolated_storage, "mine.pdf", auth_setup["operator_user"]["id"])
+        ownerless = await _pdf_row(db_session, isolated_storage, "ownerless.pdf", None)
 
         response = await async_client.post(
             "/api/v1/library/generate-stl-thumbnails",

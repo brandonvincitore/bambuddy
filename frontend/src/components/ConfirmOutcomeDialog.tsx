@@ -125,7 +125,6 @@ export function ConfirmOutcomeDialog({ archiveId, runId, change = false, onClose
     <ScrollableModalOverlay className="bg-black/60" data-testid="confirm-outcome-dialog">
       <div ref={dialog} role="dialog" aria-labelledby={titleId} aria-modal="true" tabIndex={-1}
         className="print-outcome bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary w-full max-w-md overflow-hidden outline-none">
-        {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-bambu-dark-tertiary">
           <h3 id={titleId} className="text-white font-semibold">{change ? t('archivePage.changeOutcome') : t('confirmOutcome.title')}</h3>
           <button onClick={onClose} className="min-h-10 min-w-10 grid place-items-center rounded-lg text-bambu-gray hover:text-white transition-colors" title={t('common.close')}>
@@ -133,7 +132,6 @@ export function ConfirmOutcomeDialog({ archiveId, runId, change = false, onClose
           </button>
         </div>
 
-        {/* Photo */}
         <div className={`bg-bambu-dark flex items-center justify-center overflow-hidden ${photoUrl ? 'aspect-video max-h-[36dvh]' : 'py-5'}`}>
           {photoUrl ? (
             <img src={photoUrl} alt={name} className="w-full h-full object-contain" />

@@ -5,6 +5,7 @@ import hashlib
 import json
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from backend.app.services.git_providers.factory import get_provider_backend
@@ -89,17 +90,9 @@ class TestGitHubBackendPushFiles:
         self.token = "ghp_token"
         self.branch = "bambuddy-backup"
 
-    @pytest.mark.asyncio
     async def test_successful_push(self):
         """Happy path: changed file goes through blob→tree→commit→ref-update."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(200, {"object": {"sha": "c1"}}),
-                _make_mock_response(200, {"tree": {"sha": "t1"}}),
-                _make_mock_response(200, {"tree": []}),
-            ]
-        )
+        client = _client_with_empty_tree({"object": {"sha": "c1"}}, "t1")
         client.post = AsyncMock(
             side_effect=[
                 _make_mock_response(201, {"sha": "blob1"}),
@@ -114,7 +107,6 @@ class TestGitHubBackendPushFiles:
         assert result["status"] == "success"
         assert result["files_changed"] == 1
 
-    @pytest.mark.asyncio
     async def test_skips_unchanged_files(self):
         """File whose blob SHA matches the existing tree entry is excluded from the commit."""
         content = {"name": "my-printer"}
@@ -134,17 +126,9 @@ class TestGitHubBackendPushFiles:
         assert result["status"] == "skipped"
         client.post.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_blob_failure_returns_failed_not_skipped(self):
         """A non-201 blob response must return 'failed', not silently fall through to 'skipped'."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(200, {"object": {"sha": "c1"}}),
-                _make_mock_response(200, {"tree": {"sha": "t1"}}),
-                _make_mock_response(200, {"tree": []}),
-            ]
-        )
+        client = _client_with_empty_tree({"object": {"sha": "c1"}}, "t1")
         client.post = AsyncMock(return_value=_make_mock_response(500, {}, text="Internal Server Error"))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {"k": "v"}}, client)
@@ -152,17 +136,9 @@ class TestGitHubBackendPushFiles:
         assert result["status"] == "failed"
         assert "failed" in result["message"].lower()
 
-    @pytest.mark.asyncio
     async def test_blob_404_surfaces_token_scope_hint(self):
         """A 404 on POST /git/blobs surfaces a token scope/visibility hint, not 'skipped'."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(200, {"object": {"sha": "c1"}}),
-                _make_mock_response(200, {"tree": {"sha": "t1"}}),
-                _make_mock_response(200, {"tree": []}),
-            ]
-        )
+        client = _client_with_empty_tree({"object": {"sha": "c1"}}, "t1")
         client.post = AsyncMock(return_value=_make_mock_response(404, {}))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {"k": "v"}}, client)
@@ -171,17 +147,9 @@ class TestGitHubBackendPushFiles:
         assert "404" in result["message"]
         assert "token scope" in result["message"].lower()
 
-    @pytest.mark.asyncio
     async def test_initial_commit_blob_404_surfaces_token_scope_hint(self):
         """Empty repo path: 404 on POST /git/blobs surfaces token scope hint."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(404, {}),  # backup branch missing
-                _make_mock_response(200, {"default_branch": "main"}),  # repo info
-                _make_mock_response(404, {}),  # default branch missing -> empty repo
-            ]
-        )
+        client = _client_with_missing_branch()
         client.post = AsyncMock(return_value=_make_mock_response(404, {}))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {"k": "v"}}, client)
@@ -190,17 +158,9 @@ class TestGitHubBackendPushFiles:
         assert "404" in result["message"]
         assert "token scope" in result["message"].lower()
 
-    @pytest.mark.asyncio
     async def test_initial_commit_blob_non_201_returns_path_in_message(self):
         """Empty repo path: non-201 on POST /git/blobs includes the file path in the failure message."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(404, {}),  # backup branch missing
-                _make_mock_response(200, {"default_branch": "main"}),  # repo info
-                _make_mock_response(404, {}),  # default branch missing -> empty repo
-            ]
-        )
+        client = _client_with_missing_branch()
         client.post = AsyncMock(return_value=_make_mock_response(500, {}, text="Internal Server Error"))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {"k": "v"}}, client)
@@ -222,7 +182,6 @@ class TestGitHubBackendRobustness:
         self.token = "ghp_token"
         self.branch = "bambuddy-backup"
 
-    @pytest.mark.asyncio
     async def test_tree_fetch_failure_returns_failed_not_silent_skip(self):
         """B18: A non-200 tree GET must surface a clear failure with status code, not let
         the downstream blob POSTs fire with an empty existing_files map."""
@@ -242,7 +201,6 @@ class TestGitHubBackendRobustness:
         assert "500" in result["message"]
         client.post.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_truncated_tree_response_returns_failed(self):
         """B24: GitHub's tree API truncates >7MB / >100k entries. A truncated map would
         miss SHAs and re-upload every file as new on each backup — fail loudly instead."""
@@ -264,7 +222,6 @@ class TestGitHubBackendRobustness:
         assert "rotate the backup repository" in result["message"].lower()
         client.post.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_malformed_ref_response_returns_clear_message(self):
         """B20: An unexpected ref body (no object.sha) surfaces a clear shape-error,
         not 'object' as the user-facing message via the catch-all."""
@@ -277,7 +234,6 @@ class TestGitHubBackendRobustness:
         assert "ref response" in result["message"].lower()
         assert "missing key 'object'" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_malformed_commit_response_returns_clear_message(self):
         """B20: An unexpected commit body (no tree.sha) surfaces a clear shape-error,
         not 'tree' as the user-facing message via the catch-all."""
@@ -295,17 +251,9 @@ class TestGitHubBackendRobustness:
         assert "commit response" in result["message"].lower()
         assert "missing key 'tree'" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_malformed_blob_response_returns_clear_message(self):
         """B20: A 201 blob response with no sha field surfaces shape-error, not KeyError."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(200, {"object": {"sha": "c1"}}),
-                _make_mock_response(200, {"tree": {"sha": "t1"}}),
-                _make_mock_response(200, {"tree": []}),
-            ]
-        )
+        client = _client_with_empty_tree({"object": {"sha": "c1"}}, "t1")
         client.post = AsyncMock(return_value=_make_mock_response(201, {"unexpected": "shape"}))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {"k": "v"}}, client)
@@ -314,18 +262,10 @@ class TestGitHubBackendRobustness:
         assert "blob response" in result["message"].lower()
         assert "a.json" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_create_branch_403_includes_status_code(self):
         """B19: A 403 on POST /git/refs surfaces the HTTP status code so the operator can
         tell 'no write scope' apart from generic upstream errors."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(404, {}),  # backup branch missing
-                _make_mock_response(200, {"default_branch": "main"}),  # repo info
-                _make_mock_response(200, {"object": {"sha": "main-sha"}}),  # default branch ref
-            ]
-        )
+        client = _client_with_missing_branch({"object": {"sha": "main-sha"}})
         client.post = AsyncMock(return_value=_make_mock_response(403, {"message": "Forbidden"}))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {}}, client)
@@ -334,18 +274,10 @@ class TestGitHubBackendRobustness:
         assert "403" in result["message"]
         assert "branch" in result["message"].lower()
 
-    @pytest.mark.asyncio
     async def test_create_branch_422_includes_status_code(self):
         """B19: 422 with empty body must still produce a diagnostic message — the previous
         assertion accepted either the status code OR a body substring, masking this gap."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(404, {}),  # backup branch missing
-                _make_mock_response(200, {"default_branch": "main"}),  # repo info
-                _make_mock_response(200, {"object": {"sha": "main-sha"}}),  # default branch ref
-            ]
-        )
+        client = _client_with_missing_branch({"object": {"sha": "main-sha"}})
         # 422 with empty body — the assertion must rely on the status code, not the body
         client.post = AsyncMock(return_value=_make_mock_response(422, {}, text=""))
 
@@ -354,12 +286,10 @@ class TestGitHubBackendRobustness:
         assert result["status"] == "failed"
         assert "422" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_test_connection_failure_includes_exception_message(self):
         """B23: A network exception during test_connection surfaces both the class name and
         the message (truncated), so the user clicking Test Connection sees actionable text
         like 'certificate verify failed', not just 'ConnectError'."""
-        import httpx
 
         client = AsyncMock()
         client.get = AsyncMock(
@@ -372,10 +302,8 @@ class TestGitHubBackendRobustness:
         assert "ConnectError" in result["message"]
         assert "certificate verify failed" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_test_connection_truncates_long_exception_message(self):
         """B23: The user-facing exception detail is bounded to 200 chars."""
-        import httpx
 
         long_message = "x" * 500
         client = AsyncMock()
@@ -387,17 +315,9 @@ class TestGitHubBackendRobustness:
         # Total message ≈ "Connection failed: ConnectError: " (33) + 200 char detail
         assert len(result["message"]) < 300
 
-    @pytest.mark.asyncio
     async def test_initial_commit_malformed_blob_response(self):
         """B20: _create_initial_commit: 201 blob response with no sha surfaces shape-error."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(404, {}),  # backup branch missing
-                _make_mock_response(200, {"default_branch": "main"}),
-                _make_mock_response(404, {}),  # default branch missing -> empty repo
-            ]
-        )
+        client = _client_with_missing_branch()
         client.post = AsyncMock(return_value=_make_mock_response(201, {"unexpected": "shape"}))
 
         result = await self.backend.push_files(
@@ -408,7 +328,6 @@ class TestGitHubBackendRobustness:
         assert "blob response" in result["message"].lower()
         assert "seed.json" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_recursive_push_files_log_marker_on_branch_create(self, caplog):
         """B26: After a successful branch create, the re-entry into push_files emits an
         info-level marker so operators can correlate the second pass with the first."""
@@ -491,18 +410,10 @@ class TestGiteaBackendPushFiles:
         self.token = "gitea-token"
         self.branch = "bambuddy-backup"
 
-    @pytest.mark.asyncio
     async def test_n_files_produce_single_commit(self):
         """All changed files are bundled into one Contents API call."""
         files = {"a.json": {"k": "v1"}, "b.json": {"k": "v2"}}
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(200, {"object": {"sha": "base-commit"}}),
-                _make_mock_response(200, {"tree": {"sha": "base-tree"}}),
-                _make_mock_response(200, {"tree": []}),
-            ]
-        )
+        client = _client_with_empty_tree({"object": {"sha": "base-commit"}}, "base-tree")
         client.post = AsyncMock(return_value=_make_mock_response(201, {"commit": {"sha": "new-commit"}}))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, files, client)
@@ -512,17 +423,9 @@ class TestGiteaBackendPushFiles:
         contents_calls = [c for c in client.post.call_args_list if "/contents" in c.args[0]]
         assert len(contents_calls) == 1
 
-    @pytest.mark.asyncio
     async def test_uses_gitea_api_v1_base_not_github(self):
         """Contents API calls target the instance's /api/v1, not api.github.com."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(200, {"object": {"sha": "base-commit"}}),
-                _make_mock_response(200, {"tree": {"sha": "base-tree"}}),
-                _make_mock_response(200, {"tree": []}),
-            ]
-        )
+        client = _client_with_empty_tree({"object": {"sha": "base-commit"}}, "base-tree")
         client.post = AsyncMock(return_value=_make_mock_response(201, {"commit": {"sha": "new-commit"}}))
 
         await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {"k": "v"}}, client)
@@ -530,8 +433,9 @@ class TestGiteaBackendPushFiles:
         first_get_url = client.get.call_args_list[0].args[0]
         assert "git.example.com/api/v1" in first_get_url
         assert "api.github.com" not in first_get_url
+        client.post.assert_awaited_once()
+        assert client.post.await_args.args == ("https://git.example.com/api/v1/repos/owner/repo/contents",)
 
-    @pytest.mark.asyncio
     async def test_skips_unchanged_files(self):
         """Files whose blob SHA matches the existing tree entry are excluded from the commit."""
         content = {"name": "my-printer"}
@@ -553,7 +457,6 @@ class TestGiteaBackendPushFiles:
         assert result["status"] == "skipped"
         client.post.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_changed_file_sent_as_update_with_sha(self):
         """A file whose content changed is sent with operation='update' and the current blob SHA."""
         old_content = {"version": "1.0", "archives": []}
@@ -586,17 +489,9 @@ class TestGiteaBackendPushFiles:
         assert body["files"][0]["operation"] == "update"
         assert body["files"][0]["sha"] == old_sha
 
-    @pytest.mark.asyncio
     async def test_new_file_sent_as_create_without_sha(self):
         """A file not yet in the repo is sent with operation='create' and no sha field."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(200, [{"object": {"sha": "c1"}}]),
-                _make_mock_response(200, {"tree": {"sha": "t1"}}),
-                _make_mock_response(200, {"tree": []}),
-            ]
-        )
+        client = _client_with_empty_tree([{"object": {"sha": "c1"}}], "t1")
         client.post = AsyncMock(return_value=_make_mock_response(201, {"commit": {"sha": "new-sha"}}))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"new.json": {"k": "v"}}, client)
@@ -606,7 +501,6 @@ class TestGiteaBackendPushFiles:
         assert body["files"][0]["operation"] == "create"
         assert "sha" not in body["files"][0]
 
-    @pytest.mark.asyncio
     async def test_unchanged_file_excluded_from_contents_call(self):
         """A file whose blob SHA matches the existing tree entry is not included in the Contents API call."""
         content = {"name": "printer-1"}
@@ -626,13 +520,12 @@ class TestGiteaBackendPushFiles:
         assert result["status"] == "skipped"
         client.post.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_mixed_batch_create_update_unchanged_in_single_call(self):
         """A batch with one new file, one changed file, and one unchanged file produces
         exactly one create + one update in the Contents API payload, files_changed=2."""
         unchanged_content = {"version": 1}
         unchanged_sha = _blob_sha(unchanged_content)
-        old_content = {"version": 1}
+        old_content = {"version": 0}
         old_sha = _blob_sha(old_content)
 
         client = AsyncMock()
@@ -675,7 +568,6 @@ class TestGiteaBackendPushFiles:
         assert ops["new.json"]["operation"] == "create"
         assert "sha" not in ops["new.json"]
 
-    @pytest.mark.asyncio
     async def test_tree_fetch_failure_returns_failed(self):
         """A non-200 tree GET surfaces a clear failure, not a downstream 422 from the Contents API."""
         client = AsyncMock()
@@ -694,17 +586,9 @@ class TestGiteaBackendPushFiles:
         assert "500" in result["message"]
         client.post.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_contents_api_failure_returns_failed(self):
         """A non-2xx response from the Contents API returns status='failed', not 'skipped'."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(200, [{"object": {"sha": "c1"}}]),
-                _make_mock_response(200, {"tree": {"sha": "t1"}}),
-                _make_mock_response(200, {"tree": []}),
-            ]
-        )
+        client = _client_with_empty_tree([{"object": {"sha": "c1"}}], "t1")
         client.post = AsyncMock(return_value=_make_mock_response(403, {}, text="Forbidden"))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {"k": "v"}}, client)
@@ -712,17 +596,9 @@ class TestGiteaBackendPushFiles:
         assert result["status"] == "failed"
         assert "failed" in result["message"].lower()
 
-    @pytest.mark.asyncio
     async def test_contents_api_404_surfaces_version_hint(self):
         """A 404 from POST /contents surfaces a Gitea version hint, not a generic 'Not Found'."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(200, [{"object": {"sha": "c1"}}]),
-                _make_mock_response(200, {"tree": {"sha": "t1"}}),
-                _make_mock_response(200, {"tree": []}),
-            ]
-        )
+        client = _client_with_empty_tree([{"object": {"sha": "c1"}}], "t1")
         client.post = AsyncMock(return_value=_make_mock_response(404, {}))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {"k": "v"}}, client)
@@ -731,17 +607,9 @@ class TestGiteaBackendPushFiles:
         assert "v1.18" in result["message"]
         assert "404" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_contents_api_409_surfaces_conflict_hint(self):
         """409 on POST /contents surfaces a conflict hint (covers web-UI edit, concurrent backup, path collision)."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(200, [{"object": {"sha": "c1"}}]),
-                _make_mock_response(200, {"tree": {"sha": "t1"}}),
-                _make_mock_response(200, {"tree": []}),
-            ]
-        )
+        client = _client_with_empty_tree([{"object": {"sha": "c1"}}], "t1")
         client.post = AsyncMock(return_value=_make_mock_response(409, {}))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {"k": "v"}}, client)
@@ -751,7 +619,6 @@ class TestGiteaBackendPushFiles:
         assert "advanced concurrently" in result["message"]
         assert "next scheduled backup" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_replication_lag_guard_fires_on_second_404(self):
         """Branch 404 after successful creation (replication lag) returns a clear message, not infinite recursion."""
         client = AsyncMock()
@@ -771,7 +638,6 @@ class TestGiteaBackendPushFiles:
         assert "replication lag" in result["message"]
         assert "next scheduled backup" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_malformed_tree_entry_skipped_valid_entry_retained(self):
         """A tree entry missing 'sha' is skipped; the valid entry is still compared for deduplication."""
         client = AsyncMock()
@@ -801,9 +667,14 @@ class TestGiteaBackendPushFiles:
         )
 
         assert result["status"] == "success"
-        assert result["files_changed"] == 2  # both files pushed (broken.json treated as new)
+        assert result["files_changed"] == 2
+        ops = {entry["path"]: entry for entry in client.post.await_args.kwargs["json"]["files"]}
+        assert set(ops) == {"valid.json", "broken.json"}
+        assert ops["valid.json"]["operation"] == "update"
+        assert ops["valid.json"]["sha"] == "old-sha"
+        assert ops["broken.json"]["operation"] == "create"
+        assert "sha" not in ops["broken.json"]
 
-    @pytest.mark.asyncio
     async def test_truncated_tree_response_returns_failed(self):
         """B24: A truncated tree listing makes SHA-equality dedup miss; surface a failure
         asking the user to rotate the repo rather than silently re-uploading every file."""
@@ -825,7 +696,6 @@ class TestGiteaBackendPushFiles:
         assert "rotate the backup repository" in result["message"].lower()
         client.post.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_get_current_commit_failure_includes_status_and_body(self):
         """B22: A 5xx on GET /git/commits surfaces both the status code and the body,
         not the bare 'Failed to get current commit' string."""
@@ -842,31 +712,22 @@ class TestGiteaBackendPushFiles:
         assert result["status"] == "failed"
         assert "503" in result["message"]
         assert "current commit" in result["message"].lower()
+        assert "Service Unavailable" in result["message"]
 
-    @pytest.mark.asyncio
-    async def test_missing_tree_sha_surfaces_body(self):
-        """B22: 'Failed to extract tree SHA' now includes the (truncated) response body so
-        a future Gitea shape-shift is debuggable from the failure message alone."""
+    @pytest.mark.parametrize("body", ["", '{"sha":"c1","url":"https://gitea.example.com/api/v1/.../c1"}'])
+    async def test_missing_tree_sha_surfaces_body(self, body):
+        """A commit with neither flat .tree nor wrapped .commit.tree fails clearly."""
         client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(200, [{"object": {"sha": "c1"}}]),
-                # Neither flat .tree nor wrapped .commit.tree present
-                _make_mock_response(
-                    200,
-                    {"sha": "c1", "url": "https://gitea.example.com/api/v1/.../c1"},
-                    text='{"sha":"c1","url":"https://gitea.example.com/api/v1/.../c1"}',
-                ),
-            ]
-        )
+        client.get.side_effect = [
+            _make_mock_response(200, [{"object": {"sha": "c1"}}]),
+            _make_mock_response(200, {"sha": "c1"}, text=body),
+        ]
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {"k": "v"}}, client)
 
         assert result["status"] == "failed"
-        assert "tree SHA" in result["message"]
-        assert "gitea.example.com" in result["message"]  # body context included
+        assert result["message"] == f"Failed to extract tree SHA from commit response: {body}"
 
-    @pytest.mark.asyncio
     async def test_repo_info_failure_includes_status_and_body(self):
         """B22: 'Failed to get repo info' inside _create_branch_and_push now includes
         the status code and response body."""
@@ -885,7 +746,6 @@ class TestGiteaBackendPushFiles:
         assert "500" in result["message"]
         assert "Internal Server Error" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_recursive_push_files_log_marker_on_branch_create(self, caplog):
         """B26: After POST /branches succeeds, the re-entry into push_files emits an
         info-level marker so operators can debug second-pass failures (e.g. replication lag)."""
@@ -916,7 +776,6 @@ class TestGiteaBackendPushFiles:
         assert result["status"] == "success"
         assert any("Re-entering push_files" in r.message for r in caplog.records)
 
-    @pytest.mark.asyncio
     async def test_creates_missing_branch_via_branches_api(self):
         """A missing backup branch is created via POST /branches, not /git/refs."""
         client = AsyncMock()
@@ -949,16 +808,8 @@ class TestGiteaBackendPushFiles:
         assert "/git/refs" not in branch_call.args[0]
         assert branch_call.kwargs["json"]["new_branch_name"] == self.branch
 
-    @pytest.mark.asyncio
     async def test_truncates_upstream_error_body_in_failure_message(self):
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(200, {"object": {"sha": "base-commit"}}),
-                _make_mock_response(200, {"tree": {"sha": "base-tree"}}),
-                _make_mock_response(200, {"tree": []}),
-            ]
-        )
+        client = _client_with_empty_tree({"object": {"sha": "base-commit"}}, "base-tree")
         client.post = AsyncMock(return_value=_make_mock_response(500, {}, text="x" * 500))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {"k": "v"}}, client)
@@ -995,17 +846,9 @@ class TestGiteaBackendListShapeRefResponse:
         with pytest.raises(ValueError):
             self.backend._ref_sha([])
 
-    @pytest.mark.asyncio
     async def test_push_files_handles_list_shape_branch_ref(self):
         """The configured backup branch already exists — ref endpoint returns a list."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(200, [{"object": {"sha": "base-commit"}}]),  # list shape
-                _make_mock_response(200, {"tree": {"sha": "base-tree"}}),
-                _make_mock_response(200, {"tree": []}),
-            ]
-        )
+        client = _client_with_empty_tree([{"object": {"sha": "base-commit"}}], "base-tree")
         client.post = AsyncMock(return_value=_make_mock_response(201, {"commit": {"sha": "new-commit"}}))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {"k": "v"}}, client)
@@ -1013,42 +856,8 @@ class TestGiteaBackendListShapeRefResponse:
         assert result["status"] == "success"
         assert result["commit_sha"] == "new-commit"
 
-    @pytest.mark.asyncio
-    async def test_create_branch_handles_list_shape_default_branch_ref(self):
-        """Backup branch missing — must read default branch's ref, also list-shaped."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(404, {}),  # missing backup branch
-                _make_mock_response(200, {"default_branch": "main"}),  # repo info
-                _make_mock_response(200, [{"object": {"sha": "main-sha"}}]),  # default branch ref (list)
-                # second push_files() call — branch now exists
-                _make_mock_response(200, [{"object": {"sha": "main-sha"}}]),
-                _make_mock_response(200, {"tree": {"sha": "main-tree"}}),
-                _make_mock_response(200, {"tree": []}),
-            ]
-        )
-        client.post = AsyncMock(
-            side_effect=[
-                _make_mock_response(201, {}),  # POST /branches
-                _make_mock_response(201, {"commit": {"sha": "new-commit"}}),  # POST /contents
-            ]
-        )
-
-        result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {"k": "v"}}, client)
-
-        assert result["status"] == "success"
-
-    @pytest.mark.asyncio
     async def test_create_branch_403_returns_permission_message(self):
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(404, {}),  # missing backup branch
-                _make_mock_response(200, {"default_branch": "main"}),  # repo info
-                _make_mock_response(200, [{"object": {"sha": "main-sha"}}]),  # default branch ref
-            ]
-        )
+        client = _client_with_missing_branch([{"object": {"sha": "main-sha"}}])
         client.post = AsyncMock(return_value=_make_mock_response(403, {"message": "Forbidden"}))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {}}, client)
@@ -1057,16 +866,8 @@ class TestGiteaBackendListShapeRefResponse:
         assert "Permission denied" in result["message"]
         assert "write access" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_create_branch_409_returns_race_condition_message(self):
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(404, {}),  # missing backup branch
-                _make_mock_response(200, {"default_branch": "main"}),  # repo info
-                _make_mock_response(200, [{"object": {"sha": "main-sha"}}]),  # default branch ref
-            ]
-        )
+        client = _client_with_missing_branch([{"object": {"sha": "main-sha"}}])
         client.post = AsyncMock(return_value=_make_mock_response(409, {"message": "Conflict"}))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {}}, client)
@@ -1075,16 +876,8 @@ class TestGiteaBackendListShapeRefResponse:
         assert "already exists" in result["message"]
         assert "race" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_create_branch_unexpected_status_includes_code_in_message(self):
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(404, {}),  # missing backup branch
-                _make_mock_response(200, {"default_branch": "main"}),  # repo info
-                _make_mock_response(200, [{"object": {"sha": "main-sha"}}]),  # default branch ref
-            ]
-        )
+        client = _client_with_missing_branch([{"object": {"sha": "main-sha"}}])
         client.post = AsyncMock(return_value=_make_mock_response(422, {"message": "Unprocessable"}))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {}}, client)
@@ -1123,7 +916,6 @@ class TestGiteaBackendWrappedCommitResponse:
         assert self.backend._commit_tree_sha({"sha": "c1", "commit": {}}) is None
         assert self.backend._commit_tree_sha({}) is None
 
-    @pytest.mark.asyncio
     async def test_push_files_handles_wrapped_commit_response(self):
         """Subsequent backup against Gitea 1.24+ — commit endpoint returns wrapped shape."""
         client = AsyncMock()
@@ -1142,7 +934,6 @@ class TestGiteaBackendWrappedCommitResponse:
         assert result["status"] == "success"
         assert result["commit_sha"] == "new-commit"
 
-    @pytest.mark.asyncio
     async def test_missing_commit_sha_in_push_response_surfaces_warning(self):
         """200/201 with no commit.sha -> success with a human-readable note, not silent None."""
         client = AsyncMock()
@@ -1161,22 +952,6 @@ class TestGiteaBackendWrappedCommitResponse:
         assert result["commit_sha"] is None
         assert "not reported" in result["message"]
 
-    @pytest.mark.asyncio
-    async def test_push_files_fails_cleanly_when_tree_sha_missing(self):
-        """Defensive: malformed/unexpected commit response surfaces a clear error, not KeyError."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(200, [{"object": {"sha": "base-commit"}}]),
-                _make_mock_response(200, {"sha": "base-commit"}),  # no tree at all
-            ]
-        )
-
-        result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {"k": "v"}}, client)
-
-        assert result["status"] == "failed"
-        assert "tree SHA" in result["message"]
-
 
 class TestGiteaBackendEmptyRepoInitialCommit:
     """#1224 regression: Git Data API refuses writes against empty Gitea repos.
@@ -1194,17 +969,9 @@ class TestGiteaBackendEmptyRepoInitialCommit:
         self.token = "gitea-token"
         self.branch = "main"
 
-    @pytest.mark.asyncio
     async def test_empty_repo_uses_contents_api_not_git_data_api(self):
         files = {"config/printers.json": {"name": "p1"}, "config/spools.json": {"id": 1}}
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(404, {}),  # backup branch missing
-                _make_mock_response(200, {"default_branch": "main"}),  # repo info
-                _make_mock_response(404, {}),  # default branch missing too -> empty repo
-            ]
-        )
+        client = _client_with_missing_branch()
         client.post = AsyncMock(return_value=_make_mock_response(201, {"commit": {"sha": "initial-sha"}}))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, files, client)
@@ -1213,30 +980,13 @@ class TestGiteaBackendEmptyRepoInitialCommit:
         assert result["files_changed"] == 2
         assert result["commit_sha"] == "initial-sha"
 
-        contents_calls = [c for c in client.post.call_args_list if "/contents" in c.args[0]]
-        blob_calls = [c for c in client.post.call_args_list if "/git/blobs" in c.args[0]]
-        tree_calls = [c for c in client.post.call_args_list if "/git/trees" in c.args[0]]
-        commit_calls = [c for c in client.post.call_args_list if "/git/commits" in c.args[0]]
-        ref_calls = [c for c in client.post.call_args_list if "/git/refs" in c.args[0]]
-        # Exactly one Contents API call, no Git Data API writes
-        assert len(contents_calls) == 1
-        assert len(blob_calls) == 0
-        assert len(tree_calls) == 0
-        assert len(commit_calls) == 0
-        assert len(ref_calls) == 0
+        client.post.assert_awaited_once()
+        assert client.post.await_args.args == ("https://git.example.com/api/v1/repos/owner/repo/contents",)
 
-    @pytest.mark.asyncio
     async def test_contents_api_payload_shape(self):
         """The Contents API call must carry branch+new_branch+files in the documented shape."""
         files = {"a.json": {"k": "v"}, "nested/b.json": {"x": 1}}
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(404, {}),
-                _make_mock_response(200, {"default_branch": "main"}),
-                _make_mock_response(404, {}),
-            ]
-        )
+        client = _client_with_missing_branch()
         client.post = AsyncMock(return_value=_make_mock_response(201, {"commit": {"sha": "abc"}}))
 
         await self.backend.push_files(self.repo_url, self.token, self.branch, files, client)
@@ -1254,16 +1004,8 @@ class TestGiteaBackendEmptyRepoInitialCommit:
             decoded = base64.b64decode(f["content"]).decode("utf-8")
             assert json.loads(decoded) == files[f["path"]]
 
-    @pytest.mark.asyncio
     async def test_contents_api_failure_truncates_error_body(self):
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(404, {}),
-                _make_mock_response(200, {"default_branch": "main"}),
-                _make_mock_response(404, {}),
-            ]
-        )
+        client = _client_with_missing_branch()
         client.post = AsyncMock(return_value=_make_mock_response(500, {}, text="x" * 500))
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {"k": "v"}}, client)
@@ -1271,7 +1013,6 @@ class TestGiteaBackendEmptyRepoInitialCommit:
         assert result["status"] == "failed"
         assert result["message"] == f"Failed to create initial commit: {'x' * 197}..."
 
-    @pytest.mark.asyncio
     async def test_empty_files_skips_contents_api_call(self):
         # Edge: nothing to commit -> don't make a useless Contents API call.
         client = AsyncMock()
@@ -1285,17 +1026,9 @@ class TestGiteaBackendEmptyRepoInitialCommit:
         assert result["files_changed"] == 0
         client.post.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_missing_commit_sha_in_initial_commit_response_surfaces_warning(self):
         """200/201 with no commit.sha -> success with a human-readable note, not silent None."""
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(404, {}),
-                _make_mock_response(200, {"default_branch": "main"}),
-                _make_mock_response(404, {}),
-            ]
-        )
+        client = _client_with_missing_branch()
         client.post = AsyncMock(return_value=_make_mock_response(201, {}))  # no commit key
 
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, {"a.json": {}}, client)
@@ -1308,17 +1041,9 @@ class TestGiteaBackendEmptyRepoInitialCommit:
 class TestForgejoInheritsGiteaFixes:
     """ForgejoBackend extends GiteaBackend with no overrides — must inherit both fixes."""
 
-    @pytest.mark.asyncio
     async def test_forgejo_handles_list_shape_ref_response(self):
         backend = ForgejoBackend()
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(200, [{"object": {"sha": "base-commit"}}]),
-                _make_mock_response(200, {"tree": {"sha": "base-tree"}}),
-                _make_mock_response(200, {"tree": []}),
-            ]
-        )
+        client = _client_with_empty_tree([{"object": {"sha": "base-commit"}}], "base-tree")
         client.post = AsyncMock(return_value=_make_mock_response(201, {"commit": {"sha": "new-commit"}}))
 
         result = await backend.push_files(
@@ -1330,17 +1055,9 @@ class TestForgejoInheritsGiteaFixes:
         )
         assert result["status"] == "success"
 
-    @pytest.mark.asyncio
     async def test_forgejo_empty_repo_uses_contents_api(self):
         backend = ForgejoBackend()
-        client = AsyncMock()
-        client.get = AsyncMock(
-            side_effect=[
-                _make_mock_response(404, {}),
-                _make_mock_response(200, {"default_branch": "main"}),
-                _make_mock_response(404, {}),
-            ]
-        )
+        client = _client_with_missing_branch()
         client.post = AsyncMock(return_value=_make_mock_response(201, {"commit": {"sha": "fj-sha"}}))
 
         result = await backend.push_files(
@@ -1397,7 +1114,6 @@ class TestForgejoTestConnection:
         self.repo_url = "https://forgejo.example.com/owner/repo"
         self.token = "fj-token"
 
-    @pytest.mark.asyncio
     async def test_valid_token_and_push_permission_returns_success(self):
         client = AsyncMock()
         client.get = AsyncMock(
@@ -1412,7 +1128,6 @@ class TestForgejoTestConnection:
         assert result["success"] is True
         assert result["repo_name"] == "owner/repo"
 
-    @pytest.mark.asyncio
     async def test_invalid_token_returns_clear_message_without_repo_call(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=_make_mock_response(401, {}))
@@ -1423,7 +1138,6 @@ class TestForgejoTestConnection:
         assert result["message"] == "Invalid access token"
         assert client.get.call_count == 1  # only /user was called
 
-    @pytest.mark.asyncio
     async def test_repository_scoped_token_403_on_user_still_connects(self):
         """#2775: a Forgejo v15 repository-scoped token can only hold
         read/write on issues and repositories, so /user answers 403. That says
@@ -1443,7 +1157,6 @@ class TestForgejoTestConnection:
         assert result["repo_name"] == "owner/repo"
         assert client.get.call_count == 2  # /user did not short-circuit the repo call
 
-    @pytest.mark.asyncio
     async def test_unexpected_user_status_does_not_block_the_repo_call(self):
         """A transient non-200 from /user (429, 5xx) is not a verdict on the
         token either — the repo call is the one that matters."""
@@ -1460,7 +1173,6 @@ class TestForgejoTestConnection:
         assert result["success"] is True
         assert client.get.call_count == 2
 
-    @pytest.mark.asyncio
     async def test_scoped_token_without_this_repo_names_the_scope_to_fix(self):
         """The 404 is the only signal left when /user was inconclusive, so its
         message has to name both remaining causes: a repository the token's
@@ -1480,7 +1192,6 @@ class TestForgejoTestConnection:
         assert "specific repositories" in result["message"]
         assert "may also be invalid" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_bad_token_rejected_by_the_repo_call_is_named_as_such(self):
         """An instance that answers /user with something inconclusive but 401s
         the repo call must still surface 'invalid token', not a generic API
@@ -1499,7 +1210,6 @@ class TestForgejoTestConnection:
         assert result["success"] is False
         assert result["message"] == "Invalid access token"
 
-    @pytest.mark.asyncio
     async def test_repo_404_after_valid_token_surfaces_v15_scope_hint(self):
         client = AsyncMock()
         client.get = AsyncMock(
@@ -1518,7 +1228,6 @@ class TestForgejoTestConnection:
         # here and the message must not send the user off checking it.
         assert "may also be invalid" not in result["message"]
 
-    @pytest.mark.asyncio
     async def test_token_lacks_push_permission_returns_failed(self):
         client = AsyncMock()
         client.get = AsyncMock(
@@ -1534,7 +1243,6 @@ class TestForgejoTestConnection:
         assert "push permission" in result["message"]
         assert result["repo_name"] == "owner/repo"
 
-    @pytest.mark.asyncio
     async def test_non_404_api_error_returns_status_code(self):
         client = AsyncMock()
         client.get = AsyncMock(
@@ -1549,11 +1257,9 @@ class TestForgejoTestConnection:
         assert result["success"] is False
         assert "API error: 500" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_connection_exception_includes_detail_not_just_classname(self):
         """B23: A connection exception surfaces both the exception class and its message,
         so 'Test Connection' in the UI shows actionable detail (e.g. cert verify failure)."""
-        import httpx
 
         client = AsyncMock()
         client.get = AsyncMock(
@@ -1617,9 +1323,7 @@ class TestGitLabBackend:
         assert namespace == "group/subgroup"
         assert repo == "project"
 
-    @pytest.mark.asyncio
     async def test_push_files_encodes_subgroup_namespace_in_api_url(self):
-        backend = GitLabBackend()
         repo_url = "https://gitlab.com/group/subgroup/project"
         client = AsyncMock()
         client.get = AsyncMock(
@@ -1630,7 +1334,7 @@ class TestGitLabBackend:
         )
         client.post = AsyncMock(return_value=_make_mock_response(201, {"id": "abc123"}))
 
-        await backend.push_files(repo_url, "token", "bambuddy-backup", {"f.json": {}}, client)
+        await self.backend.push_files(repo_url, "token", "bambuddy-backup", {"f.json": {}}, client)
 
         called_url = client.get.call_args_list[0].args[0]
         assert "group%2Fsubgroup%2Fproject" in called_url
@@ -1645,8 +1349,28 @@ def _make_mock_response(status_code: int, body=None, text: str = ""):
     resp = MagicMock()
     resp.status_code = status_code
     resp.text = text
-    resp.json = MagicMock(return_value=body or {})
+    resp.json = MagicMock(return_value={} if body is None else body)
     return resp
+
+
+def _client_with_empty_tree(ref, tree_sha):
+    client = AsyncMock()
+    client.get.side_effect = [
+        _make_mock_response(200, ref),
+        _make_mock_response(200, {"tree": {"sha": tree_sha}}),
+        _make_mock_response(200, {"tree": []}),
+    ]
+    return client
+
+
+def _client_with_missing_branch(default_ref=None):
+    client = AsyncMock()
+    client.get.side_effect = [
+        _make_mock_response(404),  # Backup branch
+        _make_mock_response(200, {"default_branch": "main"}),
+        _make_mock_response(404) if default_ref is None else _make_mock_response(200, default_ref),
+    ]
+    return client
 
 
 class TestGitLabBackendPushFiles:
@@ -1657,7 +1381,6 @@ class TestGitLabBackendPushFiles:
         self.branch = "bambuddy-backup"
         self.files = {"config/printers.json": {"name": "my-printer"}}
 
-    @pytest.mark.asyncio
     async def test_skips_commit_when_content_unchanged(self):
         sha = _blob_sha(self.files["config/printers.json"])
 
@@ -1679,7 +1402,6 @@ class TestGitLabBackendPushFiles:
         assert result["files_changed"] == 0
         client.post.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_commits_when_content_changed(self):
         stale_sha = "0000000000000000000000000000000000000000"
 
@@ -1699,7 +1421,6 @@ class TestGitLabBackendPushFiles:
         assert result["files_changed"] == 1
         client.post.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_truncates_upstream_error_body_in_failure_message(self):
         client = AsyncMock()
         client.get = AsyncMock(
@@ -1715,7 +1436,6 @@ class TestGitLabBackendPushFiles:
         assert result["status"] == "failed"
         assert result["message"] == f"Failed to create commit: {'x' * 197}..."
 
-    @pytest.mark.asyncio
     async def test_creates_new_file_not_in_existing_tree(self):
         client = AsyncMock()
         client.get = AsyncMock(
@@ -1733,7 +1453,6 @@ class TestGitLabBackendPushFiles:
         call_kwargs = client.post.call_args.kwargs["json"]
         assert call_kwargs["actions"][0]["action"] == "create"
 
-    @pytest.mark.asyncio
     async def test_paginates_tree_to_find_unchanged_file_on_page_2(self):
         """Files beyond the first 100 are fetched; a file on page 2 is correctly skipped if unchanged."""
         sha = _blob_sha(self.files["config/printers.json"])
@@ -1755,4 +1474,7 @@ class TestGitLabBackendPushFiles:
         result = await self.backend.push_files(self.repo_url, self.token, self.branch, self.files, client)
 
         assert result["status"] == "skipped"
+        tree_calls = client.get.await_args_list[1:]
+        assert all(call.args[0].endswith("/repository/tree") for call in tree_calls)
+        assert [call.kwargs["params"]["page"] for call in tree_calls] == [1, 2, 3]
         client.post.assert_not_called()

@@ -120,7 +120,6 @@ class _Env:
         # the internal-storage branch opens a real FTPS connection to a
         # printer that does not exist and every such test waits out the
         # socket timeout.
-        self.file_found = file_found
         self.find_remote_file = AsyncMock(return_value=file_found)
         self._stack = ExitStack()
 
@@ -146,12 +145,7 @@ class _Env:
         self._stack.enter_context(patch(f"{MOD}.detect_container_runtime", return_value=self.runtime))
         self._stack.enter_context(patch(f"{MOD}._detect_container_network_mode", return_value=self.network_mode))
         self._stack.enter_context(patch(f"{MOD}._host_source_ip", return_value=self.host_ip))
-        self._stack.enter_context(
-            patch(
-                f"{MOD}.find_local_ipv4_network",
-                return_value=ipaddress.ip_network(self.host_subnet) if self.host_subnet else None,
-            )
-        )
+        self._stack.enter_context(_with_host_network(self.host_subnet))
         self._stack.enter_context(patch(f"{MOD}.printer_manager", manager))
         self._stack.enter_context(patch(f"{MOD}.find_remote_file_async", new=self.find_remote_file))
         return self
@@ -348,6 +342,7 @@ class TestExistingPrinter:
             result = await run_connection_diagnostic("192.168.1.50", printer=_printer())
         s = _statuses(result)
         assert s["network_mode"] == "warn"
+        assert "reason" not in _check(result, "network_mode").params
         # Container IP isn't the host IP in bridge mode -> subnet check is meaningless.
         assert s["subnet"] == "skip"
 
@@ -385,11 +380,6 @@ class TestExistingPrinter:
         check = _check(result, "network_mode")
         assert check.status == "warn"
         assert check.params["reason"] == "ipvlan_l3"
-
-    async def test_bridge_mode_carries_no_variant(self):
-        with _Env(network_mode="bridge", state=_state()):
-            result = await run_connection_diagnostic("192.168.1.50", printer=_printer())
-        assert "reason" not in _check(result, "network_mode").params
 
     async def test_undetectable_mode_skips_rather_than_guessing(self):
         """A container we cannot read must not be told to recreate itself."""
@@ -661,8 +651,6 @@ class TestExternalStorageCheck:
         probe confirmed the file is not on the card either. A pass would be a
         lie and a fail would be unresolvable, so it warns."""
         state = _state(
-            store_to_sdcard=True,
-            sdcard=True,
             sdcard_reported=True,
             last_project_url="brtc://emmc/Benchy.gcode.3mf",
         )
@@ -685,8 +673,6 @@ class TestExternalStorageCheck:
         for a print where nothing was sent at all.
         """
         state = _state(
-            store_to_sdcard=True,
-            sdcard=True,
             sdcard_reported=True,
             last_project_url="file:///userdata/model/history/JOB_A.gcode.3mf",
         )
@@ -703,8 +689,6 @@ class TestExternalStorageCheck:
         """The probe outranks the reason for this URL exactly as for the other
         one -- that copy under /cache is what archives the print in full."""
         state = _state(
-            store_to_sdcard=True,
-            sdcard=True,
             sdcard_reported=True,
             last_project_url="file:///userdata/model/history/JOB_A.gcode.3mf",
         )
@@ -720,8 +704,6 @@ class TestExternalStorageCheck:
         sends them chasing a setting that is already right.
         """
         state = _state(
-            store_to_sdcard=True,
-            sdcard=True,
             sdcard_reported=True,
             last_project_url="brtc://emmc/Benchy.gcode.3mf",
         )
@@ -737,7 +719,6 @@ class TestExternalStorageCheck:
         """
         state = _state(
             store_to_sdcard=False,
-            sdcard=True,
             sdcard_reported=True,
             last_project_url="brtc://emmc/Benchy.gcode.3mf",
         )
@@ -750,8 +731,6 @@ class TestExternalStorageCheck:
         by the hundred. If port 990 is not answering there is nothing to learn
         and the warning stands on the URL alone."""
         state = _state(
-            store_to_sdcard=True,
-            sdcard=True,
             sdcard_reported=True,
             last_project_url="brtc://emmc/Benchy.gcode.3mf",
         )
@@ -764,8 +743,6 @@ class TestExternalStorageCheck:
         """ "Could not check" must not read as "the file is fine" -- the check
         keeps warning, which is the recoverable direction for a warn."""
         state = _state(
-            store_to_sdcard=True,
-            sdcard=True,
             sdcard_reported=True,
             last_project_url="brtc://emmc/Benchy.gcode.3mf",
         )
@@ -778,8 +755,6 @@ class TestExternalStorageCheck:
         """The regression guard: an X1C dispatch says `ftp://`, and that must
         read exactly as it did before any of this existed."""
         state = _state(
-            store_to_sdcard=True,
-            sdcard=True,
             sdcard_reported=True,
             last_project_url="ftp://Benchy.gcode.3mf",
         )
@@ -813,7 +788,6 @@ class TestExternalStorageCheck:
         operator can act on, so it must not be masked by the softer warning.
         """
         state = _state(
-            store_to_sdcard=True,
             sdcard=False,
             sdcard_reported=True,
             last_project_url="brtc://emmc/Benchy.gcode.3mf",

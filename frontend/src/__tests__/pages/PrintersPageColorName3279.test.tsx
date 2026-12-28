@@ -13,23 +13,10 @@ import { render } from '../utils';
 import { PrintersPage } from '../../pages/PrintersPage';
 import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
+import { makeX1CarbonPrinter } from './fixtures/printer';
 import { setColorCatalog, __resetColorCatalogForTests } from '../../utils/colors';
 
-const mockPrinter = {
-  id: 1,
-  name: 'X1 Carbon',
-  ip_address: '192.168.1.100',
-  serial_number: '00M09A350100001',
-  access_code: '12345678',
-  model: 'X1C',
-  enabled: true,
-  nozzle_diameter: 0.4,
-  nozzle_type: 'hardened_steel',
-  location: 'Workshop',
-  auto_archive: true,
-  created_at: '2024-01-01T00:00:00Z',
-  updated_at: '2024-01-01T00:00:00Z',
-};
+const mockPrinter = makeX1CarbonPrinter();
 
 /** PETG Translucent orange picked on the printer's screen: no RFID, so no
  *  sub-brand and no colour code, only the preset and a palette hex. */

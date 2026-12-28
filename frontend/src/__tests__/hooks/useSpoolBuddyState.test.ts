@@ -1,7 +1,6 @@
 /**
  * Tests for useSpoolBuddyState hook:
  * - Reducer handles all action types correctly
- * - Computed properties (remainingWeight, netWeight) work
  * - Window events dispatch state updates
  */
 
@@ -27,8 +26,6 @@ describe('useSpoolBuddyState', () => {
     expect(result.current.unknownTagUid).toBeNull();
     expect(result.current.deviceOnline).toBe(false);
     expect(result.current.deviceId).toBeNull();
-    expect(result.current.remainingWeight).toBeNull();
-    expect(result.current.netWeight).toBeNull();
   });
 
   it('WEIGHT_UPDATE sets weight, stable, rawAdc, deviceOnline=true', () => {
@@ -335,114 +332,6 @@ describe('useSpoolBuddyState', () => {
     expect(result.current.weight).toBeNull();
     expect(result.current.weightStable).toBe(false);
     expect(result.current.rawAdc).toBeNull();
-  });
-
-  it('computes remainingWeight from matchedSpool', () => {
-    const { result } = renderHook(() => useSpoolBuddyState());
-
-    act(() => {
-      dispatchCustomEvent('spoolbuddy-tag-matched', {
-        tag_uid: 'AA:BB:CC',
-        device_id: 'dev-1',
-        spool: {
-          id: 1,
-          material: 'PLA',
-          label_weight: 1000,
-          core_weight: 250,
-          weight_used: 300,
-        },
-      });
-    });
-
-    // remainingWeight = label_weight - weight_used = 1000 - 300 = 700
-    expect(result.current.remainingWeight).toBe(700);
-  });
-
-  it('remainingWeight is clamped to 0 when weight_used exceeds label_weight', () => {
-    const { result } = renderHook(() => useSpoolBuddyState());
-
-    act(() => {
-      dispatchCustomEvent('spoolbuddy-tag-matched', {
-        tag_uid: 'AA:BB:CC',
-        device_id: 'dev-1',
-        spool: {
-          id: 1,
-          material: 'PLA',
-          label_weight: 1000,
-          core_weight: 250,
-          weight_used: 1200,
-        },
-      });
-    });
-
-    expect(result.current.remainingWeight).toBe(0);
-  });
-
-  it('computes netWeight from weight and matchedSpool core_weight', () => {
-    const { result } = renderHook(() => useSpoolBuddyState());
-
-    // Set weight first
-    act(() => {
-      dispatchCustomEvent('spoolbuddy-weight', {
-        weight_grams: 800,
-        stable: true,
-        raw_adc: 11111,
-        device_id: 'dev-1',
-      });
-    });
-
-    // Match a spool
-    act(() => {
-      dispatchCustomEvent('spoolbuddy-tag-matched', {
-        tag_uid: 'AA:BB:CC',
-        device_id: 'dev-1',
-        spool: {
-          id: 1,
-          material: 'PLA',
-          label_weight: 1000,
-          core_weight: 250,
-          weight_used: 0,
-        },
-      });
-    });
-
-    // netWeight = weight - core_weight = 800 - 250 = 550
-    expect(result.current.netWeight).toBe(550);
-  });
-
-  it('netWeight is null when weight is null', () => {
-    const { result } = renderHook(() => useSpoolBuddyState());
-
-    act(() => {
-      dispatchCustomEvent('spoolbuddy-tag-matched', {
-        tag_uid: 'AA:BB:CC',
-        device_id: 'dev-1',
-        spool: {
-          id: 1,
-          material: 'PLA',
-          label_weight: 1000,
-          core_weight: 250,
-          weight_used: 0,
-        },
-      });
-    });
-
-    expect(result.current.netWeight).toBeNull();
-  });
-
-  it('netWeight is null when no matchedSpool', () => {
-    const { result } = renderHook(() => useSpoolBuddyState());
-
-    act(() => {
-      dispatchCustomEvent('spoolbuddy-weight', {
-        weight_grams: 800,
-        stable: true,
-        raw_adc: 11111,
-        device_id: 'dev-1',
-      });
-    });
-
-    expect(result.current.netWeight).toBeNull();
   });
 
   it('cleans up event listeners on unmount', () => {

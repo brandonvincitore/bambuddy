@@ -6,7 +6,6 @@ diagnostic called it bridge networking and told the user to recreate the
 container with host networking, though discovery and the Virtual Printer work.
 """
 
-import json
 import subprocess
 from unittest.mock import patch
 

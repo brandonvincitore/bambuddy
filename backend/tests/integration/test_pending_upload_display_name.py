@@ -25,7 +25,6 @@ from backend.app.models.settings import Settings
 
 
 async def _set_archive_name_source(db: AsyncSession, value: str) -> None:
-    """Write the virtual_printer_archive_name_source setting directly."""
     db.add(Settings(key="virtual_printer_archive_name_source", value=value))
     await db.commit()
 
@@ -46,7 +45,6 @@ async def _seed_pending(
     )
     db.add(pending)
     await db.commit()
-    await db.refresh(pending)
     return pending.id
 
 
@@ -54,7 +52,6 @@ class TestDisplayNameResolution:
     """``GET /pending-uploads/`` resolves ``display_name`` to the same value
     ``archive_print`` would store on the eventual ``PrintArchive``."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_default_toggle_uses_metadata_title_when_present(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -77,7 +74,6 @@ class TestDisplayNameResolution:
         # actually arrived over FTP if they want to (tooltip).
         assert rows[0]["filename"] == "Plate_1.gcode.3mf"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_default_toggle_falls_back_to_stripped_stem_when_no_metadata(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -87,7 +83,6 @@ class TestDisplayNameResolution:
         await _seed_pending(
             db_session,
             filename="Plate_1.gcode.3mf",
-            metadata_print_name=None,
         )
 
         resp = await async_client.get("/api/v1/pending-uploads/")
@@ -97,7 +92,6 @@ class TestDisplayNameResolution:
         # leave ``Plate_1.gcode``).
         assert resp.json()[0]["display_name"] == "Plate_1"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_filename_toggle_overrides_metadata_title(self, async_client: AsyncClient, db_session: AsyncSession):
         """When the operator opts into ``filename`` (so a user-renamed
@@ -115,7 +109,6 @@ class TestDisplayNameResolution:
         assert resp.status_code == 200
         assert resp.json()[0]["display_name"] == "MyRenamedJob"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_filename_toggle_strips_double_suffix(self, async_client: AsyncClient, db_session: AsyncSession):
         """Filename mode also drops .gcode.3mf — same normalisation as the
@@ -127,7 +120,6 @@ class TestDisplayNameResolution:
         assert resp.status_code == 200
         assert resp.json()[0]["display_name"] == "Plate_4"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_one_returns_display_name(self, async_client: AsyncClient, db_session: AsyncSession):
         """The single-resource endpoint surfaces display_name too — UIs that
@@ -142,7 +134,6 @@ class TestDisplayNameResolution:
         assert resp.status_code == 200
         assert resp.json()["display_name"] == "Deep Detail Bear"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_blank_metadata_title_falls_back_to_stem(self, async_client: AsyncClient, db_session: AsyncSession):
         """A whitespace-only metadata title behaves like absent metadata —

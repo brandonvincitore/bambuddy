@@ -123,11 +123,9 @@ def is_running_in_docker() -> bool:
     it works (#3092). Widening it is a separate decision from naming the
     runtime, so it is made separately.
     """
-    # Check for .dockerenv file
     if Path("/.dockerenv").exists():
         return True
 
-    # Check cgroup for docker/containerd
     try:
         with open("/proc/1/cgroup") as f:
             content = f.read()
@@ -136,7 +134,6 @@ def is_running_in_docker() -> bool:
     except (FileNotFoundError, PermissionError):
         pass  # /proc/1/cgroup may not exist or be readable; fall through to env check
 
-    # Check for container environment variable
     return bool(os.environ.get("CONTAINER") or os.environ.get("DOCKER_CONTAINER"))
 
 
@@ -160,6 +157,26 @@ SSDP_MSEARCH = (
     f"ST: {BAMBU_SEARCH_TARGET}\r\n"
     "\r\n"
 )
+
+
+def _ssdp_printer_headers(response: str) -> tuple[str | None, str | None, str | None]:
+    """Extract the printer serial, name and model from their SSDP headers."""
+    serial = None
+    name = None
+    model = None
+
+    usn_match = re.search(r"USN:\s*(?:uuid:)?([^\s\r\n]+)", response, re.IGNORECASE)
+    if usn_match:
+        serial = usn_match.group(1).strip()
+
+    name_match = re.search(r"DevName\.bambu\.com:\s*(.+?)(?:\r\n|\n|$)", response, re.IGNORECASE)
+    if name_match:
+        name = name_match.group(1).strip()
+
+    model_match = re.search(r"DevModel\.bambu\.com:\s*(.+?)(?:\r\n|\n|$)", response, re.IGNORECASE)
+    if model_match:
+        model = model_match.group(1).strip()
+    return serial, name, model
 
 
 @dataclass
@@ -230,7 +247,6 @@ class PrinterDiscoveryService:
         """
         sock = None
         try:
-            # Create UDP socket for SSDP
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 
@@ -240,7 +256,6 @@ class PrinterDiscoveryService:
             except (AttributeError, OSError):
                 pass  # SO_REUSEPORT not available on all platforms; non-critical
 
-            # Set non-blocking mode
             sock.setblocking(False)
 
             # Bind to the SSDP port to receive NOTIFY broadcasts from printers
@@ -250,7 +265,6 @@ class PrinterDiscoveryService:
             mreq = struct.pack("4sl", socket.inet_aton(SSDP_ADDR), socket.INADDR_ANY)
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
 
-            # Enable broadcast
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
 
             logger.info("Starting SSDP discovery on port %s for Bambu Lab printers...", SSDP_PORT)
@@ -265,7 +279,6 @@ class PrinterDiscoveryService:
             last_send = start_time
 
             while self._running and (asyncio.get_event_loop().time() - start_time) < duration:
-                # Try to receive data
                 try:
                     data, addr = sock.recvfrom(4096)
                     message = data.decode("utf-8", errors="ignore")
@@ -361,31 +374,18 @@ class PrinterDiscoveryService:
             logger.debug("Ignoring non-Bambu response from %s", ip_address)
             return
 
-        # Extract USN (Unique Service Name) which contains the serial
-        # Bambu format is just "USN: SERIALNUMBER" (no uuid: prefix)
-        usn_match = re.search(r"USN:\s*(?:uuid:)?([^\s\r\n]+)", response, re.IGNORECASE)
-        if not usn_match:
+        serial, name, model = _ssdp_printer_headers(response)
+        if not serial:
             logger.debug("No USN found in response from %s", ip_address)
             return
-
-        serial = usn_match.group(1).strip()
 
         # Skip Bambuddy's own virtual printer (any model variant)
         if serial.endswith(VIRTUAL_PRINTER_SERIAL_SUFFIX):
             logger.debug("Ignoring Bambuddy virtual printer at %s", ip_address)
             return
 
-        # Extract device name from LOCATION or DevName header
-        name = serial  # Default to serial if no name found
-        name_match = re.search(r"DevName\.bambu\.com:\s*(.+?)(?:\r\n|\n|$)", response, re.IGNORECASE)
-        if name_match:
-            name = name_match.group(1).strip()
-
-        # Try to extract model from DevModel header
-        model = None
-        model_match = re.search(r"DevModel\.bambu\.com:\s*(.+?)(?:\r\n|\n|$)", response, re.IGNORECASE)
-        if model_match:
-            model = model_match.group(1).strip()
+        if name is None:
+            name = serial
 
         # Also try NT header for model
         if not model:
@@ -393,7 +393,6 @@ class PrinterDiscoveryService:
             if nt_match:
                 model = nt_match.group(1).strip()
 
-        # Skip if already discovered
         if serial in self._discovered:
             return
 
@@ -537,28 +536,11 @@ class SubnetScanner:
                 )
                 sock.sendto(msearch.encode(), (ip, SSDP_PORT))
 
-                # Wait for response
                 data, _ = sock.recvfrom(4096)
                 response = data.decode("utf-8", errors="ignore")
                 sock.close()
 
-                # Parse response
-                serial = None
-                name = None
-                model = None
-
-                usn_match = re.search(r"USN:\s*(?:uuid:)?([^\s\r\n]+)", response, re.IGNORECASE)
-                if usn_match:
-                    serial = usn_match.group(1).strip()
-
-                name_match = re.search(r"DevName\.bambu\.com:\s*(.+?)(?:\r\n|\n|$)", response, re.IGNORECASE)
-                if name_match:
-                    name = name_match.group(1).strip()
-
-                model_match = re.search(r"DevModel\.bambu\.com:\s*(.+?)(?:\r\n|\n|$)", response, re.IGNORECASE)
-                if model_match:
-                    model = model_match.group(1).strip()
-
+                serial, name, model = _ssdp_printer_headers(response)
                 logger.debug("SSDP info from %s: serial=%s, name=%s, model=%s", ip, serial, name, model)
                 return serial, name, model
 
@@ -637,7 +619,6 @@ class TasmotaScanner:
             start = ipaddress.ip_address(from_ip)
             end = ipaddress.ip_address(to_ip)
 
-            # Generate list of IPs in range
             hosts = []
             current = start
             while current <= end:
@@ -662,10 +643,7 @@ class TasmotaScanner:
 
                 batch = hosts[i : i + batch_size]
                 tasks = [self._probe_host(ip) for ip in batch]
-                try:
-                    await asyncio.gather(*tasks, return_exceptions=True)
-                except Exception as e:
-                    logger.warning("Batch %s error: %s", i // batch_size, e)
+                await asyncio.gather(*tasks, return_exceptions=True)
                 self._scanned = min(i + batch_size, len(hosts))
 
             logger.info("Tasmota scan complete. Found %s devices.", len(self._discovered))
@@ -682,102 +660,78 @@ class TasmotaScanner:
         try:
             # Hard timeout of 5 seconds max per host
             await asyncio.wait_for(self._do_probe(ip), timeout=5.0)
-        except TimeoutError:
-            pass  # Host did not respond in time; skip
         except Exception:
-            pass  # Probe failed for this host; skip silently
+            pass  # Skip hosts that fail to respond or exceed the per-host deadline.
 
     async def _do_probe(self, ip: str):
         """Actually probe the host."""
         import httpx
 
-        try:
-            # Reasonable timeouts for network scanning
-            client_timeout = httpx.Timeout(3.0, connect=1.0)
-            async with httpx.AsyncClient(timeout=client_timeout, follow_redirects=False) as client:
-                # First try simple Power command - most reliable indicator of Tasmota
-                power_url = f"http://{ip}/cm?cmnd=Power"
-                try:
-                    power_response = await client.get(power_url)
-                    if power_response.status_code == 401:
-                        # Device requires auth - still a Tasmota device!
-                        logger.info("Discovered Tasmota at %s (requires auth - 401)", ip)
-                        device = {
-                            "ip_address": ip,
-                            "name": f"Tasmota ({ip})",
-                            "module": None,
-                            "state": "UNKNOWN",
-                            "discovered_at": datetime.now(timezone.utc).isoformat(),
-                        }
-                        self._discovered[ip] = device
-                        return
-
-                    if power_response.status_code != 200:
-                        return
-
-                    power_data = power_response.json()
-
-                    # Check for Tasmota auth warning (returns 200 with WARNING)
-                    if "WARNING" in power_data:
-                        logger.info("Discovered Tasmota at %s (requires auth)", ip)
-                        device = {
-                            "ip_address": ip,
-                            "name": f"Tasmota ({ip})",
-                            "module": None,
-                            "state": "UNKNOWN",
-                            "discovered_at": datetime.now(timezone.utc).isoformat(),
-                        }
-                        self._discovered[ip] = device
-                        return
-
-                    # Check if response looks like Tasmota (has POWER or POWER1 key)
-                    power_state = power_data.get("POWER") or power_data.get("POWER1")
-                    if power_state is None:
-                        return
-
-                except Exception as e:
-                    logger.debug("Error probing %s: %s", ip, e)
+        # Reasonable timeouts for network scanning
+        client_timeout = httpx.Timeout(3.0, connect=1.0)
+        async with httpx.AsyncClient(timeout=client_timeout, follow_redirects=False) as client:
+            # First try simple Power command - most reliable indicator of Tasmota
+            power_url = f"http://{ip}/cm?cmnd=Power"
+            device_name = f"Tasmota ({ip})"
+            try:
+                power_response = await client.get(power_url)
+                if power_response.status_code == 401:
+                    # Device requires auth - still a Tasmota device!
+                    logger.info("Discovered Tasmota at %s (requires auth - 401)", ip)
+                    self._record_device(ip, device_name, None, "UNKNOWN")
                     return
 
-                # It's a Tasmota device! Now get more info
-                device_name = f"Tasmota ({ip})"
-                module = None
+                if power_response.status_code != 200:
+                    return
 
-                # Try to get device name from Status 0
-                try:
-                    status_url = f"http://{ip}/cm?cmnd=Status%200"
-                    status_response = await client.get(status_url)
-                    if status_response.status_code == 200:
-                        status_data = status_response.json()
-                        if "Status" in status_data:
-                            status = status_data["Status"]
-                            device_name = status.get("DeviceName") or device_name
-                            if not device_name or device_name == f"Tasmota ({ip})":
-                                # Try FriendlyName
-                                friendly = status.get("FriendlyName")
-                                if friendly and isinstance(friendly, list) and friendly[0]:
-                                    device_name = friendly[0]
-                            module = status.get("Module")
-                except Exception:
-                    pass  # Status query is optional; proceed with defaults
+                power_data = power_response.json()
 
-                device = {
-                    "ip_address": ip,
-                    "name": device_name,
-                    "module": module,
-                    "state": power_state,
-                    "discovered_at": datetime.now(timezone.utc).isoformat(),
-                }
+                # Check for Tasmota auth warning (returns 200 with WARNING)
+                if "WARNING" in power_data:
+                    logger.info("Discovered Tasmota at %s (requires auth)", ip)
+                    self._record_device(ip, device_name, None, "UNKNOWN")
+                    return
 
-                self._discovered[ip] = device
-                logger.info("Discovered Tasmota device: %s at %s", device_name, ip)
+                # Check if response looks like Tasmota (has POWER or POWER1 key)
+                power_state = power_data.get("POWER") or power_data.get("POWER1")
+                if power_state is None:
+                    return
 
-        except httpx.TimeoutException:
-            pass  # Host unreachable or too slow; not a Tasmota device
-        except httpx.ConnectError:
-            pass  # Connection refused; no HTTP server on this host
-        except Exception:
-            pass  # Unexpected error probing host; skip silently
+            except Exception as e:
+                logger.debug("Error probing %s: %s", ip, e)
+                return
+
+            module = None
+
+            # Try to get device name from Status 0
+            try:
+                status_url = f"http://{ip}/cm?cmnd=Status%200"
+                status_response = await client.get(status_url)
+                if status_response.status_code == 200:
+                    status_data = status_response.json()
+                    if "Status" in status_data:
+                        status = status_data["Status"]
+                        device_name = status.get("DeviceName") or device_name
+                        if not device_name or device_name == f"Tasmota ({ip})":
+                            # Try FriendlyName
+                            friendly = status.get("FriendlyName")
+                            if friendly and isinstance(friendly, list) and friendly[0]:
+                                device_name = friendly[0]
+                        module = status.get("Module")
+            except Exception:
+                pass  # Status query is optional; proceed with defaults
+
+            self._record_device(ip, device_name, module, power_state)
+            logger.info("Discovered Tasmota device: %s at %s", device_name, ip)
+
+    def _record_device(self, ip: str, name: str, module: int | None, state: str) -> None:
+        self._discovered[ip] = {
+            "ip_address": ip,
+            "name": name,
+            "module": module,
+            "state": state,
+            "discovered_at": datetime.now(timezone.utc).isoformat(),
+        }
 
     def stop(self):
         """Stop the current scan."""

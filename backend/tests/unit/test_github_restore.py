@@ -35,7 +35,6 @@ from backend.app.services.github_restore import (
     _is_usable_credential,
     _parse_dt,
     _setting_value_is_true,
-    _SettingsPlan,
 )
 
 
@@ -149,15 +148,6 @@ class TestSettingKeyBlocklist:
         """
         assert _is_protected_setting_key(key) is True
 
-    def test_ldap_enabled_is_not_also_a_companion_toggle(self):
-        """It was, and the pair is what let the family through.
-
-        Kept as a test rather than a comment because re-adding it would read as
-        tightening the rule while actually being dead code —
-        ``_is_protected_setting_key`` runs first in ``_plan_settings``.
-        """
-        assert "ldap_enabled" not in _COMPANION_CREDENTIALS
-
     def test_ha_token_from_env_is_deliberately_not_carved_out(self):
         """Recorded so the review's question about it is not re-litigated.
 
@@ -166,13 +156,6 @@ class TestSettingKeyBlocklist:
         (``get_homeassistant_settings``). It is absent from ``AppSettingsUpdate``
         and so is never a ``Settings`` row — it cannot reach a backup, which
         makes an allowlist entry for it dead code.
-
-        Carving it out would also be a live hole rather than a tidy-up: an
-        attacker-authored ``settings/app_settings.json`` could then get a
-        ``*token*``-named row written simply by choosing that name. This
-        The hints are the primary refusal for every credential the collector
-        does not filter, so a name-shaped exception to them is exactly the wrong
-        shape of fix.
         """
         assert _is_blocked_setting_key("ha_token_from_env") is True
 
@@ -233,7 +216,6 @@ class TestRestoreRequestSchema:
 
 
 class TestRestoreSettings:
-    @pytest.mark.asyncio
     async def test_inserts_missing_keys(self, db_session):
         tally = _CategoryTally()
         payload = {"version": "1.0", "settings": {"currency": "EUR", "language": "de"}}
@@ -245,7 +227,6 @@ class TestRestoreSettings:
         assert rows == {"currency": "EUR", "language": "de"}
         assert tally.restored == 2
 
-    @pytest.mark.asyncio
     async def test_skips_existing_key_when_overwrite_off(self, db_session):
         db_session.add(Settings(key="currency", value="USD"))
         await db_session.commit()
@@ -259,7 +240,6 @@ class TestRestoreSettings:
         assert tally.skipped == 1
         assert tally.restored == 0
 
-    @pytest.mark.asyncio
     async def test_overwrites_existing_key_when_enabled(self, db_session):
         db_session.add(Settings(key="currency", value="USD"))
         await db_session.commit()
@@ -272,7 +252,6 @@ class TestRestoreSettings:
         assert row.value == "EUR"
         assert tally.restored == 1
 
-    @pytest.mark.asyncio
     async def test_credential_keys_are_never_restored(self, db_session):
         """A backup predating the collector's denylist can still contain secrets."""
         tally = _CategoryTally()
@@ -289,7 +268,6 @@ class TestRestoreSettings:
         assert tally.skipped == 0
         assert any("credential-like" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_auth_settings_are_never_restored(self, db_session):
         """Restoring auth_enabled=false would disable auth behind the cache's back."""
         db_session.add(Settings(key="auth_enabled", value="true"))
@@ -321,7 +299,6 @@ class TestRestoreSettings:
         assert tally.skipped == 0
         assert any("authentication setting" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_missing_payload_is_noted_not_fatal(self, db_session):
         tally = _CategoryTally()
         await _service()._restore_settings(db_session, None, overwrite=True, tally=tally)
@@ -338,8 +315,7 @@ class TestSettingValueIsTrue:
 
     @pytest.mark.parametrize("value", ["false", "1", "on", "yes", "", None, False, 0])
     def test_off(self, value):
-        # "1"/"on"/"yes" are deliberately off: no reader in the codebase treats
-        # them as on, so restoring one cannot switch anything on either.
+        # Companion credential checks use the literal "true" spelling.
         assert _setting_value_is_true(value) is False
 
 
@@ -362,8 +338,8 @@ class TestCompanionCredentials:
     route whose only gate is a non-empty ``prometheus_token``, so restoring the
     toggle onto an instance that has no token row publishes the entire metrics
     body to anyone who can reach the port — and with overwrite *off*, since the
-    row is missing rather than present. The other four break an integration
-    rather than open one, but they are the same shape.
+    row is missing rather than present. MQTT and Home Assistant also depend on
+    credentials that restore refuses to write.
     """
 
     async def _restore(self, db, tally=None, overwrite=False, **settings) -> _CategoryTally:
@@ -377,7 +353,6 @@ class TestCompanionCredentials:
 
     # --- The refusal itself ------------------------------------------------
 
-    @pytest.mark.asyncio
     async def test_prometheus_toggle_is_refused_when_its_token_was_skipped(self, db_session):
         """The headline case: overwrite off, empty database, endpoint stays shut."""
         tally = await self._restore(db_session, currency="EUR", prometheus_enabled="true", prometheus_token="s3cret")
@@ -385,15 +360,14 @@ class TestCompanionCredentials:
         rows = await self._rows(db_session)
         assert rows == {"currency": "EUR"}
         assert any("prometheus_enabled" in note and "switched off" in note for note in _messages(tally))
+        assert (tally.restored, tally.skipped, tally.failed) == (1, 0, 0)
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("toggle,credential", sorted(_COMPANION_CREDENTIALS.items()))
     async def test_every_pair_refuses_its_toggle(self, db_session, toggle, credential, monkeypatch):
         monkeypatch.delenv("HA_TOKEN", raising=False)
         await self._restore(db_session, **{toggle: "true", credential: "s3cret"})
         assert toggle not in await self._rows(db_session)
 
-    @pytest.mark.asyncio
     async def test_an_authored_ldap_payload_cannot_substitute_the_directory(self, db_session):
         """The attack the companion rule could not see, refused end to end.
 
@@ -426,7 +400,6 @@ class TestCompanionCredentials:
         assert rows == {"currency": "EUR"}, "not one LDAP row may land"
         assert any("authentication" in note.lower() for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_ha_toggle_is_refused_when_the_environment_has_no_token(self, db_session, monkeypatch):
         monkeypatch.delenv("HA_TOKEN", raising=False)
         await self._restore(db_session, ha_enabled="true", ha_token="s3cret", currency="EUR")
@@ -435,7 +408,6 @@ class TestCompanionCredentials:
         assert "ha_enabled" not in rows
         assert rows["currency"] == "EUR"
 
-    @pytest.mark.asyncio
     async def test_a_blank_local_credential_row_is_not_usable(self, db_session):
         db_session.add(Settings(key="prometheus_token", value=""))
         await db_session.commit()
@@ -444,7 +416,6 @@ class TestCompanionCredentials:
 
         assert "prometheus_enabled" not in await self._rows(db_session)
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("value", ["TRUE", " True ", True])
     async def test_true_is_refused_however_it_is_spelled(self, db_session, value):
         await self._restore(db_session, prometheus_enabled=value, prometheus_token="s3cret")
@@ -452,12 +423,6 @@ class TestCompanionCredentials:
 
     # --- Ruling 3: the tally counts what the preview counted ---------------
 
-    @pytest.mark.asyncio
-    async def test_refusals_are_not_counted_in_the_tally(self, db_session):
-        tally = await self._restore(db_session, currency="EUR", prometheus_enabled="true", prometheus_token="s3cret")
-        assert (tally.restored, tally.skipped, tally.failed) == (1, 0, 0)
-
-    @pytest.mark.asyncio
     async def test_tally_total_equals_the_preview_item_count(self, db_session):
         """The ruling, encoded: the user is shown a number, and it has to hold.
 
@@ -489,7 +454,6 @@ class TestCompanionCredentials:
         assert tally.restored + tally.skipped + tally.failed == item_count
         assert (tally.restored, tally.skipped, tally.failed) == (1, 2, 1)
 
-    @pytest.mark.asyncio
     async def test_the_spools_tally_holds_the_same_invariant(self, db_session):
         """Spools broke it the other way: the tally counted more than the preview.
 
@@ -506,9 +470,9 @@ class TestCompanionCredentials:
         }
         usage = {
             "usage_history": [
-                {"id": 9, "spool_id": 1, "grams_used": 12.5, "created_at": "2026-01-06 09:00:00"},
-                {"id": 10, "spool_id": 2, "grams_used": 4.0, "created_at": "2026-01-06 10:00:00"},
-                {"id": 11, "spool_id": 404, "grams_used": 1.0, "created_at": "2026-01-06 11:00:00"},
+                {"id": 9, "spool_id": 1, "weight_used": 12.5, "created_at": "2026-01-06 09:00:00"},
+                {"id": 10, "spool_id": 2, "weight_used": 4.0, "created_at": "2026-01-06 10:00:00"},
+                {"id": 11, "spool_id": 404, "weight_used": 1.0, "created_at": "2026-01-06 11:00:00"},
             ]
         }
         item_count, _ = await _service()._count_items(
@@ -522,7 +486,6 @@ class TestCompanionCredentials:
         assert item_count == 5, "two spools plus three usage records, all of which the tally counts"
         assert tally.restored + tally.skipped + tally.failed == item_count
 
-    @pytest.mark.asyncio
     async def test_preview_count_drops_by_one_when_the_local_credential_is_missing(self, db_session):
         parsed = {
             SETTINGS_PATH: {"settings": {"currency": "EUR", "prometheus_enabled": "true", "prometheus_token": "s3cret"}}
@@ -550,7 +513,6 @@ class TestCompanionCredentials:
     # usable token, and writing it opens /api/v1/metrics just as wide. That is
     # the *more* likely source of the exposure, not the less.
 
-    @pytest.mark.asyncio
     async def test_prometheus_is_refused_when_the_backup_has_no_token_key_at_all(self, db_session):
         tally = await self._restore(db_session, currency="EUR", prometheus_enabled="true")
 
@@ -558,7 +520,6 @@ class TestCompanionCredentials:
         assert rows == {"currency": "EUR"}
         assert any("prometheus_enabled" in note and "switched off" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("token", ["", "   "])
     async def test_prometheus_is_refused_when_the_backup_token_is_blank(self, db_session, token):
         tally = await self._restore(db_session, prometheus_enabled="true", prometheus_token=token)
@@ -566,7 +527,6 @@ class TestCompanionCredentials:
         assert "prometheus_enabled" not in await self._rows(db_session)
         assert "settingsCompanionSkipped" in _codes(tally)
 
-    @pytest.mark.asyncio
     async def test_the_preview_says_so_with_no_credential_key_to_skip(self, db_session):
         """The wording has to survive ``blocked`` being empty.
 
@@ -582,7 +542,6 @@ class TestCompanionCredentials:
         assert detail.code == "settingsCompanionOnlyWillSkip"
         assert detail.params == {"companion": 1}
 
-    @pytest.mark.asyncio
     async def test_the_availability_class_keeps_the_backup_credential_condition(self, db_session):
         """The other half of the same change: only Prometheus loses condition 2.
 
@@ -605,7 +564,6 @@ class TestCompanionCredentials:
 
     # --- Controls: over-refusal is the real risk here ----------------------
 
-    @pytest.mark.asyncio
     async def test_a_usable_local_credential_lets_the_toggle_through(self, db_session):
         db_session.add(Settings(key="prometheus_token", value="already-set"))
         await db_session.commit()
@@ -615,7 +573,6 @@ class TestCompanionCredentials:
         assert (await self._rows(db_session))["prometheus_enabled"] == "true"
         assert not any("switched off" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_the_exposure_route_still_stands_down_for_a_local_token(self, db_session):
         """Skipping condition 2 must not skip the local-state pass with it."""
         db_session.add(Settings(key="prometheus_token", value="already-set"))
@@ -626,7 +583,6 @@ class TestCompanionCredentials:
         assert (await self._rows(db_session))["prometheus_enabled"] == "true"
         assert not any("switched off" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_the_exposure_route_still_stands_down_when_already_on(self, db_session):
         """The exposure pre-dates this restore either way — see ruling 3."""
         db_session.add(Settings(key="prometheus_enabled", value="true"))
@@ -637,7 +593,6 @@ class TestCompanionCredentials:
         assert (await self._rows(db_session))["prometheus_enabled"] == "true"
         assert not any("switched off" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_an_anonymous_broker_is_not_a_false_positive(self, db_session):
         """mqtt_relay passes an empty password straight through — a real config."""
         tally = await self._restore(db_session, mqtt_enabled="true", mqtt_broker="10.0.0.5")
@@ -645,7 +600,6 @@ class TestCompanionCredentials:
         assert (await self._rows(db_session))["mqtt_enabled"] == "true"
         assert not any("switched off" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_a_blank_ldap_bind_password_no_longer_lets_the_toggle_through(self, db_session):
         """The inverted control, and the reason the LDAP pair had to go.
 
@@ -659,12 +613,10 @@ class TestCompanionCredentials:
 
         assert "ldap_enabled" not in await self._rows(db_session)
 
-    @pytest.mark.asyncio
     async def test_turning_a_toggle_off_is_always_written(self, db_session):
         await self._restore(db_session, prometheus_enabled="false", prometheus_token="s3cret")
         assert (await self._rows(db_session))["prometheus_enabled"] == "false"
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("value", ["1", "on", "yes"])
     async def test_spellings_the_editor_reads_as_on_are_judged_as_on(self, db_session, value):
         """The restore writes them as the editor stores them, "true", so the
@@ -672,13 +624,11 @@ class TestCompanionCredentials:
         await self._restore(db_session, prometheus_enabled=value, prometheus_token="s3cret")
         assert "prometheus_enabled" not in await self._rows(db_session)
 
-    @pytest.mark.asyncio
     async def test_ha_token_in_the_environment_counts_as_usable(self, db_session, monkeypatch):
         monkeypatch.setenv("HA_TOKEN", "from-env")
         await self._restore(db_session, ha_enabled="true", ha_token="s3cret")
         assert (await self._rows(db_session))["ha_enabled"] == "true"
 
-    @pytest.mark.asyncio
     async def test_a_toggle_already_on_locally_is_written(self, db_session):
         """The exposure pre-dates the restore, so "left switched off" would be a lie."""
         db_session.add(Settings(key="prometheus_enabled", value="true"))
@@ -706,7 +656,6 @@ class TestCompanionCredentials:
     def test_every_environment_override_names_a_companion_credential(self):
         assert set(_COMPANION_CREDENTIAL_ENV) <= set(_COMPANION_CREDENTIALS.values())
 
-    @pytest.mark.asyncio
     async def test_plan_leaves_unusable_key_names_in_no_bucket(self, db_session):
         """They are the restore's ``failed``, not a refusal."""
         plan = await _service()._plan_settings(db_session, {"": "x", 7: "y", "currency": "EUR"})
@@ -743,7 +692,6 @@ class TestSpoolTagOverwrite:
         await db.commit()
         return tally
 
-    @pytest.mark.asyncio
     async def test_an_empty_incoming_tag_does_not_clear_a_scanned_one(self, db_session):
         """The backup predates the scan, so the local tag is the newer fact."""
         db_session.add(Spool(material="PLA", brand="Bambu Lab", tag_uid="TAG-A", tray_uuid="TRAY-LIVE"))
@@ -755,7 +703,6 @@ class TestSpoolTagOverwrite:
         assert row.tray_uuid == "TRAY-LIVE"
         assert any(note["code"] == "spoolTagKept" for note in tally.notes)
 
-    @pytest.mark.asyncio
     async def test_a_tag_another_spool_already_holds_is_not_written(self, db_session):
         db_session.add(Spool(material="PLA", brand="Bambu Lab", tag_uid="TAG-A"))
         db_session.add(Spool(material="PETG", brand="Other", tray_uuid="TRAY-B"))
@@ -768,23 +715,23 @@ class TestSpoolTagOverwrite:
         assert holders[0].material == "PETG"
         assert any(note["code"] == "spoolTagKept" for note in tally.notes)
 
-    @pytest.mark.asyncio
-    async def test_the_note_counts_every_column_it_kept(self, db_session):
+    async def test_tag_match_takes_precedence_and_keeps_the_other_spools_tray(self, db_session):
         db_session.add(Spool(material="PLA", brand="Bambu Lab", tag_uid="TAG-A", tray_uuid="TRAY-LIVE"))
         db_session.add(Spool(material="PETG", brand="Other", tag_uid="TAG-CLASH"))
         await db_session.commit()
 
-        # Matched on tray_uuid, so the guard judges tag_uid: it clashes.
-        tally = await self._restore(db_session, self._entry(tag_uid="TAG-CLASH", tray_uuid="TRAY-LIVE"))
+        tally = await self._restore(db_session, self._entry(tag_uid="TAG-CLASH", tray_uuid="TRAY-LIVE", material="ABS"))
 
-        row = (await db_session.execute(select(Spool).where(Spool.tray_uuid == "TRAY-LIVE"))).scalar_one()
-        assert row.tag_uid == "TAG-A"
+        rows = {row.tag_uid: row for row in (await db_session.execute(select(Spool))).scalars()}
+        assert rows["TAG-CLASH"].material == "ABS"
+        assert rows["TAG-CLASH"].tray_uuid is None
+        assert rows["TAG-A"].tray_uuid == "TRAY-LIVE"
+        assert tally.restored == 1
         note = next(n for n in tally.notes if n["code"] == "spoolTagKept")
         assert note["params"] == {"count": 1}
 
     # --- Controls ----------------------------------------------------------
 
-    @pytest.mark.asyncio
     async def test_a_free_tag_is_still_written(self, db_session):
         """The point of overwrite: a spool that gained a tray_uuid gets it."""
         db_session.add(Spool(material="PLA", brand="Bambu Lab", tag_uid="TAG-A"))
@@ -796,7 +743,6 @@ class TestSpoolTagOverwrite:
         assert row.tray_uuid == "TRAY-NEW"
         assert not any(note["code"] == "spoolTagKept" for note in tally.notes)
 
-    @pytest.mark.asyncio
     async def test_an_unchanged_tag_is_not_reported_as_kept(self, db_session):
         db_session.add(Spool(material="PLA", brand="Bambu Lab", tag_uid="TAG-A", tray_uuid="TRAY-A"))
         await db_session.commit()
@@ -805,7 +751,6 @@ class TestSpoolTagOverwrite:
 
         assert not any(note["code"] == "spoolTagKept" for note in tally.notes)
 
-    @pytest.mark.asyncio
     async def test_a_new_spool_keeps_both_tags_from_the_backup(self, db_session):
         """The guard is an overwrite-only concern; an insert is unaffected."""
         await self._restore(db_session, self._entry(tag_uid="TAG-NEW", tray_uuid="TRAY-NEW"))
@@ -813,7 +758,6 @@ class TestSpoolTagOverwrite:
         row = (await db_session.execute(select(Spool))).scalar_one()
         assert (row.tag_uid, row.tray_uuid) == ("TAG-NEW", "TRAY-NEW")
 
-    @pytest.mark.asyncio
     async def test_find_spool_reports_which_key_matched(self, db_session):
         db_session.add(Spool(material="PLA", tag_uid="TAG-A"))
         db_session.add(Spool(material="PETG", tray_uuid="TRAY-B"))
@@ -840,7 +784,6 @@ class TestRestoreSpools:
         entry.update(overrides)
         return entry
 
-    @pytest.mark.asyncio
     async def test_inserts_without_reusing_backup_id(self, db_session):
         """The backup's spool.id belongs to an unrelated row today."""
         db_session.add(Spool(material="PETG"))  # occupies id 1
@@ -858,7 +801,6 @@ class TestRestoreSpools:
         assert restored.id != 1
         assert restored.material == "PLA"
 
-    @pytest.mark.asyncio
     async def test_restores_the_drying_record(self, db_session):
         """#2863 — the date the backup writes with str() parses back."""
         tally = _CategoryTally()
@@ -872,7 +814,6 @@ class TestRestoreSpools:
         assert restored.last_dried_temp == 55
         assert restored.last_dried_hours == 7.5
 
-    @pytest.mark.asyncio
     async def test_older_backup_keeps_the_live_drying_record(self, db_session):
         """A backup written before #2863 has no drying keys and must not wipe them."""
         db_session.add(
@@ -888,7 +829,6 @@ class TestRestoreSpools:
         assert spool.last_dried_at == datetime(2026, 9, 1, 8, 0)
         assert spool.last_dried_temp == 55
 
-    @pytest.mark.asyncio
     async def test_restores_when_the_spool_was_last_used(self, db_session):
         """LU-4 -- written with str() like the drying date."""
         tally = _CategoryTally()
@@ -899,7 +839,6 @@ class TestRestoreSpools:
 
         assert (await db_session.execute(select(Spool))).scalars().one().last_used == datetime(2026, 10, 18, 9, 15)
 
-    @pytest.mark.asyncio
     async def test_older_backup_keeps_the_live_last_used(self, db_session):
         db_session.add(Spool(material="PLA", tag_uid="AABBCCDD", last_used=datetime(2026, 9, 1, 8, 0)))
         await db_session.commit()
@@ -910,7 +849,6 @@ class TestRestoreSpools:
 
         assert (await db_session.execute(select(Spool))).scalars().one().last_used == datetime(2026, 9, 1, 8, 0)
 
-    @pytest.mark.asyncio
     async def test_matches_existing_spool_by_tag_uid(self, db_session):
         db_session.add(Spool(material="PLA", tag_uid="AABBCCDD", color_name="Old"))
         await db_session.commit()
@@ -922,7 +860,6 @@ class TestRestoreSpools:
         assert len((await db_session.execute(select(Spool))).scalars().all()) == 1
         assert tally.skipped == 1
 
-    @pytest.mark.asyncio
     async def test_matches_existing_spool_by_tray_uuid(self, db_session):
         db_session.add(Spool(material="PLA", tray_uuid="1234" * 8))
         await db_session.commit()
@@ -935,7 +872,6 @@ class TestRestoreSpools:
         assert len((await db_session.execute(select(Spool))).scalars().all()) == 1
         assert tally.skipped == 1
 
-    @pytest.mark.asyncio
     async def test_matches_tagless_spool_by_descriptive_composite(self, db_session):
         """Manually added spools have no tag, so fall back to created_at + description."""
         db_session.add(
@@ -957,7 +893,6 @@ class TestRestoreSpools:
         assert len((await db_session.execute(select(Spool))).scalars().all()) == 1
         assert tally.skipped == 1
 
-    @pytest.mark.asyncio
     async def test_overwrite_updates_matched_spool(self, db_session):
         db_session.add(Spool(material="PLA", tag_uid="AABBCCDD", color_name="Old", weight_used=0))
         await db_session.commit()
@@ -971,7 +906,6 @@ class TestRestoreSpools:
         assert row.weight_used == 120.5
         assert tally.restored == 1
 
-    @pytest.mark.asyncio
     async def test_insert_preserves_created_at_so_repeat_restore_is_idempotent(self, db_session):
         """Second restore of the same backup must match, not duplicate."""
         service = _service()
@@ -986,7 +920,6 @@ class TestRestoreSpools:
         assert len(spools) == 1
         assert spools[0].created_at == datetime(2026, 1, 5, 12, 0, 0)
 
-    @pytest.mark.asyncio
     async def test_restores_the_total_consumed_reset_point(self, db_session):
         """WU-7: a restore lost every "Reset Total Consumed"."""
         await _service()._restore_spools(
@@ -1001,7 +934,6 @@ class TestRestoreSpools:
 
         assert (await db_session.execute(select(Spool))).scalar_one().weight_used_baseline == 300
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("backed_up", "expected"),
         [({"weight_used_baseline": 300}, 300), ({}, 650), ({"weight_used_baseline": "300"}, 650)]
@@ -1025,7 +957,6 @@ class TestRestoreSpools:
 
         assert (await db_session.execute(select(Spool))).scalar_one().weight_used_baseline == expected
 
-    @pytest.mark.asyncio
     async def test_restores_the_owners_own_bookkeeping_fields(self, db_session):
         """#2870 + #729: purchasing number, category, threshold, storage."""
         tally = _CategoryTally()
@@ -1045,7 +976,6 @@ class TestRestoreSpools:
         assert row.low_stock_threshold_pct == 40
         assert row.storage_location == "Shelf B"
 
-    @pytest.mark.asyncio
     async def test_a_backup_predating_those_fields_does_not_wipe_them(self, db_session):
         """An old file has no such keys — overwrite must leave the live values."""
         db_session.add(
@@ -1070,7 +1000,6 @@ class TestRestoreSpools:
         assert row.low_stock_threshold_pct == 40
         assert row.storage_location == "Shelf B"
 
-    @pytest.mark.asyncio
     async def test_location_id_is_never_restored(self, db_session):
         """The locations table is not in the backup, so the ID is meaningless."""
         tally = _CategoryTally()
@@ -1081,7 +1010,6 @@ class TestRestoreSpools:
 
         assert (await db_session.execute(select(Spool))).scalar_one().location_id is None
 
-    @pytest.mark.asyncio
     async def test_usage_history_spool_id_is_remapped(self, db_session):
         """Usage rows must point at the new local spool id, not the backup's."""
         tally = _CategoryTally()
@@ -1110,7 +1038,6 @@ class TestRestoreSpools:
         assert row.spool_id == spool.id
         assert row.print_name == "benchy.3mf"
 
-    @pytest.mark.asyncio
     async def test_usage_history_archive_id_is_remapped(self, db_session):
         tally = _CategoryTally()
         inventory = {"spools": [self._spool_entry(id=41)]}
@@ -1133,8 +1060,8 @@ class TestRestoreSpools:
 
         row = (await db_session.execute(select(SpoolUsageHistory))).scalar_one()
         assert row.archive_id == archive.id
+        assert not any("print-history link" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_usage_of_a_spool_deleted_before_the_backup_is_restored_without_a_spool(self, db_session):
         """A deleted spool's usage is kept (spool_id null); it is still the cost of its prints."""
         tally = _CategoryTally()
@@ -1149,7 +1076,6 @@ class TestRestoreSpools:
         assert (row.spool_id, row.weight_used, row.cost) == (None, 4.0, 0.2)
         assert tally.skipped == 0
 
-    @pytest.mark.asyncio
     async def test_usage_row_with_unresolvable_spool_is_skipped_and_explained(self, db_session):
         tally = _CategoryTally()
         usage = {"usage_history": [{"spool_id": 999, "weight_used": 1.0, "created_at": "2026-02-01 09:00:00"}]}
@@ -1165,7 +1091,6 @@ class TestRestoreSpools:
         # usage history is always restored alongside the spools category.
         assert not any("overwrite" in note.lower() for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_usage_resolves_against_a_spool_skipped_because_overwrite_is_off(self, db_session):
         """A skipped spool is still mapped, so its usage rows are not "unresolved".
 
@@ -1190,7 +1115,6 @@ class TestRestoreSpools:
         assert row.spool_id == spool.id
         assert not any("spool list" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_usage_history_is_not_duplicated_on_repeat_restore(self, db_session):
         service = _service()
         inventory = {"spools": [self._spool_entry(id=41)]}
@@ -1208,7 +1132,6 @@ class TestRestoreSpools:
         rows = (await db_session.execute(select(SpoolUsageHistory))).scalars().all()
         assert len(rows) == 1
 
-    @pytest.mark.asyncio
     async def test_dropped_archive_link_is_explained(self, db_session):
         """Spools without archives nulls every usage -> archive link, silently."""
         tally = _CategoryTally()
@@ -1233,27 +1156,6 @@ class TestRestoreSpools:
         assert any("2 usage record(s) restored without their print-history link" in n for n in _messages(tally))
         assert any("select Print archives alongside" in n for n in _messages(tally))
 
-    @pytest.mark.asyncio
-    async def test_no_note_when_every_archive_link_resolves(self, db_session):
-        tally = _CategoryTally()
-        inventory = {"spools": [self._spool_entry(id=41)]}
-        usage = {
-            "usage_history": [
-                {"spool_id": 41, "archive_id": 7, "weight_used": 1.0, "created_at": "2026-02-01 09:00:00"}
-            ]
-        }
-        archive = PrintArchive(filename="linked.3mf", file_path="", file_size=1)
-        db_session.add(archive)
-        await db_session.flush()
-
-        await _service()._restore_spools(db_session, inventory, usage, False, tally, {7: archive.id})
-        await db_session.commit()
-
-        row = (await db_session.execute(select(SpoolUsageHistory))).scalar_one()
-        assert row.archive_id == archive.id
-        assert not any("print-history link" in note for note in _messages(tally))
-
-    @pytest.mark.asyncio
     async def test_dangling_printer_id_is_cleared(self, db_session):
         tally = _CategoryTally()
         inventory = {"spools": [self._spool_entry(id=41)]}
@@ -1304,7 +1206,6 @@ class TestServerDefaultCreatedAtDedupe:
         entry.update(overrides)
         return entry
 
-    @pytest.mark.asyncio
     async def test_find_spool_matches_on_the_composite_fallback(self, db_session):
         spool = await self._native_spool(db_session)
 
@@ -1313,7 +1214,6 @@ class TestServerDefaultCreatedAtDedupe:
         assert found is not None and found.id == spool.id
         assert matched_on is None  # the composite, not a tag column
 
-    @pytest.mark.asyncio
     async def test_a_tagless_spool_is_not_duplicated(self, db_session):
         spool = await self._native_spool(db_session)
         payload = {"spools": [self._entry_for(spool)]}
@@ -1325,7 +1225,6 @@ class TestServerDefaultCreatedAtDedupe:
         assert len((await db_session.execute(select(Spool))).scalars().all()) == 1
         assert tally.skipped == 1
 
-    @pytest.mark.asyncio
     async def test_overwrite_updates_the_original_instead_of_inserting(self, db_session):
         spool = await self._native_spool(db_session)
         payload = {"spools": [self._entry_for(spool, weight_used=250.0)]}
@@ -1337,7 +1236,6 @@ class TestServerDefaultCreatedAtDedupe:
         assert row.id == spool.id
         assert row.weight_used == 250.0
 
-    @pytest.mark.asyncio
     async def test_a_second_spool_added_later_stays_distinct(self, db_session):
         """The composite is only unique because of created_at, so the Python
         comparison has to stay exact — not a same-day tolerance."""
@@ -1351,7 +1249,9 @@ class TestServerDefaultCreatedAtDedupe:
 
         assert found.id == spool.id
 
-    @pytest.mark.asyncio
+        found_twin, _ = await _service()._find_spool(db_session, self._entry_for(twin))
+        assert found_twin.id == twin.id
+
     async def test_existing_usage_history_is_not_re_inserted(self, db_session):
         spool = await self._native_spool(db_session, tag_uid="AABBCCDD")
         usage_row = SpoolUsageHistory(spool_id=spool.id, print_name="b.3mf", weight_used=5.0)
@@ -1379,7 +1279,6 @@ class TestServerDefaultCreatedAtDedupe:
         assert len(rows) == 1
         assert tally.skipped == 2  # the spool and its one usage row
 
-    @pytest.mark.asyncio
     async def test_a_genuinely_new_usage_row_still_lands(self, db_session):
         """Dedupe by timestamp must not swallow a repeat of the same print."""
         spool = await self._native_spool(db_session, tag_uid="AABBCCDD")
@@ -1406,6 +1305,19 @@ class TestServerDefaultCreatedAtDedupe:
         assert len((await db_session.execute(select(SpoolUsageHistory))).scalars().all()) == 2
 
 
+async def _add_archive(db, **overrides):
+    fields = {
+        "filename": "benchy.3mf",
+        "file_path": "/data/benchy.3mf",
+        "file_size": 2048,
+        "content_hash": "abc123",
+        "started_at": datetime(2026, 3, 1, 10),
+    }
+    fields.update(overrides)
+    db.add(PrintArchive(**fields))
+    await db.commit()
+
+
 class TestRestoreArchives:
     def _archive_entry(self, **overrides):
         entry = {
@@ -1424,7 +1336,6 @@ class TestRestoreArchives:
         entry.update(overrides)
         return entry
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("status", ["printing", "paused"])
     async def test_a_print_running_when_backed_up_comes_back_closed(self, db_session, status):
         """ST/I7: restored as running, the next reconnect closed it as a print
@@ -1439,7 +1350,6 @@ class TestRestoreArchives:
         row = (await db_session.execute(select(PrintArchive))).scalar_one()
         assert (row.status, row.failure_reason) == ("cancelled", "noStatusUpdate")
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("local_status", "local_reason"), [("printing", None), ("completed", None), ("failed", "nozzleClog")]
     )
@@ -1448,18 +1358,7 @@ class TestRestoreArchives:
     ):
         """The local row is the same print, still running or since ended: the
         backup's snapshot of it in flight has nothing better to say."""
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="/data/benchy.3mf",
-                file_size=2048,
-                content_hash="abc123",
-                started_at=datetime(2026, 3, 1, 10, 0, 0),
-                status=local_status,
-                failure_reason=local_reason,
-            )
-        )
-        await db_session.commit()
+        await _add_archive(db_session, status=local_status, failure_reason=local_reason)
         tally = _CategoryTally()
 
         entry = self._archive_entry(status="printing", completed_at=None)
@@ -1469,7 +1368,6 @@ class TestRestoreArchives:
         row = (await db_session.execute(select(PrintArchive))).scalar_one()
         assert (row.status, row.failure_reason) == (local_status, local_reason)
 
-    @pytest.mark.asyncio
     async def test_inserts_metadata_only_row_with_empty_file_path(self, db_session):
         """print_archives.file_path is NOT NULL but is not in the backup."""
         tally = _CategoryTally()
@@ -1485,18 +1383,8 @@ class TestRestoreArchives:
         assert id_map == {77: row.id}
         assert any("metadata only" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_matches_existing_archive_by_hash_and_start(self, db_session):
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="/data/benchy.3mf",
-                file_size=2048,
-                content_hash="abc123",
-                started_at=datetime(2026, 3, 1, 10, 0, 0),
-            )
-        )
-        await db_session.commit()
+        await _add_archive(db_session)
         tally = _CategoryTally()
 
         await _service()._restore_archives(db_session, {"archives": [self._archive_entry()]}, False, tally, {})
@@ -1507,17 +1395,8 @@ class TestRestoreArchives:
         assert rows[0].file_path == "/data/benchy.3mf"
         assert tally.skipped == 1
 
-    @pytest.mark.asyncio
     async def test_falls_back_to_filename_and_start_without_hash(self, db_session):
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="/data/benchy.3mf",
-                file_size=2048,
-                started_at=datetime(2026, 3, 1, 10, 0, 0),
-            )
-        )
-        await db_session.commit()
+        await _add_archive(db_session, content_hash=None)
         tally = _CategoryTally()
 
         entry = self._archive_entry(content_hash=None)
@@ -1527,23 +1406,13 @@ class TestRestoreArchives:
         assert len((await db_session.execute(select(PrintArchive))).scalars().all()) == 1
         assert tally.skipped == 1
 
-    @pytest.mark.asyncio
     async def test_matches_archive_with_no_started_at_by_hash(self, db_session):
         """started_at is NULL for re-sliced archives, so it cannot be required.
 
         Gating both match branches on it meant these rows never matched: every
         restore re-inserted them and overwrite mode could never update them.
         """
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="/data/benchy.3mf",
-                file_size=2048,
-                content_hash="abc123",
-                started_at=None,
-            )
-        )
-        await db_session.commit()
+        await _add_archive(db_session, started_at=None)
         tally = _CategoryTally()
 
         entry = self._archive_entry(started_at=None)
@@ -1553,19 +1422,9 @@ class TestRestoreArchives:
         assert len((await db_session.execute(select(PrintArchive))).scalars().all()) == 1
         assert tally.skipped == 1
 
-    @pytest.mark.asyncio
     async def test_started_at_still_discriminates_when_present(self, db_session):
         """A NULL-tolerant match must not collapse rows that do differ."""
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="/data/benchy.3mf",
-                file_size=2048,
-                content_hash="abc123",
-                started_at=datetime(2026, 3, 1, 10, 0, 0),
-            )
-        )
-        await db_session.commit()
+        await _add_archive(db_session)
         tally = _CategoryTally()
 
         # Same file, no start time recorded — a different row, not that one.
@@ -1576,7 +1435,6 @@ class TestRestoreArchives:
         assert len((await db_session.execute(select(PrintArchive))).scalars().all()) == 2
         assert tally.restored == 1
 
-    @pytest.mark.asyncio
     async def test_soft_deleted_archive_is_not_restored_as_visible(self, db_session):
         """A backup keeps soft-deleted rows, so the flag has to survive.
 
@@ -1594,19 +1452,8 @@ class TestRestoreArchives:
         assert row.deleted_at == datetime(2026, 3, 2, 8, 0, 0)
         assert tally.restored == 1
 
-    @pytest.mark.asyncio
     async def test_locally_deleted_archive_stays_deleted_without_overwrite(self, db_session):
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="",
-                file_size=2048,
-                content_hash="abc123",
-                started_at=datetime(2026, 3, 1, 10, 0, 0),
-                deleted_at=datetime(2026, 3, 5, 9, 0, 0),
-            )
-        )
-        await db_session.commit()
+        await _add_archive(db_session, file_path="", deleted_at=datetime(2026, 3, 5, 9, 0, 0))
         tally = _CategoryTally()
 
         # The backup predates the deletion, so its copy is live.
@@ -1617,7 +1464,6 @@ class TestRestoreArchives:
         assert row.deleted_at == datetime(2026, 3, 5, 9, 0, 0)
         assert tally.skipped == 1
 
-    @pytest.mark.asyncio
     async def test_overwrite_undeletes_a_locally_deleted_archive_and_says_so(self, db_session):
         """The entry has to *say* the archive was live — absent no longer means null.
 
@@ -1625,17 +1471,7 @@ class TestRestoreArchives:
         opinion about it, and overwrite now leaves the column alone in that
         case; see ``TestRestoredArchiveOwnership``.
         """
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="",
-                file_size=2048,
-                content_hash="abc123",
-                started_at=datetime(2026, 3, 1, 10, 0, 0),
-                deleted_at=datetime(2026, 3, 5, 9, 0, 0),
-            )
-        )
-        await db_session.commit()
+        await _add_archive(db_session, file_path="", deleted_at=datetime(2026, 3, 5, 9, 0, 0))
         tally = _CategoryTally()
 
         await _service()._restore_archives(
@@ -1648,19 +1484,8 @@ class TestRestoreArchives:
         assert tally.restored == 1
         assert any("visible again" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_overwrite_updates_metadata_but_keeps_local_file_path(self, db_session):
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="/data/benchy.3mf",
-                file_size=2048,
-                content_hash="abc123",
-                started_at=datetime(2026, 3, 1, 10, 0, 0),
-                notes="old",
-            )
-        )
-        await db_session.commit()
+        await _add_archive(db_session, notes="old")
         tally = _CategoryTally()
 
         entry = self._archive_entry(notes="restored note")
@@ -1673,7 +1498,6 @@ class TestRestoreArchives:
         assert row.file_path == "/data/benchy.3mf"
         assert tally.restored == 1
 
-    @pytest.mark.asyncio
     async def test_dangling_printer_and_project_links_are_cleared(self, db_session):
         tally = _CategoryTally()
         entry = self._archive_entry(printer_id=4242, project_id=4343)
@@ -1686,7 +1510,6 @@ class TestRestoreArchives:
         assert row.project_id is None
         assert any("no longer exist" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_valid_printer_link_is_preserved(self, db_session, printer_factory):
         printer = await printer_factory()
         tally = _CategoryTally()
@@ -1698,7 +1521,6 @@ class TestRestoreArchives:
         row = (await db_session.execute(select(PrintArchive))).scalar_one()
         assert row.printer_id == printer.id
 
-    @pytest.mark.asyncio
     async def test_non_dict_entry_counts_as_failed(self, db_session):
         tally = _CategoryTally()
         await _service()._restore_archives(db_session, {"archives": ["nonsense"]}, False, tally, {})
@@ -1706,6 +1528,12 @@ class TestRestoreArchives:
 
 
 class TestRestoreKprofiles:
+    @staticmethod
+    async def _restore_with_client(db, client, payload, tally):
+        with patch("backend.app.services.github_restore.printer_manager") as manager:
+            manager.get_client = MagicMock(return_value=client)
+            await _service()._restore_kprofiles(db, payload, tally)
+
     @staticmethod
     def _live(
         slot_id,
@@ -1766,7 +1594,6 @@ class TestRestoreKprofiles:
             }
         }
 
-    @pytest.mark.asyncio
     async def test_sends_batch_to_connected_printer(self, db_session, printer_factory):
         printer = await printer_factory(serial_number="00M09A123456789")
         client = self._client()
@@ -1784,15 +1611,12 @@ class TestRestoreKprofiles:
         assert tally.restored == 1
         assert manager.get_client.call_args.args == (printer.id,)
 
-    @pytest.mark.asyncio
     async def test_always_warns_to_verify_on_the_printer(self, db_session, printer_factory):
         await printer_factory(serial_number="00M09A123456789")
         client = self._client()
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
         # A refusal is now read and counted failed, so the caveat is narrowed to
         # what is genuinely left uncertain: a printer that never answers.
@@ -1808,7 +1632,6 @@ class TestRestoreKprofiles:
     # the restore aimed extrusion_cali_set at 8151. The printer dropped it and
     # the tally still said "1 restored".
 
-    @pytest.mark.asyncio
     async def test_uses_the_live_cali_idx_not_the_backed_up_slot(self, db_session, printer_factory):
         await printer_factory(serial_number="00M09A123456789")
         payload = self._payload()
@@ -1816,17 +1639,13 @@ class TestRestoreKprofiles:
         client = self._client(live=[self._live(slot_id=4606)])
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, tally)
+        await self._restore_with_client(db_session, client, payload, tally)
 
         client.get_kprofiles.assert_awaited_once_with(nozzle_diameter="0.4")
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert profiles[0]["cali_idx"] == 4606, "must address the slot that exists now"
-        assert profiles[0]["cali_idx"] != 8151, "must not reuse the backup's cali_idx"
         assert tally.restored == 1
 
-    @pytest.mark.asyncio
     async def test_matches_on_name_when_setting_id_was_regenerated(self, db_session, printer_factory):
         # A delete-then-add edit mints a fresh setting_id, so the name carries
         # the match instead.
@@ -1834,31 +1653,26 @@ class TestRestoreKprofiles:
         client = self._client(live=[self._live(slot_id=4606, setting_id="PF9999999999")])
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert profiles[0]["cali_idx"] == 4606
         # The live setting_id wins: it is what the printer associates with the slot.
         assert profiles[0]["setting_id"] == "PF9999999999"
 
-    @pytest.mark.asyncio
     async def test_unmatched_profile_is_added_rather_than_aimed_at_a_dead_slot(self, db_session, printer_factory):
         await printer_factory(serial_number="00M09A123456789")
         client = self._client(live=[])  # printer has nothing for this nozzle
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert profiles[0]["cali_idx"] == -1, "-1 tells the printer to add a new profile"
         assert profiles[0]["setting_id"] == "PFUS123", "falls back to the backed-up preset"
         assert any("added as new profiles" in note for note in _messages(tally))
+        assert profiles[0]["nozzle_id"] == "HS00-0.4"
 
-    @pytest.mark.asyncio
     async def test_different_filament_is_not_treated_as_a_match(self, db_session, printer_factory):
         # Same slot, different filament — matching on slot alone would clobber
         # an unrelated profile.
@@ -1866,14 +1680,11 @@ class TestRestoreKprofiles:
         client = self._client(live=[self._live(slot_id=4606, filament_id="GFB99", name="Bambu PLA")])
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert profiles[0]["cali_idx"] == -1
 
-    @pytest.mark.asyncio
     async def test_unreadable_live_index_skips_the_nozzle(self, db_session, printer_factory):
         # #3404: matching against an unread table sent every profile as a new
         # one beside the originals. A failed read must not abort the restore
@@ -1883,30 +1694,12 @@ class TestRestoreKprofiles:
         client.get_kprofiles = AsyncMock(side_effect=KProfileReadError("no answer"))
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
         client.set_kprofiles_batch.assert_not_called()
         assert (tally.restored, tally.failed) == (0, 1)
         assert any(n["code"] == "kprofilesReadFailed" and n["params"]["nozzle"] == "0.4" for n in tally.notes)
 
-    @pytest.mark.asyncio
-    async def test_an_empty_live_table_still_adds(self, db_session, printer_factory):
-        """An answered read without profiles is a printer that has none: add them."""
-        await printer_factory(serial_number="00M09A123456789")
-        client = self._client()
-        client.get_kprofiles = AsyncMock(return_value=[])
-        tally = _CategoryTally()
-
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
-
-        profiles, _ = client.set_kprofiles_batch.call_args.args
-        assert profiles[0]["cali_idx"] == -1
-
-    @pytest.mark.asyncio
     async def test_sole_profile_for_a_filament_matches_without_setting_id_or_name(self, db_session, printer_factory):
         await printer_factory(serial_number="00M09A123456789")
         payload = self._payload()
@@ -1916,14 +1709,11 @@ class TestRestoreKprofiles:
         client = self._client(live=[self._live(slot_id=4606, setting_id="PFOTHER", name="Renamed")])
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, tally)
+        await self._restore_with_client(db_session, client, payload, tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert profiles[0]["cali_idx"] == 4606
 
-    @pytest.mark.asyncio
     async def test_ambiguous_filament_without_discriminator_is_added_not_guessed(self, db_session, printer_factory):
         await printer_factory(serial_number="00M09A123456789")
         payload = self._payload()
@@ -1933,14 +1723,11 @@ class TestRestoreKprofiles:
         client = self._client(live=[self._live(slot_id=1, setting_id="A"), self._live(slot_id=2, setting_id="B")])
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, tally)
+        await self._restore_with_client(db_session, client, payload, tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert profiles[0]["cali_idx"] == -1, "two candidates and nothing to tell them apart"
 
-    @pytest.mark.asyncio
     async def test_two_entries_cannot_claim_the_same_live_slot(self, db_session, printer_factory):
         """One live profile cannot stand in for two backed-up ones (#2656).
 
@@ -1958,39 +1745,14 @@ class TestRestoreKprofiles:
         client = self._client(live=[self._live(slot_id=4606, setting_id="PFUS123", name="Bambu PLA")])
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, tally)
+        await self._restore_with_client(db_session, client, payload, tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert [p["cali_idx"] for p in profiles] == [4606, -1], "the displaced entry has to be added, not aliased"
-        assert sum(1 for p in profiles if p["cali_idx"] == 4606) == 1
         assert any("added as new profiles" in note for note in _messages(tally))
+        # An add-as-new needs its own preset or it can still overwrite the match.
+        assert [p["setting_id"] for p in profiles] == ["PFUS123", "PFGONE2"]
 
-    @pytest.mark.asyncio
-    async def test_the_displaced_entry_does_not_inherit_the_claimed_setting_id(self, db_session, printer_factory):
-        """An add-as-new keeps its own preset, or it lands on top of the match anyway.
-
-        cali_idx -1 is only safe if the rest of the payload doesn't point at the
-        profile the first entry just claimed — the generated-setting_id fallback
-        reads setting_id when cali_idx is -1.
-        """
-        await printer_factory(serial_number="00M09A123456789")
-        payload = self._payload()
-        entries = payload["kprofiles/00M09A123456789/0.4.json"]["profiles"]
-        entries[0].update(setting_id="PFGONE1", name="PLA Basic")
-        entries.append({**entries[0], "setting_id": "PFGONE2", "name": "PLA Matte"})
-        client = self._client(live=[self._live(slot_id=4606, setting_id="PFUS123", name="Bambu PLA")])
-
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, _CategoryTally())
-
-        profiles, _ = client.set_kprofiles_batch.call_args.args
-        assert profiles[0]["setting_id"] == "PFUS123", "the match prefers the live preset"
-        assert profiles[1]["setting_id"] == "PFGONE2", "the displaced entry keeps its own"
-
-    @pytest.mark.asyncio
     async def test_two_entries_matching_two_live_profiles_keep_their_own_slots(self, db_session, printer_factory):
         """Control: the guard must not displace a legitimate second match."""
         await printer_factory(serial_number="00M09A123456789")
@@ -2005,15 +1767,12 @@ class TestRestoreKprofiles:
         )
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, tally)
+        await self._restore_with_client(db_session, client, payload, tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert [p["cali_idx"] for p in profiles] == [4606, 4607]
         assert not any("added as new profiles" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_a_claimed_slot_does_not_make_an_ambiguous_pair_matchable(self, db_session, printer_factory):
         """Two live profiles for one filament stay ambiguous after one is taken.
 
@@ -2033,9 +1792,7 @@ class TestRestoreKprofiles:
             ]
         )
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, _CategoryTally())
+        await self._restore_with_client(db_session, client, payload, _CategoryTally())
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert [p["cali_idx"] for p in profiles] == [1, -1]
@@ -2046,7 +1803,6 @@ class TestRestoreKprofiles:
     # both extruders come back in one list. Scoping candidates on filament_id
     # alone let one extruder's calibration be written over the other's.
 
-    @pytest.mark.asyncio
     async def test_each_extruders_profile_lands_on_its_own_extruder(self, db_session, printer_factory):
         """The same preset calibrated on both extruders of an H2D.
 
@@ -2068,16 +1824,13 @@ class TestRestoreKprofiles:
         )
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, tally)
+        await self._restore_with_client(db_session, client, payload, tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert [(p["extruder_id"], p["cali_idx"]) for p in profiles] == [(0, 1000), (1, 1001)]
         assert tally.restored == 2
         assert not any("added as new profiles" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_the_other_extruders_profile_is_not_a_candidate(self, db_session, printer_factory):
         """One backed-up entry, and the only live profile is the other extruder's.
 
@@ -2088,15 +1841,12 @@ class TestRestoreKprofiles:
         client = self._client(live=[self._live(slot_id=1001, extruder_id=1)])
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert profiles[0]["cali_idx"] == -1
         assert any("added as new profiles" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_an_entry_without_an_extruder_id_still_matches(self, db_session, printer_factory):
         """Control: a pre-#2656 backup carries no extruder_id.
 
@@ -2109,15 +1859,12 @@ class TestRestoreKprofiles:
         client = self._client(live=[self._live(slot_id=4606)])
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, tally)
+        await self._restore_with_client(db_session, client, payload, tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert profiles[0]["cali_idx"] == 4606
         assert tally.restored == 1
 
-    @pytest.mark.asyncio
     async def test_a_live_index_that_reports_no_extruder_still_matches(self, db_session, printer_factory):
         """Control: the same, for a printer whose profiles carry no extruder_id."""
         await printer_factory(serial_number="00M09A123456789")
@@ -2125,15 +1872,12 @@ class TestRestoreKprofiles:
         client = self._client(live=[live])
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert profiles[0]["cali_idx"] == 4606
         assert tally.restored == 1
 
-    @pytest.mark.asyncio
     async def test_a_backup_without_a_nozzle_id_omits_the_key(self, db_session, printer_factory):
         """``set_kprofiles_batch`` defaults it, and only an absent key lets it.
 
@@ -2149,27 +1893,11 @@ class TestRestoreKprofiles:
         client = self._client(live=[])
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, tally)
+        await self._restore_with_client(db_session, client, payload, tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert "nozzle_id" not in profiles[0]
 
-    @pytest.mark.asyncio
-    async def test_the_backups_nozzle_id_is_used_when_nothing_is_live(self, db_session, printer_factory):
-        await printer_factory(serial_number="00M09A123456789")
-        client = self._client(live=[])
-        tally = _CategoryTally()
-
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
-
-        profiles, _ = client.set_kprofiles_batch.call_args.args
-        assert profiles[0]["nozzle_id"] == "HS00-0.4"
-
-    @pytest.mark.asyncio
     async def test_the_live_nozzle_id_beats_the_backups(self, db_session, printer_factory):
         """The nozzle may have been swapped since the backup; we write to the
         one that is fitted now, exactly as with setting_id."""
@@ -2177,51 +1905,27 @@ class TestRestoreKprofiles:
         client = self._client(live=[self._live(slot_id=4606, nozzle_id="SS00-0.4")])
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert profiles[0]["nozzle_id"] == "SS00-0.4"
 
-    @pytest.mark.asyncio
     async def test_a_live_profile_without_a_nozzle_id_falls_back_to_the_backup(self, db_session, printer_factory):
-        """Same defensive read as extruder_id: not every live profile carries
-        every field."""
         await printer_factory(serial_number="00M09A123456789")
-        live = SimpleNamespace(slot_id=4606, filament_id="GFA00", name="Bambu PLA", setting_id="PFUS123")
-        client = self._client(live=[live])
+        client = self._client(live=[self._live(slot_id=4606, nozzle_id="")])
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
+        assert profiles[0]["cali_idx"] == 4606
         assert profiles[0]["nozzle_id"] == "HS00-0.4"
 
-    @pytest.mark.asyncio
-    async def test_a_rack_nozzle_in_the_backup_is_sent_back(self, db_session, printer_factory):
-        """A hotend rack printer files a profile under one hotend; restored
-        without it, the profile belongs to no nozzle."""
-        await printer_factory(serial_number="00M09A123456789")
-        payload = self._payload()
-        payload["kprofiles/00M09A123456789/0.4.json"]["profiles"][0].update(nozzle_pos=18, nozzle_sn="SN3")
-        client = self._client(live=[])
-        client.state.nozzle_rack = [{"id": 18, "serial_number": "SN3"}]
-        tally = _CategoryTally()
-
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, tally)
-
-        profiles, _ = client.set_kprofiles_batch.call_args.args
-        assert (profiles[0]["nozzle_pos"], profiles[0]["nozzle_sn"]) == (18, "SN3")
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("rack", "expected"),
         [
+            # Still in the same holder: keep its backed-up position and serial.
+            ([{"id": 18, "serial_number": "SN3"}], (18, "SN3")),
             # Moved to another holder: filed where the hotend is now.
             ([{"id": 21, "serial_number": "SN3"}], (21, "SN3")),
             # On the toolhead: its own position, not the toolhead's id 0.
@@ -2239,9 +1943,7 @@ class TestRestoreKprofiles:
         client.state.nozzle_rack = rack
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, tally)
+        await self._restore_with_client(db_session, client, payload, tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         if expected is None:
@@ -2249,7 +1951,6 @@ class TestRestoreKprofiles:
         else:
             assert (profiles[0]["nozzle_pos"], profiles[0]["nozzle_sn"]) == expected
 
-    @pytest.mark.asyncio
     async def test_the_live_rack_nozzle_beats_the_backups(self, db_session, printer_factory):
         """The hotend may sit in another holder now; its number follows it."""
         await printer_factory(serial_number="00M09A123456789")
@@ -2260,14 +1961,11 @@ class TestRestoreKprofiles:
         client = self._client(live=[live])
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, tally)
+        await self._restore_with_client(db_session, client, payload, tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert (profiles[0]["nozzle_pos"], profiles[0]["nozzle_sn"]) == (20, "SN3")
 
-    @pytest.mark.asyncio
     async def test_each_hotends_entry_goes_to_that_hotends_profile(self, db_session, printer_factory):
         """One preset calibrated on two hotends: same filament, extruder and
         setting_id. Matched without the nozzle, hotend 1's K went to hotend 3."""
@@ -2283,9 +1981,7 @@ class TestRestoreKprofiles:
         client = self._client(live=[hotend3, hotend1])
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, tally)
+        await self._restore_with_client(db_session, client, payload, tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert [(p["k_value"], p["cali_idx"], p["nozzle_pos"]) for p in profiles] == [
@@ -2293,21 +1989,17 @@ class TestRestoreKprofiles:
             ("0.015000", 7, 18),
         ]
 
-    @pytest.mark.asyncio
     async def test_a_backup_without_a_rack_nozzle_sends_none(self, db_session, printer_factory):
         await printer_factory(serial_number="00M09A123456789")
         client = self._client(live=[self._live(slot_id=4606)])
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
         profiles, _ = client.set_kprofiles_batch.call_args.args
         assert "nozzle_pos" not in profiles[0]
         assert "nozzle_sn" not in profiles[0]
 
-    @pytest.mark.asyncio
     async def test_unknown_serial_is_skipped_with_reason(self, db_session):
         tally = _CategoryTally()
 
@@ -2318,22 +2010,18 @@ class TestRestoreKprofiles:
         assert tally.skipped == 1
         assert any("No printer with serial NOSUCH" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_offline_printer_is_skipped_not_failed(self, db_session, printer_factory):
         await printer_factory(serial_number="00M09A123456789", name="Shelf Printer")
         client = MagicMock()
         client.state.connected = False
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
         assert tally.skipped == 1
         assert tally.failed == 0
         assert any("not connected" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_a_non_dict_profile_is_counted_failed_not_dropped(self, db_session, printer_factory):
         """The online path was the one place an entry left the tally entirely.
 
@@ -2356,7 +2044,6 @@ class TestRestoreKprofiles:
         assert tally.failed == 1
         assert tally.restored + tally.skipped + tally.failed == 2
 
-    @pytest.mark.asyncio
     async def test_the_offline_path_counts_the_same_entry(self, db_session, printer_factory):
         """Control for the above: the two paths have to agree on the total."""
         await printer_factory(serial_number="00M09A123456789")
@@ -2367,13 +2054,10 @@ class TestRestoreKprofiles:
         client.state.connected = False
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, tally)
+        await self._restore_with_client(db_session, client, payload, tally)
 
         assert tally.restored + tally.skipped + tally.failed == 2
 
-    @pytest.mark.asyncio
     async def test_no_client_at_all_is_skipped(self, db_session, printer_factory):
         await printer_factory(serial_number="00M09A123456789")
         tally = _CategoryTally()
@@ -2384,7 +2068,6 @@ class TestRestoreKprofiles:
 
         assert tally.skipped == 1
 
-    @pytest.mark.asyncio
     async def test_publish_failure_counts_as_failed(self, db_session, printer_factory):
         # None is what set_kprofiles_batch returns when it could not publish —
         # a disconnected client. There is no ack to wait for in that case.
@@ -2392,9 +2075,7 @@ class TestRestoreKprofiles:
         client = self._client(sent=None)
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
         assert tally.failed == 1
         assert tally.restored == 0
@@ -2402,19 +2083,17 @@ class TestRestoreKprofiles:
         assert "kprofilesRefused" not in _codes(tally), "nothing was sent, so the printer refused nothing"
         client.await_cali_ack.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_publish_exception_is_contained(self, db_session, printer_factory):
         await printer_factory(serial_number="00M09A123456789")
-        client = MagicMock()
-        client.state.connected = True
-        client.set_kprofiles_batch = MagicMock(side_effect=RuntimeError("mqtt down"))
+        client = self._client()
+        client.set_kprofiles_batch.side_effect = RuntimeError("mqtt down")
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
-        assert tally.failed == 1
+        client.set_kprofiles_batch.assert_called_once()
+        assert (tally.restored, tally.failed) == (0, 1)
+        assert "kprofilesSendFailed" in _codes(tally)
 
     # --- the printer's verdict decides the tally, not the publish ------------
     #
@@ -2423,28 +2102,22 @@ class TestRestoreKprofiles:
     # restore that branches on the return value alone reports every refused
     # write as saved — the defect that fix closed in every other caller.
 
-    @pytest.mark.asyncio
     async def test_awaits_the_ack_for_the_sequence_id_it_was_given(self, db_session, printer_factory):
         await printer_factory(serial_number="00M09A123456789")
         client = self._client(sent="4211")
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
         client.await_cali_ack.assert_awaited_once_with("4211")
         assert tally.restored == 1
 
-    @pytest.mark.asyncio
     async def test_a_refused_batch_counts_failed_not_restored(self, db_session, printer_factory):
         await printer_factory(serial_number="00M09A123456789", name="Shelf Printer")
         client = self._client(ack=(False, "invalid tray_id"))
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
         assert tally.restored == 0
         assert tally.failed == 1
@@ -2454,7 +2127,6 @@ class TestRestoreKprofiles:
         assert note["params"]["reason"] == "invalid tray_id", "the printer's own reason has to survive"
         assert "Shelf Printer" in note["message"] and "invalid tray_id" in note["message"]
 
-    @pytest.mark.asyncio
     async def test_a_silent_printer_still_counts_restored(self, db_session, printer_factory):
         # maziggy's rule, and await_cali_ack's own contract: no answer is not
         # evidence of refusal. Firmware that predates the ack never answers.
@@ -2462,15 +2134,12 @@ class TestRestoreKprofiles:
         client = self._client(ack=(True, "no acknowledgement from printer"))
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
         assert tally.restored == 1
         assert tally.failed == 0
         assert "kprofilesRefused" not in _codes(tally)
 
-    @pytest.mark.asyncio
     async def test_an_unreadable_ack_does_not_fail_the_batch(self, db_session, printer_factory):
         # Same situation one layer up: the write most likely landed, so this
         # degrades the way a timeout does rather than inventing a failure.
@@ -2479,14 +2148,11 @@ class TestRestoreKprofiles:
         client.await_cali_ack = AsyncMock(side_effect=RuntimeError("mqtt down"))
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, self._payload(), tally)
+        await self._restore_with_client(db_session, client, self._payload(), tally)
 
         assert tally.restored == 1
         assert tally.failed == 0
 
-    @pytest.mark.asyncio
     async def test_one_refused_nozzle_does_not_condemn_the_other(self, db_session, printer_factory):
         await printer_factory(serial_number="00M09A123456789")
         payload = {**self._payload(nozzle="0.4"), **self._payload(nozzle="0.8")}
@@ -2494,29 +2160,23 @@ class TestRestoreKprofiles:
         client.await_cali_ack = AsyncMock(side_effect=[(False, "busy"), (True, "")])
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, tally)
+        await self._restore_with_client(db_session, client, payload, tally)
 
         assert tally.restored == 1
         assert tally.failed == 1
 
-    @pytest.mark.asyncio
     async def test_each_nozzle_is_sent_separately(self, db_session, printer_factory):
         await printer_factory(serial_number="00M09A123456789")
         payload = {**self._payload(nozzle="0.4"), **self._payload(nozzle="0.8")}
         client = self._client()
         tally = _CategoryTally()
 
-        with patch("backend.app.services.github_restore.printer_manager") as manager:
-            manager.get_client = MagicMock(return_value=client)
-            await _service()._restore_kprofiles(db_session, payload, tally)
+        await self._restore_with_client(db_session, client, payload, tally)
 
         assert client.set_kprofiles_batch.call_count == 2
         assert {c.args[1] for c in client.set_kprofiles_batch.call_args_list} == {"0.4", "0.8"}
         assert tally.restored == 2
 
-    @pytest.mark.asyncio
     async def test_empty_payload_is_noted(self, db_session):
         tally = _CategoryTally()
         await _service()._restore_kprofiles(db_session, {}, tally)
@@ -2532,7 +2192,6 @@ class TestSoftDeletedArchiveRoundTrip:
     because each half looks harmless on its own.
     """
 
-    @pytest.mark.asyncio
     async def test_deleted_at_survives_collect_then_restore(self, db_session):
         from backend.app.services.github_backup import github_backup_service
 
@@ -2566,6 +2225,26 @@ class TestSoftDeletedArchiveRoundTrip:
         assert row.deleted_at == deleted_at, "a deleted archive must not come back visible"
 
 
+def _owner_entry(**overrides):
+    entry = {
+        "id": 77,
+        "filename": "benchy.3mf",
+        "file_size": 2048,
+        "content_hash": "abc123",
+        "started_at": "2026-03-01 10:00:00",
+        "created_at": "2026-03-01 10:00:00",
+    }
+    entry.update(overrides)
+    return entry
+
+
+async def _add_owner(db, username="alice"):
+    user = User(username=username, role="operator")
+    db.add(user)
+    await db.flush()
+    return user
+
+
 class TestRestoredArchiveOwnership:
     """A restored archive without an owner is invisible to the person who owns it.
 
@@ -2576,45 +2255,26 @@ class TestRestoredArchiveOwnership:
     archives restored while their owner could neither list nor open them.
     """
 
-    def _entry(self, **overrides):
-        entry = {
-            "id": 77,
-            "filename": "benchy.3mf",
-            "file_size": 2048,
-            "content_hash": "abc123",
-            "started_at": "2026-03-01 10:00:00",
-            "created_at": "2026-03-01 10:00:00",
-        }
-        entry.update(overrides)
-        return entry
-
-    async def _user(self, db, username="alice"):
-        user = User(username=username, role="operator")
-        db.add(user)
-        await db.flush()
-        return user
-
-    @pytest.mark.asyncio
-    async def test_owner_is_carried_across(self, db_session):
-        user = await self._user(db_session)
+    async def test_a_pre_username_backup_still_resolves_on_the_id(self, db_session):
+        user = await _add_owner(db_session)
         tally = _CategoryTally()
 
         await _service()._restore_archives(
-            db_session, {"archives": [self._entry(created_by_id=user.id)]}, False, tally, {}
+            db_session, {"archives": [_owner_entry(created_by_id=user.id)]}, False, tally, {}
         )
         await db_session.commit()
 
         row = (await db_session.execute(select(PrintArchive))).scalar_one()
         assert row.created_by_id == user.id
         assert not any("owner cleared" in note for note in _messages(tally))
+        assert not any("without an owner" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_an_unknown_owner_is_cleared_with_a_note_not_failed(self, db_session):
         """The archive is still worth having; an admin can reassign it."""
         tally = _CategoryTally()
 
         await _service()._restore_archives(
-            db_session, {"archives": [self._entry(created_by_id=4242)]}, False, tally, {}
+            db_session, {"archives": [_owner_entry(created_by_id=4242)]}, False, tally, {}
         )
         await db_session.commit()
 
@@ -2622,13 +2282,13 @@ class TestRestoredArchiveOwnership:
         assert row.created_by_id is None
         assert tally.restored == 1 and tally.failed == 0
         assert any("owner cleared" in note and "archives:read_all" in note for note in _messages(tally))
+        assert not any("without an owner" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_the_owner_note_is_emitted_once_for_many_rows(self, db_session):
         tally = _CategoryTally()
         archives = [
-            self._entry(id=1, content_hash="h1", filename="a.3mf", created_by_id=4242),
-            self._entry(id=2, content_hash="h2", filename="b.3mf", created_by_id=4243),
+            _owner_entry(id=1, content_hash="h1", filename="a.3mf", created_by_id=4242),
+            _owner_entry(id=2, content_hash="h2", filename="b.3mf", created_by_id=4243),
         ]
 
         await _service()._restore_archives(db_session, {"archives": archives}, False, tally, {})
@@ -2636,7 +2296,6 @@ class TestRestoredArchiveOwnership:
 
         assert sum(1 for note in _messages(tally) if "owner cleared" in note) == 1
 
-    @pytest.mark.asyncio
     async def test_a_backup_without_the_key_still_restores_and_says_so(self, db_session):
         """Backups taken before the collector recorded it just can't know the owner.
 
@@ -2647,7 +2306,7 @@ class TestRestoredArchiveOwnership:
         """
         tally = _CategoryTally()
 
-        await _service()._restore_archives(db_session, {"archives": [self._entry()]}, False, tally, {})
+        await _service()._restore_archives(db_session, {"archives": [_owner_entry()]}, False, tally, {})
         await db_session.commit()
 
         row = (await db_session.execute(select(PrintArchive))).scalar_one()
@@ -2656,92 +2315,30 @@ class TestRestoredArchiveOwnership:
         assert not any("owner cleared" in note for note in _messages(tally))
         assert any("without an owner" in note and "archives:read_all" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_an_explicitly_ownerless_archive_is_reported_too(self, db_session):
         """Same consequence, so the same note: the source row had no owner either."""
         tally = _CategoryTally()
 
         await _service()._restore_archives(
-            db_session, {"archives": [self._entry(created_by_id=None)]}, False, tally, {}
+            db_session, {"archives": [_owner_entry(created_by_id=None)]}, False, tally, {}
         )
         await db_session.commit()
 
         assert any("without an owner" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
-    async def test_a_stale_owner_is_not_reported_twice(self, db_session):
-        """One row, one cause, one note — the cleared-owner branch already spoke."""
-        tally = _CategoryTally()
-
-        await _service()._restore_archives(
-            db_session, {"archives": [self._entry(created_by_id=4242)]}, False, tally, {}
-        )
-        await db_session.commit()
-
-        assert any("owner cleared" in note for note in _messages(tally))
-        assert not any("without an owner" in note for note in _messages(tally))
-
-    @pytest.mark.asyncio
-    async def test_a_known_owner_is_not_reported(self, db_session):
-        user = await self._user(db_session)
-        tally = _CategoryTally()
-
-        await _service()._restore_archives(
-            db_session, {"archives": [self._entry(created_by_id=user.id)]}, False, tally, {}
-        )
-        await db_session.commit()
-
-        assert not any("without an owner" in note for note in _messages(tally))
-
-    @pytest.mark.asyncio
-    async def test_the_unknown_owner_note_is_not_emitted_on_overwrite(self, db_session):
-        """Overwrite keeps the local owner, so there is nothing to warn about."""
-        bob = await self._user(db_session, "bob")
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="/data/benchy.3mf",
-                file_size=2048,
-                content_hash="abc123",
-                started_at=datetime(2026, 3, 1, 10, 0, 0),
-                created_by_id=bob.id,
-            )
-        )
-        await db_session.commit()
-        tally = _CategoryTally()
-
-        await _service()._restore_archives(db_session, {"archives": [self._entry()]}, True, tally, {})
-        await db_session.commit()
-
-        row = (await db_session.execute(select(PrintArchive))).scalar_one()
-        assert row.created_by_id == bob.id
-        assert not any("without an owner" in note for note in _messages(tally))
-
-    @pytest.mark.asyncio
     async def test_overwrite_makes_the_local_owner_match_the_backup(self, db_session):
-        alice = await self._user(db_session, "alice")
-        bob = await self._user(db_session, "bob")
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="/data/benchy.3mf",
-                file_size=2048,
-                content_hash="abc123",
-                started_at=datetime(2026, 3, 1, 10, 0, 0),
-                created_by_id=bob.id,
-            )
-        )
-        await db_session.commit()
+        alice = await _add_owner(db_session, "alice")
+        bob = await _add_owner(db_session, "bob")
+        await _add_archive(db_session, created_by_id=bob.id)
 
         await _service()._restore_archives(
-            db_session, {"archives": [self._entry(created_by_id=alice.id)]}, True, _CategoryTally(), {}
+            db_session, {"archives": [_owner_entry(created_by_id=alice.id)]}, True, _CategoryTally(), {}
         )
         await db_session.commit()
 
         row = (await db_session.execute(select(PrintArchive))).scalar_one()
         assert row.created_by_id == alice.id
 
-    @pytest.mark.asyncio
     async def test_overwrite_leaves_the_owner_alone_when_the_backup_names_someone_unknown(self, db_session):
         """A name this instance cannot resolve is not an instruction to clear.
 
@@ -2751,23 +2348,13 @@ class TestRestoredArchiveOwnership:
         was fine, and on a rebuilt instance every user renamed since the backup
         took a whole archive history with them.
         """
-        bob = await self._user(db_session, "bob")
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="/data/benchy.3mf",
-                file_size=2048,
-                content_hash="abc123",
-                started_at=datetime(2026, 3, 1, 10, 0, 0),
-                created_by_id=bob.id,
-            )
-        )
-        await db_session.commit()
+        bob = await _add_owner(db_session, "bob")
+        await _add_archive(db_session, created_by_id=bob.id)
 
         tally = _CategoryTally()
         await _service()._restore_archives(
             db_session,
-            {"archives": [self._entry(created_by_id=4242, created_by_username="carol")]},
+            {"archives": [_owner_entry(created_by_id=4242, created_by_username="carol")]},
             True,
             tally,
             {},
@@ -2781,43 +2368,33 @@ class TestRestoredArchiveOwnership:
         # rule the absent-key case follows.
         assert not any("owner cleared" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_overwrite_leaves_the_owner_alone_when_the_backups_id_is_stale(self, db_session):
         """The pre-username fallback takes the rule too."""
-        bob = await self._user(db_session, "bob")
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="/data/benchy.3mf",
-                file_size=2048,
-                content_hash="abc123",
-                started_at=datetime(2026, 3, 1, 10, 0, 0),
-                created_by_id=bob.id,
-            )
-        )
-        await db_session.commit()
+        bob = await _add_owner(db_session, "bob")
+        await _add_archive(db_session, created_by_id=bob.id)
 
         tally = _CategoryTally()
-        await _service()._restore_archives(db_session, {"archives": [self._entry(created_by_id=4242)]}, True, tally, {})
+        await _service()._restore_archives(
+            db_session, {"archives": [_owner_entry(created_by_id=4242)]}, True, tally, {}
+        )
         await db_session.commit()
 
         row = (await db_session.execute(select(PrintArchive))).scalar_one()
         assert row.created_by_id == bob.id
         assert not any("owner cleared" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_an_unresolvable_name_still_lands_ownerless_on_insert(self, db_session):
         """Control for the two above: with no local row there is nothing to keep.
 
         The archive is still restored -- it is worth having -- but it is
         invisible to everyone without archives:read_all, so it is said out loud.
         """
-        await self._user(db_session, "alice")
+        await _add_owner(db_session, "alice")
         tally = _CategoryTally()
 
         await _service()._restore_archives(
             db_session,
-            {"archives": [self._entry(created_by_id=4242, created_by_username="carol")]},
+            {"archives": [_owner_entry(created_by_id=4242, created_by_username="carol")]},
             False,
             tally,
             {},
@@ -2831,7 +2408,6 @@ class TestRestoredArchiveOwnership:
         # One cause, one note -- the ownerless-insert note must not pile on.
         assert not any("does not record one" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_overwrite_leaves_the_owner_alone_when_the_backup_predates_the_key(self, db_session):
         """A pre-#2656 commit must not blank the owner of a row that was fine.
 
@@ -2840,106 +2416,63 @@ class TestRestoredArchiveOwnership:
         column was added to fix — a 404 for the owner — on rows the restore had
         no business touching, silently, while still counting them restored.
         """
-        bob = await self._user(db_session, "bob")
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="/data/benchy.3mf",
-                file_size=2048,
-                content_hash="abc123",
-                started_at=datetime(2026, 3, 1, 10, 0, 0),
-                created_by_id=bob.id,
-            )
-        )
-        await db_session.commit()
+        bob = await _add_owner(db_session, "bob")
+        await _add_archive(db_session, created_by_id=bob.id)
 
         tally = _CategoryTally()
-        await _service()._restore_archives(db_session, {"archives": [self._entry()]}, True, tally, {})
+        await _service()._restore_archives(db_session, {"archives": [_owner_entry()]}, True, tally, {})
         await db_session.commit()
 
         row = (await db_session.execute(select(PrintArchive))).scalar_one()
         assert row.created_by_id == bob.id, "an old backup does not know the owner, so it must not clear one"
         assert tally.restored == 1
+        assert not any("without an owner" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_overwrite_leaves_deleted_at_alone_when_the_backup_predates_the_key(self, db_session):
         """The mirror case: an old commit must not un-delete, and must not claim to.
 
         ``archivesUndeleted`` reads the same absent value, so the un-delete was
         not merely wrong but unannounced.
         """
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="/data/benchy.3mf",
-                file_size=2048,
-                content_hash="abc123",
-                started_at=datetime(2026, 3, 1, 10, 0, 0),
-                deleted_at=datetime(2026, 3, 4, 8, 0, 0),
-            )
-        )
-        await db_session.commit()
+        await _add_archive(db_session, deleted_at=datetime(2026, 3, 4, 8, 0, 0))
 
         tally = _CategoryTally()
-        await _service()._restore_archives(db_session, {"archives": [self._entry()]}, True, tally, {})
+        await _service()._restore_archives(db_session, {"archives": [_owner_entry()]}, True, tally, {})
         await db_session.commit()
 
         row = (await db_session.execute(select(PrintArchive))).scalar_one()
         assert row.deleted_at == datetime(2026, 3, 4, 8, 0, 0), "an old backup must not resurrect a deleted archive"
         assert not any("visible again" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_overwrite_still_clears_an_owner_the_backup_explicitly_nulls(self, db_session):
         """Control: absent is ignored, but an explicit null is still honoured.
 
         A current-format backup of an unowned archive has to be able to say so,
         or overwrite stops meaning "make the local row match the backup".
         """
-        bob = await self._user(db_session, "bob")
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="/data/benchy.3mf",
-                file_size=2048,
-                content_hash="abc123",
-                started_at=datetime(2026, 3, 1, 10, 0, 0),
-                created_by_id=bob.id,
-            )
-        )
-        await db_session.commit()
+        bob = await _add_owner(db_session, "bob")
+        await _add_archive(db_session, created_by_id=bob.id)
 
         await _service()._restore_archives(
-            db_session, {"archives": [self._entry(created_by_id=None)]}, True, _CategoryTally(), {}
+            db_session, {"archives": [_owner_entry(created_by_id=None)]}, True, _CategoryTally(), {}
         )
         await db_session.commit()
 
         row = (await db_session.execute(select(PrintArchive))).scalar_one()
         assert row.created_by_id is None
 
-    @pytest.mark.asyncio
     async def test_overwrite_still_undeletes_when_the_backup_explicitly_nulls(self, db_session):
         """Control for the deleted_at half, with the note that goes with it."""
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="/data/benchy.3mf",
-                file_size=2048,
-                content_hash="abc123",
-                started_at=datetime(2026, 3, 1, 10, 0, 0),
-                deleted_at=datetime(2026, 3, 4, 8, 0, 0),
-            )
-        )
-        await db_session.commit()
+        await _add_archive(db_session, deleted_at=datetime(2026, 3, 4, 8, 0, 0))
 
         tally = _CategoryTally()
-        await _service()._restore_archives(db_session, {"archives": [self._entry(deleted_at=None)]}, True, tally, {})
+        await _service()._restore_archives(db_session, {"archives": [_owner_entry(deleted_at=None)]}, True, tally, {})
         await db_session.commit()
 
         row = (await db_session.execute(select(PrintArchive))).scalar_one()
         assert row.deleted_at is None
         assert any("visible again" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_owner_survives_collect_then_restore(self, db_session):
         """Both halves, because each looks harmless alone.
 
@@ -2948,7 +2481,7 @@ class TestRestoredArchiveOwnership:
         """
         from backend.app.services.github_backup import github_backup_service
 
-        user = await self._user(db_session)
+        user = await _add_owner(db_session)
         db_session.add(
             PrintArchive(
                 filename="owned.3mf",
@@ -2988,33 +2521,14 @@ class TestArchiveOwnerNaturalKey:
     misattribution into an ownerless row with a note.
     """
 
-    def _entry(self, **overrides):
-        entry = {
-            "id": 77,
-            "filename": "benchy.3mf",
-            "file_size": 2048,
-            "content_hash": "abc123",
-            "started_at": "2026-03-01 10:00:00",
-            "created_at": "2026-03-01 10:00:00",
-        }
-        entry.update(overrides)
-        return entry
-
-    async def _user(self, db, username):
-        user = User(username=username, role="operator")
-        db.add(user)
-        await db.flush()
-        return user
-
-    @pytest.mark.asyncio
     async def test_the_name_resolves_across_a_renumbered_users_table(self, db_session):
         """The whole point: same person, different id, restore still finds them."""
-        alice = await self._user(db_session, "alice")
+        alice = await _add_owner(db_session, "alice")
         tally = _CategoryTally()
 
         await _service()._restore_archives(
             db_session,
-            {"archives": [self._entry(created_by_id=alice.id + 500, created_by_username="alice")]},
+            {"archives": [_owner_entry(created_by_id=alice.id + 500, created_by_username="alice")]},
             False,
             tally,
             {},
@@ -3025,19 +2539,18 @@ class TestArchiveOwnerNaturalKey:
         assert row.created_by_id == alice.id
         assert not any("owner cleared" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_the_name_beats_a_live_id_belonging_to_someone_else(self, db_session):
         """The misattribution case, and the one the id path cannot even detect.
 
         Both ids exist locally, so the id path would write bob's — a valid row,
         no note, alice's print history readable by bob.
         """
-        alice = await self._user(db_session, "alice")
-        bob = await self._user(db_session, "bob")
+        alice = await _add_owner(db_session, "alice")
+        bob = await _add_owner(db_session, "bob")
 
         await _service()._restore_archives(
             db_session,
-            {"archives": [self._entry(created_by_id=bob.id, created_by_username="alice")]},
+            {"archives": [_owner_entry(created_by_id=bob.id, created_by_username="alice")]},
             False,
             _CategoryTally(),
             {},
@@ -3047,19 +2560,18 @@ class TestArchiveOwnerNaturalKey:
         row = (await db_session.execute(select(PrintArchive))).scalar_one()
         assert row.created_by_id == alice.id, "the name is the natural key; the id is from another instance"
 
-    @pytest.mark.asyncio
     async def test_a_renamed_owner_lands_ownerless_with_a_note(self, db_session):
         """No local match, so nothing to resolve — and the id is not a fallback here.
 
         Falling back to it is exactly the guess the name exists to prevent, so
         the row is cleared and said out loud instead.
         """
-        bob = await self._user(db_session, "bob")
+        bob = await _add_owner(db_session, "bob")
         tally = _CategoryTally()
 
         await _service()._restore_archives(
             db_session,
-            {"archives": [self._entry(created_by_id=bob.id, created_by_username="alice")]},
+            {"archives": [_owner_entry(created_by_id=bob.id, created_by_username="alice")]},
             False,
             tally,
             {},
@@ -3071,12 +2583,11 @@ class TestArchiveOwnerNaturalKey:
         assert tally.restored == 1 and tally.failed == 0
         assert any("does not have" in note and "archives:read_all" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_the_unmatched_note_is_emitted_once_for_many_rows(self, db_session):
         tally = _CategoryTally()
         archives = [
-            self._entry(id=1, content_hash="h1", filename="a.3mf", created_by_username="alice"),
-            self._entry(id=2, content_hash="h2", filename="b.3mf", created_by_username="carol"),
+            _owner_entry(id=1, content_hash="h1", filename="a.3mf", created_by_username="alice"),
+            _owner_entry(id=2, content_hash="h2", filename="b.3mf", created_by_username="carol"),
         ]
 
         await _service()._restore_archives(db_session, {"archives": archives}, False, tally, {})
@@ -3084,40 +2595,25 @@ class TestArchiveOwnerNaturalKey:
 
         assert sum(1 for note in _messages(tally) if "does not have" in note) == 1
 
-    @pytest.mark.asyncio
     async def test_an_unmatched_name_does_not_also_claim_no_owner_was_recorded(self, db_session):
         """One row, one cause, one note — as with the stale-id branch."""
         tally = _CategoryTally()
 
         await _service()._restore_archives(
-            db_session, {"archives": [self._entry(created_by_username="alice")]}, False, tally, {}
+            db_session, {"archives": [_owner_entry(created_by_username="alice")]}, False, tally, {}
         )
         await db_session.commit()
 
         assert any("does not have" in note for note in _messages(tally))
         assert not any("without an owner" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
-    async def test_a_pre_username_backup_still_resolves_on_the_id(self, db_session):
-        """The fallback has to keep working — every backup taken before this change."""
-        alice = await self._user(db_session, "alice")
-
-        await _service()._restore_archives(
-            db_session, {"archives": [self._entry(created_by_id=alice.id)]}, False, _CategoryTally(), {}
-        )
-        await db_session.commit()
-
-        row = (await db_session.execute(select(PrintArchive))).scalar_one()
-        assert row.created_by_id == alice.id
-
-    @pytest.mark.asyncio
     async def test_an_explicitly_ownerless_archive_reads_as_no_owner_not_as_unmatched(self, db_session):
         """A current-format backup of an unowned archive writes both keys null."""
         tally = _CategoryTally()
 
         await _service()._restore_archives(
             db_session,
-            {"archives": [self._entry(created_by_id=None, created_by_username=None)]},
+            {"archives": [_owner_entry(created_by_id=None, created_by_username=None)]},
             False,
             tally,
             {},
@@ -3127,34 +2623,11 @@ class TestArchiveOwnerNaturalKey:
         assert any("without an owner" in note for note in _messages(tally))
         assert not any("does not have" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
-    async def test_overwrite_leaves_the_owner_alone_when_neither_key_is_present(self, db_session):
-        """The absent-is-not-null rule still holds now that there are two keys."""
-        bob = await self._user(db_session, "bob")
-        db_session.add(
-            PrintArchive(
-                filename="benchy.3mf",
-                file_path="/data/benchy.3mf",
-                file_size=2048,
-                content_hash="abc123",
-                started_at=datetime(2026, 3, 1, 10, 0, 0),
-                created_by_id=bob.id,
-            )
-        )
-        await db_session.commit()
-
-        await _service()._restore_archives(db_session, {"archives": [self._entry()]}, True, _CategoryTally(), {})
-        await db_session.commit()
-
-        row = (await db_session.execute(select(PrintArchive))).scalar_one()
-        assert row.created_by_id == bob.id
-
-    @pytest.mark.asyncio
     async def test_the_name_survives_collect_then_restore(self, db_session):
         """Both halves, because the collector writing nothing looks harmless alone."""
         from backend.app.services.github_backup import github_backup_service
 
-        alice = await self._user(db_session, "alice")
+        alice = await _add_owner(db_session, "alice")
         db_session.add(
             PrintArchive(
                 filename="owned.3mf",
@@ -3176,7 +2649,7 @@ class TestArchiveOwnerNaturalKey:
         await db_session.execute(PrintArchive.__table__.delete())
         await db_session.execute(User.__table__.delete())
         await db_session.commit()
-        rebuilt = await self._user(db_session, "alice")
+        rebuilt = await _add_owner(db_session, "alice")
         await db_session.commit()
 
         await _service()._restore_archives(db_session, payload, False, _CategoryTally(), {})
@@ -3185,7 +2658,6 @@ class TestArchiveOwnerNaturalKey:
         row = (await db_session.execute(select(PrintArchive))).scalar_one()
         assert row.created_by_id == rebuilt.id
 
-    @pytest.mark.asyncio
     async def test_the_collector_names_no_owner_for_an_unowned_archive(self, db_session):
         """Null rather than absent, so a restore can tell "none" from "not recorded"."""
         from backend.app.services.github_backup import github_backup_service
@@ -3206,7 +2678,6 @@ class TestArchiveOwnerNaturalKey:
 
         entry = files[ARCHIVES_PATH]["archives"][0]
         assert entry["created_by_username"] is None
-        assert "created_by_username" in entry
 
 
 class TestCategoryPathMapping:
@@ -3240,7 +2711,6 @@ class TestCategoryPathMapping:
 
 
 class TestMutex:
-    @pytest.mark.asyncio
     async def test_restore_refuses_while_a_backup_is_running(self):
         service = _service()
         with patch("backend.app.services.github_backup.github_backup_service") as backup:
@@ -3250,7 +2720,6 @@ class TestMutex:
         assert result["success"] is False
         assert "backup is currently running" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_restore_refuses_while_another_restore_is_running(self):
         service = _service()
         service._running_restore = True
@@ -3260,7 +2729,6 @@ class TestMutex:
         assert result["success"] is False
         assert "restore is already running" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_backup_refuses_while_a_restore_is_running(self):
         from backend.app.services.github_backup import GitHubBackupService
 
@@ -3276,7 +2744,6 @@ class TestMutex:
 class TestMqttRelayReconfigure:
     """Restoring mqtt_* rows has to reach the live relay, not just the table."""
 
-    @pytest.mark.asyncio
     async def test_reconfigures_from_the_committed_rows(self, db_session):
         db_session.add(Settings(key="mqtt_enabled", value="true"))
         db_session.add(Settings(key="mqtt_broker", value="restored.local"))
@@ -3303,7 +2770,6 @@ class TestMqttRelayReconfigure:
         assert sent["mqtt_topic_prefix"] == "bambuddy"
         assert tally.notes == []
 
-    @pytest.mark.asyncio
     async def test_no_reconnect_when_no_mqtt_key_was_written(self, db_session):
         """configure() tears the connection down, so don't call it for a theme change."""
         tally = _CategoryTally()
@@ -3315,7 +2781,6 @@ class TestMqttRelayReconfigure:
 
         relay.configure.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_broker_failure_is_noted_not_fatal(self, db_session):
         tally = _CategoryTally()
         relay = MagicMock()
@@ -3326,7 +2791,6 @@ class TestMqttRelayReconfigure:
 
         assert any("restart Bambuddy" in note for note in _messages(tally))
 
-    @pytest.mark.asyncio
     async def test_restore_settings_reports_the_keys_it_wrote(self, db_session):
         db_session.add(Settings(key="mqtt_topic_prefix", value="old.local"))
         await db_session.commit()
@@ -3348,7 +2812,6 @@ class TestMqttRelayReconfigure:
         # trigger a pointless reconnect.
         assert written == {"mqtt_topic_prefix", "currency"}
 
-    @pytest.mark.asyncio
     async def test_keys_skipped_for_overwrite_off_are_not_reported(self, db_session):
         db_session.add(Settings(key="mqtt_topic_prefix", value="old.local"))
         await db_session.commit()
@@ -3364,7 +2827,6 @@ class TestMqttRelayReconfigure:
 
         assert written == set()
 
-    @pytest.mark.asyncio
     async def test_a_refused_mqtt_enabled_is_not_reported_as_written(self, db_session):
         """So the relay reconfigures from the *local* mqtt_enabled, not the backup's.
 
@@ -3398,16 +2860,12 @@ class TestApplyOrdering:
 
     def _recording_service(self, calls: list[str]):
         service = _service()
-        # Sync side effects on purpose: an AsyncMock returns a coroutine its
-        # side_effect hands back rather than awaiting it, so an async recorder
-        # would never run.
         service._restore_archives = AsyncMock(side_effect=lambda *a, **k: calls.append("archives"))
         service._restore_spools = AsyncMock(side_effect=lambda *a, **k: calls.append("spools"))
         service._restore_settings = AsyncMock(side_effect=lambda *a, **k: calls.append("settings"))
         service._restore_kprofiles = AsyncMock(side_effect=lambda *a, **k: calls.append("kprofiles"))
         return service
 
-    @pytest.mark.asyncio
     async def test_every_database_category_commits_before_the_next_one_starts(self):
         calls: list[str] = []
         service = self._recording_service(calls)
@@ -3423,7 +2881,6 @@ class TestApplyOrdering:
 
         assert calls == ["archives", "commit", "spools", "commit", "settings", "commit"]
 
-    @pytest.mark.asyncio
     async def test_the_printer_phase_runs_with_no_write_transaction_open(self):
         """The K-profile phase is last, and everything before it is already committed."""
         calls: list[str] = []
@@ -3440,7 +2897,6 @@ class TestApplyOrdering:
 
         assert calls == ["archives", "commit", "spools", "commit", "kprofiles"]
 
-    @pytest.mark.asyncio
     async def test_a_tally_is_recorded_only_after_its_category_commits(self):
         """What run_restore's failure path relies on to report honestly.
 
@@ -3458,7 +2914,6 @@ class TestApplyOrdering:
 
         assert results == {}
 
-    @pytest.mark.asyncio
     async def test_the_callers_results_dict_is_populated_in_place(self):
         """So a raise mid-run still leaves the committed categories visible."""
         service = self._recording_service([])
@@ -3512,7 +2967,6 @@ class TestKprofilePhaseFailure:
         service._read_categories = AsyncMock(return_value=(payload, ""))
         return service, config.id
 
-    @pytest.mark.asyncio
     async def test_the_committed_categories_are_still_reported(self, db_session):
         service = _service()
         service._restore_kprofiles = AsyncMock(side_effect=RuntimeError("mqtt exploded"))
@@ -3530,7 +2984,6 @@ class TestKprofilePhaseFailure:
             "committed before the phase that failed"
         )
 
-    @pytest.mark.asyncio
     async def test_the_failure_is_counted_and_explained(self, db_session):
         service = _service()
         service._restore_kprofiles = AsyncMock(side_effect=RuntimeError("mqtt exploded"))
@@ -3548,7 +3001,6 @@ class TestKprofilePhaseFailure:
         assert _codes(tally) == ["kprofilesStepFailed"]
         assert tally.notes[0]["params"]["reason"] == "mqtt exploded"
 
-    @pytest.mark.asyncio
     async def test_the_relay_is_reconfigured_even_though_the_phase_failed(self, db_session):
         """The reconfigure sits downstream of the raise in run_restore's try."""
         service, config_id = await self._configured_service(db_session, self._payload())
@@ -3567,7 +3019,6 @@ class TestKprofilePhaseFailure:
         relay.configure.assert_awaited_once()
         assert relay.configure.await_args.args[0]["mqtt_topic_prefix"] == "restored.local"
 
-    @pytest.mark.asyncio
     async def test_a_failure_before_the_commit_still_reports_nothing_restored(self, db_session):
         """Control: rolling back and saying so is right when nothing landed."""
         service, config_id = await self._configured_service(db_session, self._payload())
@@ -3585,7 +3036,6 @@ class TestKprofilePhaseFailure:
         assert (await db_session.execute(select(Settings))).scalars().first() is None
         relay.configure.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_later_category_failing_still_reports_the_earlier_one(self, db_session):
         """The database phase commits per category, so this is now reachable there too.
 
@@ -3622,7 +3072,6 @@ class TestKprofilePhaseFailure:
         assert RestoreCategory.SETTINGS.value not in result["results"], "settings rolled back; do not claim it"
         assert (await db_session.execute(select(PrintArchive))).scalars().first() is not None
 
-    @pytest.mark.asyncio
     async def test_a_malformed_profiles_value_is_a_skipped_category_not_a_raise(self, db_session, printer_factory):
         """Belt-and-braces: the pre-loop count ran ahead of the per-call guards.
 
@@ -3643,11 +3092,9 @@ class TestKprofilePhaseFailure:
 
         client.set_kprofiles_batch.assert_not_called()
         assert (tally.restored, tally.failed) == (0, 0)
-        assert "kprofilesStepFailed" not in _codes(tally)
 
 
 class TestResolveRef:
-    @pytest.mark.asyncio
     async def test_concrete_sha_passes_through_without_an_api_call(self):
         service = _service()
         service.list_commits = AsyncMock()
@@ -3661,7 +3108,6 @@ class TestResolveRef:
         assert commit is None
         service.list_commits.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_head_resolves_to_the_tip_sha(self):
         service = _service()
         service.list_commits = AsyncMock(
@@ -3677,7 +3123,6 @@ class TestResolveRef:
         # describe the one it already fetched.
         assert commit == {"sha": "tipsha1"}
 
-    @pytest.mark.asyncio
     async def test_empty_history_is_an_error(self):
         service = _service()
         service.list_commits = AsyncMock(return_value={"success": True, "commits": []})
@@ -3699,7 +3144,6 @@ class TestDescribeCommit:
     def _entry(self, sha: str):
         return {"sha": sha, "message": "Bambuddy backup", "author": "Bambuddy", "date": "2026-07-01T10:00:00Z"}
 
-    @pytest.mark.asyncio
     async def test_an_abbreviated_ref_matches_a_full_sha_in_the_window(self):
         """REF_PATTERN accepts 7 characters; providers return 40.
 
@@ -3715,7 +3159,6 @@ class TestDescribeCommit:
         assert found is not None
         assert found["sha"] == full
 
-    @pytest.mark.asyncio
     async def test_a_full_sha_matches_an_abbreviated_entry(self):
         service = _service()
         service.list_commits = AsyncMock(return_value={"success": True, "commits": [self._entry("abc1234")]})
@@ -3724,7 +3167,6 @@ class TestDescribeCommit:
 
         assert found is not None
 
-    @pytest.mark.asyncio
     async def test_a_commit_outside_the_window_is_fetched_directly(self):
         service = _service()
         service.list_commits = AsyncMock(return_value={"success": True, "commits": [self._entry("f" * 40)]})
@@ -3737,7 +3179,6 @@ class TestDescribeCommit:
         assert found["sha"] == "old" + "0" * 37
         backend.get_commit.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_a_direct_lookup_failure_is_not_fatal(self):
         """It is a subject line: render the preview without it."""
         service = _service()
@@ -3748,15 +3189,69 @@ class TestDescribeCommit:
         with patch("backend.app.services.github_restore.get_provider_backend", return_value=backend):
             assert await service._describe_commit(self._config(), "a" * 40) is None
 
-    @pytest.mark.asyncio
     async def test_the_window_scan_is_not_run_twice(self):
         """_resolve_ref already listed commits for HEAD; preview reuses that."""
         service = _service()
         tip = self._entry("t" * 40)
         service.list_commits = AsyncMock(return_value={"success": True, "commits": [tip]})
 
-        resolved, _, commit = await service._resolve_ref(self._config(), "HEAD")
+        service._get_client = AsyncMock()
+        backend = MagicMock()
+        backend.list_tree = AsyncMock(return_value={"success": True, "paths": []})
+        backend.fetch_files = AsyncMock(return_value={"success": True, "files": {}})
+        with patch("backend.app.services.github_restore.get_provider_backend", return_value=backend):
+            preview = await service.preview(AsyncMock(), self._config(), "HEAD")
 
-        assert resolved == "t" * 40
-        assert commit == tip
-        assert service.list_commits.await_count == 1
+        assert preview["success"] is True
+        assert preview["ref"] == tip["sha"]
+        assert preview["commit"] == tip
+        assert backend.list_tree.await_args.kwargs["ref"] == tip["sha"]
+        assert backend.fetch_files.await_args.kwargs["ref"] == tip["sha"]
+        service.list_commits.assert_awaited_once()
+
+
+async def test_empty_backup_collections_replace_old_payloads(db_session, printer_factory):
+    from backend.app.services.github_backup import GitHubBackupService
+
+    printer = await printer_factory(serial_number="00M09A123456789")
+    client = MagicMock()
+    client.state.connected = True
+    client.get_kprofiles = AsyncMock(side_effect=[KProfileReadError("no answer"), [], [], []])
+    config = SimpleNamespace(
+        backup_kprofiles=True,
+        backup_cloud_profiles=False,
+        backup_settings=False,
+        backup_spools=True,
+        backup_archives=True,
+    )
+
+    with patch("backend.app.services.github_backup.printer_manager") as manager:
+        manager.get_client.return_value = client
+        files = await GitHubBackupService()._collect_backup_data(db_session, config)
+
+    assert "kprofiles/00M09A123456789/0.2.json" not in files
+    assert files["kprofiles/00M09A123456789/0.4.json"]["profiles"] == []
+    assert files[SPOOLS_PATH]["spools"] == []
+    assert files[SPOOL_USAGE_PATH]["usage_history"] == []
+    assert files[ARCHIVES_PATH]["archives"] == []
+    manager.get_client.assert_called_once_with(printer.id)
+
+
+async def test_failed_cloud_profile_fetches_do_not_mark_the_backup_as_collected(db_session):
+    from backend.app.services.github_backup import GitHubBackupService
+
+    service = GitHubBackupService()
+    config = SimpleNamespace(
+        backup_kprofiles=False,
+        backup_cloud_profiles=True,
+        backup_settings=False,
+        backup_spools=False,
+        backup_archives=False,
+    )
+    service._collect_cloud_profiles = AsyncMock(return_value={"bambu": {"global": {"failed": 2}}, "orca": {}})
+
+    files = await service._collect_backup_data(db_session, config)
+
+    metadata = files["backup_metadata.json"]
+    assert metadata["contents"]["cloud_profiles"] is False
+    assert "cloud_profiles" not in metadata

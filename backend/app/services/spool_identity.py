@@ -36,9 +36,7 @@ def spool_tray_type(
     type (``type_override``) wins when there is one; a support material keeps
     the slicer's suffix (#2902, #3559).
     """
-    tray_type = printer_filament_type(material)
-    if type_override:
-        tray_type = printer_filament_type(type_override)
+    tray_type = printer_filament_type(type_override or material)
     return support_filament_type(tray_type, tray_info_idx, name_hint)
 
 

@@ -96,7 +96,6 @@ async def spoolman_settings(db_session: AsyncSession):
 def mock_spoolman_client():
     client = MagicMock()
     client.base_url = "http://localhost:7912"
-    client.health_check = AsyncMock(return_value=True)
     client.get_spool = AsyncMock(return_value=SAMPLE_SPOOLMAN_SPOOL)
     client.get_all_spools = AsyncMock(return_value=[SAMPLE_SPOOLMAN_SPOOL])
     client.get_distinct_locations = AsyncMock(return_value=[])
@@ -131,7 +130,6 @@ def test_supplier_relationships_use_the_default_loader():
 
 
 class TestSupplierCrud:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_and_list(self, async_client: AsyncClient):
         resp = await async_client.post(
@@ -147,7 +145,6 @@ class TestSupplierCrud:
         assert listing.status_code == 200
         assert [s["name"] for s in listing.json()] == ["Filament24"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update(self, async_client: AsyncClient, supplier_factory):
         supplier = await supplier_factory(name="Old Name")
@@ -155,7 +152,6 @@ class TestSupplierCrud:
         assert resp.status_code == 200
         assert resp.json()["name"] == "New Name"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_unreferenced(self, async_client: AsyncClient, supplier_factory):
         supplier = await supplier_factory()
@@ -163,7 +159,6 @@ class TestSupplierCrud:
         assert resp.status_code == 200
         assert (await async_client.get("/api/v1/inventory/suppliers")).json() == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_referenced_is_refused(
         self, async_client: AsyncClient, supplier_factory, spool_factory, db_session: AsyncSession
@@ -177,16 +172,13 @@ class TestSupplierCrud:
         assert resp.status_code == 409
         assert "cannot be deleted" in resp.json()["detail"]
 
-        # The listing surfaces the usage count behind the refusal.
         listing = await async_client.get("/api/v1/inventory/suppliers")
         assert listing.json()[0]["spool_count"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_refused_for_spoolman_only_reference(
         self, async_client: AsyncClient, supplier_factory, db_session: AsyncSession
     ):
-        """A supplier used only by Spoolman-mode assignments is still protected."""
         supplier = await supplier_factory()
         db_session.add(SpoolmanSpoolSupplier(spoolman_spool_id=7, supplier_id=supplier.id))
         await db_session.commit()
@@ -195,7 +187,6 @@ class TestSupplierCrud:
         assert resp.status_code == 409
         assert (await async_client.get("/api/v1/inventory/suppliers")).json()[0]["spool_count"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_reads_case_insensitively(self, async_client: AsyncClient, supplier_factory):
         """Ordered on the folded name, so "extrudr" sits between "Bambu Store"
@@ -205,7 +196,6 @@ class TestSupplierCrud:
         listing = (await async_client.get("/api/v1/inventory/suppliers")).json()
         assert [s["name"] for s in listing] == ["Bambu Store", "extrudr", "Zultrat"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_padded_name_at_the_cap_is_measured_after_trimming(
         self, async_client: AsyncClient, supplier_factory
@@ -222,7 +212,6 @@ class TestSupplierCrud:
         assert resp.status_code == 200
         assert resp.json()["name"] == "T" * 200
 
-        # A name that really is too long is still refused.
         resp = await async_client.post("/api/v1/inventory/suppliers", json={"name": "U" * 201})
         assert resp.status_code == 422
 
@@ -232,7 +221,6 @@ class TestSupplierNameUniqueness:
     against them and a rename re-points every assignment, so two rows with
     the same name silently send an import to the wrong supplier."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_duplicate_name_is_refused(self, async_client: AsyncClient):
         assert (await async_client.post("/api/v1/inventory/suppliers", json={"name": "Extrudr"})).status_code == 201
@@ -241,7 +229,6 @@ class TestSupplierNameUniqueness:
         assert resp.json()["detail"] == DUPLICATE_SUPPLIER_NAME
         assert len((await async_client.get("/api/v1/inventory/suppliers")).json()) == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_duplicate_is_case_and_whitespace_insensitive(self, async_client: AsyncClient):
         """The CSV map is keyed on the trimmed lower-cased name, so a case
@@ -250,7 +237,6 @@ class TestSupplierNameUniqueness:
         resp = await async_client.post("/api/v1/inventory/suppliers", json={"name": "  eXtRuDr "})
         assert resp.status_code == 409
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_duplicate_is_refused_for_non_ascii_names(self, async_client: AsyncClient):
         """The fold has to be the Python one to be worth anything here.
@@ -267,7 +253,6 @@ class TestSupplierNameUniqueness:
         assert resp.json()["detail"] == DUPLICATE_SUPPLIER_NAME
         assert len((await async_client.get("/api/v1/inventory/suppliers")).json()) == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rename_onto_an_existing_name_is_refused(self, async_client: AsyncClient, supplier_factory):
         a = await supplier_factory(name="Extrudr")
@@ -279,14 +264,12 @@ class TestSupplierNameUniqueness:
             await async_client.patch(f"/api/v1/inventory/suppliers/{a.id}", json={"name": "Extrudr"})
         ).status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_name_is_trimmed_on_write(self, async_client: AsyncClient):
         resp = await async_client.post("/api/v1/inventory/suppliers", json={"name": "  Extrudr  "})
         assert resp.status_code == 201
         assert resp.json()["name"] == "Extrudr"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_explicit_null_name_is_a_validation_error(self, async_client: AsyncClient, supplier_factory):
         """422, not the 500 a NOT NULL violation used to produce."""
@@ -294,7 +277,6 @@ class TestSupplierNameUniqueness:
         resp = await async_client.patch(f"/api/v1/inventory/suppliers/{supplier.id}", json={"name": None})
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_csv_separator_in_name_is_refused(self, async_client: AsyncClient):
         """A ';' in the name would split into unknown names on CSV import and
@@ -304,7 +286,6 @@ class TestSupplierNameUniqueness:
 
 
 class TestSpoolSupplierAssignments:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_replace_all_and_embed_in_spool_response(
         self, async_client: AsyncClient, supplier_factory, spool_factory
@@ -330,7 +311,6 @@ class TestSpoolSupplierAssignments:
         assert {row["supplier_name"] for row in body} == {"Supplier A", "Supplier B"}
         assert [row["is_purchase_source"] for row in sorted(body, key=lambda r: r["supplier_id"])] == [True, False]
 
-        # Embedded in the inventory listing.
         listing = await async_client.get("/api/v1/inventory/spools")
         spool_row = next(s for s in listing.json() if s["id"] == spool.id)
         assert {row["supplier_name"] for row in spool_row["suppliers"]} == {"Supplier A", "Supplier B"}
@@ -343,7 +323,6 @@ class TestSpoolSupplierAssignments:
         assert resp.status_code == 200
         assert [row["supplier_name"] for row in resp.json()] == ["Supplier B"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_two_purchase_sources_are_refused(self, async_client: AsyncClient, supplier_factory, spool_factory):
         a = await supplier_factory()
@@ -359,7 +338,6 @@ class TestSpoolSupplierAssignments:
         )
         assert resp.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unknown_supplier_is_refused(self, async_client: AsyncClient, spool_factory):
         spool = await spool_factory()
@@ -369,7 +347,6 @@ class TestSpoolSupplierAssignments:
         )
         assert resp.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_duplicate_supplier_is_refused(self, async_client: AsyncClient, supplier_factory, spool_factory):
         a = await supplier_factory()
@@ -384,7 +361,6 @@ class TestSpoolSupplierAssignments:
 class TestSpoolmanSupplierAssignments:
     """Spoolman parity (#2988): same endpoints, same shape, twin table."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_replace_all_and_embed(
         self, async_client: AsyncClient, supplier_factory, spoolman_settings, mock_spoolman_client
@@ -407,7 +383,6 @@ class TestSpoolmanSupplierAssignments:
         assert body[0]["supplier_name"] == "Supplier A"
         assert body[0]["quoted_price_per_kg"] == 19.99
 
-        # Same rows via GET, embedded in the single-spool and list responses.
         assert (await async_client.get("/api/v1/spoolman/inventory/spools/7/suppliers")).json() == body
         single = await async_client.get("/api/v1/spoolman/inventory/spools/7")
         assert [row["supplier_name"] for row in single.json()["suppliers"]] == ["Supplier A"]
@@ -415,7 +390,6 @@ class TestSpoolmanSupplierAssignments:
         spool_row = next(s for s in listing.json() if s["id"] == 7)
         assert [row["supplier_name"] for row in spool_row["suppliers"]] == ["Supplier A"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_validation_matches_builtin_inventory(
         self, async_client: AsyncClient, supplier_factory, spoolman_settings, mock_spoolman_client
@@ -437,7 +411,6 @@ class TestSpoolmanSupplierAssignments:
 
 
 class TestSupplierInheritance:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_new_spool_of_same_product_inherits_sources(
         self, async_client: AsyncClient, supplier_factory, spool_factory, db_session: AsyncSession
@@ -467,7 +440,6 @@ class TestSupplierInheritance:
         # Where THIS spool was bought is unknown — never inherited.
         assert suppliers[0]["is_purchase_source"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_different_product_inherits_nothing(
         self, async_client: AsyncClient, supplier_factory, spool_factory, db_session: AsyncSession
@@ -484,7 +456,6 @@ class TestSupplierInheritance:
         assert resp.status_code == 200
         assert resp.json()["suppliers"] == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_create_gives_every_copy_its_own_links(
         self, async_client: AsyncClient, supplier_factory, spool_factory, db_session: AsyncSession
@@ -510,14 +481,10 @@ class TestSupplierInheritance:
             assert row["suppliers"][0]["supplier_article_number"] == "A-100"
             assert row["suppliers"][0]["is_purchase_source"] is False
 
-        # Own rows, not shared ones.
         assert len({row["suppliers"][0]["id"] for row in created}) == 3
 
 
 class TestSupplierLifecycle:
-    """What happens to assignments when the spool they hang on goes away."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleting_a_spool_frees_its_supplier(
         self, async_client: AsyncClient, supplier_factory, spool_factory, db_session: AsyncSession
@@ -535,7 +502,6 @@ class TestSupplierLifecycle:
         assert (await async_client.get("/api/v1/inventory/suppliers")).json()[0]["spool_count"] == 0
         assert (await async_client.delete(f"/api/v1/inventory/suppliers/{supplier.id}")).status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleting_a_spoolman_spool_drops_the_twin_rows(
         self, async_client: AsyncClient, supplier_factory, spoolman_settings, mock_spoolman_client, db_session
@@ -560,7 +526,6 @@ class TestSupplierLifecycle:
         assert (await async_client.get("/api/v1/inventory/suppliers")).json()[0]["spool_count"] == 0
         assert (await async_client.delete(f"/api/v1/inventory/suppliers/{supplier.id}")).status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_delete_drops_the_twin_rows_too(
         self, async_client: AsyncClient, supplier_factory, spoolman_settings, mock_spoolman_client, db_session
@@ -581,7 +546,6 @@ class TestSupplierLifecycle:
         assert (await async_client.get("/api/v1/inventory/suppliers")).json()[0]["spool_count"] == 0
         assert (await async_client.delete(f"/api/v1/inventory/suppliers/{supplier.id}")).status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_reconciles_a_spool_deleted_in_spoolman_itself(
         self, async_client: AsyncClient, supplier_factory, spoolman_settings, mock_spoolman_client, db_session
@@ -597,14 +561,12 @@ class TestSupplierLifecycle:
         ).status_code == 200
         assert (await async_client.delete(f"/api/v1/inventory/suppliers/{supplier.id}")).status_code == 409
 
-        # Spool 7 disappears from Spoolman without Bambuddy doing anything.
         mock_spoolman_client.get_all_spools = AsyncMock(return_value=[])
 
         assert (await async_client.delete(f"/api/v1/inventory/suppliers/{supplier.id}")).status_code == 200
         rows = await db_session.execute(select(SpoolmanSpoolSupplier))
         assert rows.scalars().all() == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reconcile_keeps_assignments_of_an_archived_spool(
         self, async_client: AsyncClient, supplier_factory, spoolman_settings, mock_spoolman_client
@@ -624,7 +586,6 @@ class TestSupplierLifecycle:
 
         assert (await async_client.delete(f"/api/v1/inventory/suppliers/{supplier.id}")).status_code == 409
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reconcile_keeps_the_rows_when_spoolman_is_unreachable(
         self, async_client: AsyncClient, supplier_factory, spoolman_settings, mock_spoolman_client, db_session
@@ -643,7 +604,6 @@ class TestSupplierLifecycle:
 
 
 class TestSupplierStats:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_groups_by_purchase_source(
         self, async_client: AsyncClient, supplier_factory, spool_factory, db_session: AsyncSession
@@ -676,7 +636,6 @@ class TestSupplierStats:
         # never from quoted_price_per_kg.
         assert rows[0]["cost"] == pytest.approx(3.0)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_usage_half_honours_the_date_window(
         self, async_client: AsyncClient, supplier_factory, spool_factory, db_session: AsyncSession
@@ -719,11 +678,9 @@ class TestSupplierStats:
         windowed = (await async_client.get(f"/api/v1/inventory/stats/suppliers?date_from={date_from}")).json()
         assert windowed[0]["consumed_g"] == pytest.approx(200)
         assert windowed[0]["cost"] == pytest.approx(4.0)
-        # Stock is not windowed.
         assert windowed[0]["spool_count"] == 1
         assert windowed[0]["remaining_g"] == pytest.approx(700)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_over_consumed_spool_counts_as_empty_not_negative(
         self, async_client: AsyncClient, supplier_factory, spool_factory, db_session: AsyncSession
@@ -746,7 +703,6 @@ class TestSupplierStats:
         assert rows[0]["spool_count"] == 2
         assert rows[0]["remaining_g"] == pytest.approx(1000)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_equal_consumption_falls_back_to_the_name(
         self, async_client: AsyncClient, supplier_factory, spool_factory, db_session: AsyncSession
@@ -773,7 +729,6 @@ class TestSupplierStats:
 
 
 class TestSupplierCsv:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_export_carries_both_columns(
         self, async_client: AsyncClient, supplier_factory, spool_factory, db_session: AsyncSession
@@ -798,7 +753,6 @@ class TestSupplierCsv:
         assert "Supplier A; Supplier B" in row
         assert row.split(",")[columns.index("purchase_supplier")].strip('"') == "Supplier A"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_import_matches_by_name_and_creates_nothing(
         self, async_client: AsyncClient, supplier_factory, db_session: AsyncSession
@@ -840,7 +794,6 @@ class TestSupplierCsv:
         suppliers = (await async_client.get("/api/v1/inventory/suppliers")).json()
         assert {s["name"] for s in suppliers} == {"Supplier A", "Supplier B"}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_round_trip_preserves_assignments(
         self, async_client: AsyncClient, supplier_factory, spool_factory, db_session: AsyncSession
@@ -881,7 +834,6 @@ class TestFromSlotInheritance:
         status.raw_data = {"ams": {"ams": [{"id": ams_id, "tray": [{"id": tray_id, **tray}]}]}}
         return status
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_from_slot_response_carries_inherited_suppliers(
         self,
@@ -920,7 +872,5 @@ class TestFromSlotInheritance:
         assert body["suppliers"][0]["supplier_article_number"] == "A-100"
         assert body["suppliers"][0]["is_purchase_source"] is False
 
-        # The row was always written — the defect was the response reading a
-        # stale collection off the identity-mapped instance.
         rows = await db_session.execute(select(SpoolSupplier).where(SpoolSupplier.spool_id == body["id"]))
         assert [row.supplier_id for row in rows.scalars().all()] == [supplier.id]

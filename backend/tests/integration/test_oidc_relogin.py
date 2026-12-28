@@ -10,7 +10,6 @@ auto_create_users and produce a fresh user — instead of redirecting to
 
 from __future__ import annotations
 
-import base64
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
@@ -18,8 +17,6 @@ from unittest.mock import patch
 
 import jwt as pyjwt
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,70 +24,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.models.auth_ephemeral import AuthEphemeralToken
 from backend.app.models.oidc_provider import UserOIDCLink
 from backend.app.models.user import User
-
-
-def _make_rsa_key():
-    """Throwaway RSA + JWKS for the mocked IdP."""
-    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    pem = priv.private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.TraditionalOpenSSL,
-        serialization.NoEncryption(),
-    )
-    pub = priv.public_key().public_numbers()
-
-    def _b64url(n: int, length: int) -> str:
-        return base64.urlsafe_b64encode(n.to_bytes(length, "big")).rstrip(b"=").decode()
-
-    jwks = {
-        "keys": [
-            {
-                "kty": "RSA",
-                "use": "sig",
-                "alg": "RS256",
-                "kid": "test-kid-1",
-                "n": _b64url(pub.n, 256),
-                "e": _b64url(pub.e, 3),
-            }
-        ]
-    }
-    return pem, jwks
-
-
-class _MockResp:
-    def __init__(self, data):
-        self._data = data
-        self.status_code = 200
-        self.is_success = True
-        self.text = str(data)
-
-    def json(self):
-        return self._data
-
-    def raise_for_status(self):
-        pass
-
-
-def _mock_httpx_factory(discovery_doc, jwks_data, token_response):
-    class _MockHttpxClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            pass
-
-        async def get(self, url, **kwargs):
-            if "jwks" in url:
-                return _MockResp(jwks_data)
-            return _MockResp(discovery_doc)
-
-        async def post(self, url, **kwargs):
-            return _MockResp(token_response)
-
-    return _MockHttpxClient
+from backend.tests.integration.test_mfa_api import _make_test_rsa_key, _setup_and_login
+from backend.tests.integration.test_oidc_group_sync_routes import _mock_oidc_httpx
 
 
 async def _trigger_oidc_callback(
@@ -153,7 +88,7 @@ async def _trigger_oidc_callback(
 
     with patch(
         "backend.app.api.routes.mfa.httpx.AsyncClient",
-        _mock_httpx_factory(discovery, jwks_data, token_response),
+        _mock_oidc_httpx(discovery_doc=discovery, jwks_data=jwks_data, token_response=token_response),
     ):
         callback_resp = await async_client.get(
             f"/api/v1/auth/oidc/callback?code=test-code&state={state}",
@@ -176,7 +111,6 @@ async def _trigger_oidc_callback(
 class TestOidcReloginAfterDelete:
     """Issue #1285: SSO user must be recreatable after admin deletion."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_relogin_after_delete_recreates_user_via_auto_create(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -187,26 +121,14 @@ class TestOidcReloginAfterDelete:
         the orphan link, fails to load the now-deleted user, and redirects to
         ``account_inactive`` — never reaching auto_create_users.
         """
-        private_pem, jwks = _make_rsa_key()
+        private_pem, jwks = _make_test_rsa_key()
         issuer = "https://idp.relogin-test.example.com"
         client_id = "relogin-test-client"
         sub = "oidc-sub-relogin-1285"
         email = "relogin@example.com"
 
         # Admin setup + create OIDC provider
-        await async_client.post(
-            "/api/v1/auth/setup",
-            json={
-                "auth_enabled": True,
-                "admin_username": "reloginadm",
-                "admin_password": "AdminPass1!",
-            },
-        )
-        login_resp = await async_client.post(
-            "/api/v1/auth/login",
-            json={"username": "reloginadm", "password": "AdminPass1!"},
-        )
-        admin_token = login_resp.json()["access_token"]
+        admin_token = await _setup_and_login(async_client, "reloginadm", "AdminPass1!")
         headers = {"Authorization": f"Bearer {admin_token}"}
 
         create_resp = await async_client.post(
@@ -247,7 +169,6 @@ class TestOidcReloginAfterDelete:
         first_link_row = await db_session.execute(select(UserOIDCLink).where(UserOIDCLink.provider_user_id == sub))
         assert first_link_row.scalar_one().user_id == first_user_id
 
-        # ── Admin deletes the user ──
         del_resp = await async_client.delete(
             f"/api/v1/users/{first_user_id}",
             headers=headers,
@@ -294,6 +215,5 @@ class TestOidcReloginAfterDelete:
             f"than the deleted original ({first_user_created_at}) — bug regression"
         )
 
-        # And a fresh link for the new user
         link_after = await db_session.execute(select(UserOIDCLink).where(UserOIDCLink.provider_user_id == sub))
         assert link_after.scalar_one().user_id == second_user.id

@@ -16,7 +16,6 @@ pytestmark = pytest.mark.skipif(conftest.TEST_PG_URL is None, reason="the Postgr
 
 async def _reset(test_engine):
     async with test_engine.begin() as conn:
-        await conn.execute(text("SELECT 1"))
         await conftest._reset_pg_test_schema(conn)
 
 

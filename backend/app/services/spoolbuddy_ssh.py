@@ -54,14 +54,7 @@ def _get_ssh_key_dir() -> Path:
 
 
 async def get_or_create_keypair() -> tuple[Path, Path]:
-    """Return (private_key_path, public_key_path), generating if missing.
-
-    Uses the in-process `cryptography` library instead of shelling out to
-    `ssh-keygen`. The subprocess approach fails inside Docker containers when
-    the image runs under an arbitrary UID (e.g. PUID=1001) that is not listed
-    in /etc/passwd — `ssh-keygen` calls `getpwuid()` for the current user's
-    home directory and aborts with "no user exists for uid <N>".
-    """
+    """Return (private_key_path, public_key_path), generating if missing."""
     key_dir = _get_ssh_key_dir()
     private_key = key_dir / "id_ed25519"
     public_key = key_dir / "id_ed25519.pub"
@@ -147,9 +140,6 @@ async def _run_ssh_command(
     timeout: int = 60,
 ) -> tuple[int, str, str, str | None]:
     """Execute a command on a SpoolBuddy device via SSH.
-
-    Uses asyncssh rather than the OpenSSH `ssh` binary — see module docstring
-    for the Docker/PUID rationale.
 
     Returns (returncode, stdout, stderr, observed_host_key).
     observed_host_key is non-None only on a successful connection when known_hosts=None

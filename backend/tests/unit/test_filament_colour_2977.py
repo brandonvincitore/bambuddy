@@ -157,13 +157,8 @@ class TestTheSourcePlateColours:
 class TestThePriorityChain:
     def test_the_requested_colour_is_written_to_filament_colour(self):
         patched = _patch_filament_colours([_filament("Generic PLA Silk")], ["#E8B00C"], b"")
+        # The slicer needs an array for per-filament fields, even with one colour.
         assert _colour_of(patched[0]) == ["#E8B00C"]
-
-    def test_it_is_written_as_a_one_element_array(self):
-        # The shape every other per-filament field uses. A bare string parses
-        # as JSON but not as a slicer config value.
-        patched = _patch_filament_colours([_filament("Generic PLA Silk")], ["#E8B00C"], b"")
-        assert isinstance(json.loads(patched[0])["filament_colour"], list)
 
     def test_the_presets_own_default_is_used_when_the_caller_named_none(self):
         profile = _filament("Vendor PLA", default_filament_colour=["#123456"])

@@ -1,10 +1,3 @@
-/**
- * Wiring tests for SpoolBuddyWriteTagPage: the write request targets the
- * picked spool on the online device, untag clears the tag on the right
- * backend, and "create N spools" goes through the bulk endpoint with K-profiles
- * saved per created spool -- in both built-in and Spoolman inventory modes.
- * Harness mirrors SpoolBuddyWriteTagPage.test.tsx.
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor, fireEvent, render } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -61,7 +54,7 @@ const outletContext = {
   setSelectedPrinterId: vi.fn(),
   sbState: {
     weight: null, weightStable: false, rawAdc: null, matchedSpool: null, unknownTagUid: null,
-    deviceOnline: true, deviceId: 'sb-1', remainingWeight: null, netWeight: null,
+    deviceOnline: true, deviceId: 'sb-1',
   },
   setAlert: vi.fn(),
   displayBrightness: 100,
@@ -71,16 +64,13 @@ const outletContext = {
 };
 
 function renderPage() {
-  function OutletWrapper() {
-    return <Outlet context={outletContext} />;
-  }
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   return render(
     <QueryClientProvider client={qc}>
       <ToastProvider>
         <MemoryRouter initialEntries={['/spoolbuddy/write-tag']}>
           <Routes>
-            <Route element={<OutletWrapper />}>
+            <Route element={<Outlet context={outletContext} />}>
               <Route path="spoolbuddy/write-tag" element={<SpoolBuddyWriteTagPage />} />
             </Route>
           </Routes>

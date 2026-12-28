@@ -42,7 +42,6 @@ type FieldSpec = {
   min?: number;
   max?: number;
   step?: number;
-  /** Hex pattern for the rgba field. */
   pattern?: string;
   /** Lives on the internal spool row only. A Spoolman spool has no such
    *  field, so SpoolmanInventoryUpdate drops it, the payload dumps to {} and
@@ -101,14 +100,13 @@ interface SearchableSelectProps {
   options: Option[];
   /** When true the user can also type a value not present in the option list. */
   allowCustom: boolean;
-  placeholderKey?: string;
   disabled?: boolean;
 }
 
 /** Lightweight searchable dropdown matching the per-spool form's pattern —
  *  text input + chevron + filtered list of buttons, click-outside closes.
  *  Native `<select>` is intentionally avoided per the project's UI conventions. */
-function SearchableSelect({ value, onChange, options, allowCustom, placeholderKey, disabled }: SearchableSelectProps) {
+function SearchableSelect({ value, onChange, options, allowCustom, disabled }: SearchableSelectProps) {
   const { t } = useTranslation();
   const ref = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -166,7 +164,6 @@ function SearchableSelect({ value, onChange, options, allowCustom, placeholderKe
           setOpen(true);
           setSearch('');
         }}
-        placeholder={placeholderKey ? t(placeholderKey) : undefined}
         className="w-full px-3 py-2 pr-9 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray/50 focus:border-bambu-green focus:outline-none"
       />
       <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray/50 pointer-events-none" />
@@ -210,13 +207,13 @@ function SearchableSelect({ value, onChange, options, allowCustom, placeholderKe
   );
 }
 
-function combineUnique(...lists: string[][]): string[] {
+function buildOptions(...lists: string[][]): Option[] {
   const set = new Set<string>();
   for (const list of lists) for (const v of list) {
     const trimmed = v?.trim();
     if (trimmed) set.add(trimmed);
   }
-  return Array.from(set).sort((a, b) => a.localeCompare(b));
+  return Array.from(set).sort((a, b) => a.localeCompare(b)).map((value) => ({ value, label: value }));
 }
 
 export function BulkEditSpoolsModal({
@@ -281,25 +278,15 @@ export function BulkEditSpoolsModal({
 
   // Merge inventory-seen values with the canonical option lists so users
   // see the same dropdown choices the per-spool editor surfaces.
-  const materialOptions: Option[] = useMemo(
-    () => combineUnique(MATERIALS, availableMaterials).map((m) => ({ value: m, label: m })),
-    [availableMaterials],
-  );
-  const subtypeOptions: Option[] = useMemo(
-    () => combineUnique(KNOWN_VARIANTS, availableSubtypes).map((m) => ({ value: m, label: m })),
-    [availableSubtypes],
-  );
-  const brandOptions: Option[] = useMemo(
-    () => combineUnique(DEFAULT_BRANDS, availableBrands).map((m) => ({ value: m, label: m })),
-    [availableBrands],
-  );
-  const categoryOptions: Option[] = useMemo(
-    () => combineUnique(availableCategories).map((m) => ({ value: m, label: m })),
-    [availableCategories],
-  );
-  const materialNumberOptions: Option[] = useMemo(
-    () => combineUnique(availableMaterialNumbers).map((m) => ({ value: m, label: m })),
-    [availableMaterialNumbers],
+  const { materialOptions, subtypeOptions, brandOptions, categoryOptions, materialNumberOptions } = useMemo(
+    () => ({
+      materialOptions: buildOptions(MATERIALS, availableMaterials),
+      subtypeOptions: buildOptions(KNOWN_VARIANTS, availableSubtypes),
+      brandOptions: buildOptions(DEFAULT_BRANDS, availableBrands),
+      categoryOptions: buildOptions(availableCategories),
+      materialNumberOptions: buildOptions(availableMaterialNumbers),
+    }),
+    [availableMaterials, availableSubtypes, availableBrands, availableCategories, availableMaterialNumbers],
   );
   const slicerFilamentOptions: Option[] = useMemo(() => {
     // value = preset code (what goes into spool.slicer_filament),

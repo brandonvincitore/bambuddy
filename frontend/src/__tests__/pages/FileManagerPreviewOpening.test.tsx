@@ -234,24 +234,17 @@ describe('FileManagerPage preview opening', () => {
       expect(screen.queryByText('1 selected')).toBeNull();
     });
 
-    it('opens the document preview for a PDF', async () => {
+    it.each([
+      ['drawing.pdf', 'pdf-preview-modal'],
+      ['parts.csv', 'sheet-preview-modal'],
+    ])('opens the preview for %s', async (filename, previewId) => {
       const user = userEvent.setup();
       render(<FileManagerPage />);
-      await screen.findByText('drawing.pdf');
+      await screen.findByText(filename);
 
-      await user.dblClick(row('drawing.pdf'));
+      await user.dblClick(row(filename));
 
-      expect(await screen.findByTestId('pdf-preview-modal')).toHaveTextContent('drawing.pdf');
-    });
-
-    it('opens the spreadsheet preview for a CSV', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-      await screen.findByText('parts.csv');
-
-      await user.dblClick(row('parts.csv'));
-
-      expect(await screen.findByTestId('sheet-preview-modal')).toHaveTextContent('parts.csv');
+      expect(await screen.findByTestId(previewId)).toHaveTextContent(filename);
     });
 
     it('offers an image file the same action-strip preview button as a document', async () => {

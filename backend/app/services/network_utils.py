@@ -148,11 +148,6 @@ def get_network_interfaces(include_excluded: bool = False) -> list[dict]:
     Returns:
         List of dicts with name, ip, netmask, subnet, broadcast
     """
-    # Only Linux has the SIOCGIFADDR/SIOCGIFNETMASK ioctls + sockaddr layout the
-    # path below relies on. Windows lacks fcntl entirely; macOS/BSD have fcntl but
-    # different ioctl numbers, so the ioctl path there fails per-interface and
-    # returns an empty list (breaking the VP bind-interface dropdown on macOS).
-    # Route everything non-Linux to the cross-platform psutil path.
     if not sys.platform.startswith("linux"):
         return _get_network_interfaces_psutil()
 
@@ -207,7 +202,6 @@ def get_network_interfaces(include_excluded: bool = False) -> list[dict]:
                 logger.debug("Error getting info for interface %s: %s", name, e)
 
     except ImportError:
-        # fcntl not available (Windows)
         logger.warning("fcntl not available, interface detection limited")
     except Exception as e:
         logger.error("Error enumerating interfaces: %s", e)

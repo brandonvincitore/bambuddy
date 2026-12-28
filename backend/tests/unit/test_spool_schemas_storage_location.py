@@ -13,9 +13,6 @@ from backend.app.schemas.spool import SpoolCreate, SpoolResponse, SpoolUpdate
 
 
 class TestStorageLocationRoundtrips:
-    """The bug was that storage_location wasn't on the schemas at all — pin
-    the round-trip so a future refactor can't quietly drop it again."""
-
     def test_create_accepts_storage_location(self):
         spool = SpoolCreate(material="PLA", storage_location="Drybox #1")
         assert spool.storage_location == "Drybox #1"

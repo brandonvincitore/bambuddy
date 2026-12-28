@@ -80,7 +80,6 @@ export function NotificationLogViewer({ onClose }: NotificationLogViewerProps) {
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
       <div className="bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg w-full max-w-3xl max-h-[85vh] flex flex-col">
-        {/* Header */}
         <div className="p-4 border-b border-bambu-dark-tertiary flex items-center justify-between">
           <div className="flex items-center gap-3">
             <History className="w-5 h-5 text-bambu-green" />
@@ -94,7 +93,6 @@ export function NotificationLogViewer({ onClose }: NotificationLogViewerProps) {
           </button>
         </div>
 
-        {/* Stats Bar */}
         {stats && (
           <div className="px-4 py-3 border-b border-bambu-dark-tertiary bg-bambu-dark/50">
             <div className="flex items-center gap-6 text-sm">
@@ -115,7 +113,6 @@ export function NotificationLogViewer({ onClose }: NotificationLogViewerProps) {
           </div>
         )}
 
-        {/* Filters */}
         <div className="px-4 py-3 border-b border-bambu-dark-tertiary flex items-center gap-4">
           <select
             value={days}
@@ -170,7 +167,6 @@ export function NotificationLogViewer({ onClose }: NotificationLogViewerProps) {
           </Button>
         </div>
 
-        {/* Log List */}
         <div className="flex-1 overflow-y-auto p-4">
           {isLoading ? (
             <div className="flex justify-center py-12">

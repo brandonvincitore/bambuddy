@@ -89,7 +89,6 @@ def test_no_recheck_without_a_registered_callback(clock):
     assert grace._recheck_tasks == {}
 
 
-@pytest.mark.asyncio
 async def test_holds_on_one_printer_share_a_single_recheck(clock):
     async def recheck(printer_id: int) -> None:
         pass
@@ -105,7 +104,6 @@ async def test_holds_on_one_printer_share_a_single_recheck(clock):
     await asyncio.gather(*grace._recheck_tasks.values(), return_exceptions=True)
 
 
-@pytest.mark.asyncio
 async def test_the_recheck_runs_the_callback_and_frees_its_slot():
     calls: list[int] = []
 
@@ -122,7 +120,6 @@ async def test_the_recheck_runs_the_callback_and_frees_its_slot():
     assert calls == [7]
 
 
-@pytest.mark.asyncio
 async def test_a_failing_recheck_is_logged_not_raised():
     async def recheck(printer_id: int) -> None:
         raise RuntimeError("boom")

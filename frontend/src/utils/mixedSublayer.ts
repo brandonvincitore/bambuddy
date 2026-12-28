@@ -1,7 +1,6 @@
 import type { DesignOverride } from '../types/plates';
 
 export const SUBLAYER_KEY = 'enable_mixed_color_sublayer';
-const KEY = SUBLAYER_KEY;
 
 export const isOn = (value: unknown) => value === true || value === 1 || value === '1' || value === 'true';
 const isSet = (value: unknown) => value !== undefined && value !== null && value !== '';
@@ -22,10 +21,10 @@ export function effectiveSublayer(
   presetValues: Record<string, unknown> | undefined,
   takenFromFile: ReadonlySet<string>,
 ): boolean {
-  if (isSet(processOverrides[KEY])) return isOn(processOverrides[KEY]);
-  const fromFile = designOverrides.find((o) => o.key === KEY);
-  if (fromFile && isSet(fromFile.value) && takenFromFile.has(KEY)) return isOn(fromFile.value);
-  return isOn(presetValues?.[KEY]);
+  if (isSet(processOverrides[SUBLAYER_KEY])) return isOn(processOverrides[SUBLAYER_KEY]);
+  const fromFile = designOverrides.find((o) => o.key === SUBLAYER_KEY);
+  if (fromFile && isSet(fromFile.value) && takenFromFile.has(SUBLAYER_KEY)) return isOn(fromFile.value);
+  return isOn(presetValues?.[SUBLAYER_KEY]);
 }
 
 /**
@@ -39,7 +38,7 @@ export function sublayerOverride(
   presetValues: Record<string, unknown> | undefined,
   takenFromFile: ReadonlySet<string>,
 ): '0' | '1' | null {
-  if (isSet(processOverrides[KEY])) return null;
-  if (!designOverrides.some((o) => o.key === KEY) || takenFromFile.has(KEY)) return null;
-  return isOn(presetValues?.[KEY]) ? '1' : '0';
+  if (isSet(processOverrides[SUBLAYER_KEY])) return null;
+  if (!designOverrides.some((o) => o.key === SUBLAYER_KEY) || takenFromFile.has(SUBLAYER_KEY)) return null;
+  return isOn(presetValues?.[SUBLAYER_KEY]) ? '1' : '0';
 }

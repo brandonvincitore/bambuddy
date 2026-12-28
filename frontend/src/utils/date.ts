@@ -9,9 +9,6 @@
 export type TimeFormat = 'system' | '12h' | '24h';
 export type DateFormat = 'system' | 'us' | 'eu' | 'iso';
 
-/**
- * Get the date input placeholder based on format setting.
- */
 export function getDatePlaceholder(dateFormat: DateFormat = 'system'): string {
   const resolved = dateFormat === 'system' ? detectSystemDateFormat() : dateFormat;
   switch (resolved) {
@@ -22,9 +19,6 @@ export function getDatePlaceholder(dateFormat: DateFormat = 'system'): string {
   }
 }
 
-/**
- * Get the time input placeholder based on format setting.
- */
 export function getTimePlaceholder(timeFormat: TimeFormat = 'system'): string {
   switch (timeFormat) {
     case '12h':
@@ -33,7 +27,6 @@ export function getTimePlaceholder(timeFormat: TimeFormat = 'system'): string {
       return 'HH:MM';
     case 'system':
     default: {
-      // Try to detect system format
       const testDate = new Date(2000, 0, 1, 14, 30);
       const formatted = testDate.toLocaleTimeString();
       if (formatted.includes('PM') || formatted.includes('AM')) return 'HH:MM AM/PM';
@@ -42,9 +35,6 @@ export function getTimePlaceholder(timeFormat: TimeFormat = 'system'): string {
   }
 }
 
-/**
- * Format a Date object to a date string based on format setting.
- */
 export function formatDateInput(date: Date, dateFormat: DateFormat = 'system'): string {
   const day = String(date.getDate()).padStart(2, '0');
   const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -65,9 +55,6 @@ export function formatDateInput(date: Date, dateFormat: DateFormat = 'system'): 
   }
 }
 
-/**
- * Format a Date object to a time string based on format setting.
- */
 export function formatTimeInput(date: Date, timeFormat: TimeFormat = 'system'): string {
   const hours24 = date.getHours();
   const minutes = String(date.getMinutes()).padStart(2, '0');
@@ -86,9 +73,6 @@ export function formatTimeInput(date: Date, timeFormat: TimeFormat = 'system'): 
   }
 }
 
-/**
- * Split a date string by common separators (/, ., -).
- */
 function splitDateParts(value: string): string[] | null {
   for (const sep of ['/', '.', '-']) {
     const parts = value.split(sep);
@@ -171,16 +155,8 @@ export function parseTimeInput(value: string): { hours: number; minutes: number 
   return { hours, minutes };
 }
 
-/**
- * Convert a Date object to datetime-local input value (ISO format).
- */
 export function toDateTimeLocalValue(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  const hours = String(date.getHours()).padStart(2, '0');
-  const minutes = String(date.getMinutes()).padStart(2, '0');
-  return `${year}-${month}-${day}T${hours}:${minutes}`;
+  return `${formatDateInput(date, 'iso')}T${formatTimeInput(date, '24h')}`;
 }
 
 /**
@@ -196,7 +172,6 @@ export function applyTimeFormat(
   } else if (timeFormat === '24h') {
     options.hour12 = false;
   }
-  // 'system' leaves hour12 undefined, letting the browser decide
   return options;
 }
 
@@ -210,7 +185,6 @@ export function applyTimeFormat(
 export function parseUTCDate(dateStr: string | null | undefined): Date | null {
   if (!dateStr) return null;
 
-  // If the string already has a timezone indicator, parse as-is
   if (dateStr.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(dateStr)) {
     return new Date(dateStr);
   }
@@ -230,27 +204,9 @@ export function formatDate(
   dateStr: string | null | undefined,
   options?: Intl.DateTimeFormatOptions
 ): string {
-  const date = parseUTCDate(dateStr);
-  if (!date) return '';
-
-  const defaultOptions: Intl.DateTimeFormatOptions = {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  };
-
-  return date.toLocaleString(undefined, options ?? defaultOptions);
+  return formatDateTime(dateStr, 'system', options);
 }
 
-/**
- * Format a UTC date string to a localized date-only string.
- *
- * @param dateStr - Date string from backend
- * @param options - Intl.DateTimeFormat options
- * @returns Formatted date string in user's locale and timezone
- */
 export function formatDateOnly(
   dateStr: string | null | undefined,
   options?: Intl.DateTimeFormatOptions
@@ -267,14 +223,6 @@ export function formatDateOnly(
   return date.toLocaleDateString(undefined, options ?? defaultOptions);
 }
 
-/**
- * Format a UTC date string to a localized date/time string with time format support.
- *
- * @param dateStr - Date string from backend
- * @param timeFormat - Time format setting ('system', '12h', '24h')
- * @param options - Intl.DateTimeFormat options (defaults to showing date and time)
- * @returns Formatted date string in user's locale and timezone
- */
 export function formatDateTime(
   dateStr: string | null | undefined,
   timeFormat: TimeFormat = 'system',
@@ -295,14 +243,6 @@ export function formatDateTime(
   return date.toLocaleString(undefined, finalOptions);
 }
 
-/**
- * Format a Date object to a localized time string with time format support.
- *
- * @param date - Date object
- * @param timeFormat - Time format setting ('system', '12h', '24h')
- * @param options - Additional Intl.DateTimeFormat options
- * @returns Formatted time string
- */
 export function formatTimeOnly(
   date: Date,
   timeFormat: TimeFormat = 'system',
@@ -368,6 +308,17 @@ export function formatDuration(seconds: number | null | undefined): string {
   return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
+export function formatElapsed(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const remS = s % 60;
+  if (m < 60) return `${m}m ${remS}s`;
+  const h = Math.floor(m / 60);
+  const remM = m % 60;
+  return `${h}h ${remM}m`;
+}
+
 type TranslateFunction = (key: string, options?: Record<string, unknown>) => string;
 
 /**
@@ -383,7 +334,6 @@ export function formatRelativeTime(
   timeFormat: TimeFormat = 'system',
   t?: TranslateFunction
 ): string {
-  if (!dateStr) return t?.('time.unknown') ?? '-';
 
   const date = parseUTCDate(dateStr);
   if (!date) return t?.('time.unknown') ?? '-';
@@ -397,35 +347,30 @@ export function formatRelativeTime(
   const hours = Math.floor(absDiffMs / 3600000);
   const days = Math.floor(absDiffMs / 86400000);
 
-  // Less than 1 minute
   if (minutes < 1) {
     return isPast
       ? t?.('time.justNow') ?? 'Just now'
       : t?.('time.now') ?? 'Now';
   }
 
-  // Less than 1 hour
   if (hours < 1) {
     return isPast
       ? t?.('time.minsAgo', { count: minutes }) ?? `${minutes}m ago`
       : t?.('time.inMins', { count: minutes }) ?? `in ${minutes}m`;
   }
 
-  // Less than 1 day
   if (days < 1) {
     return isPast
       ? t?.('time.hoursAgo', { count: hours }) ?? `${hours}h ago`
       : t?.('time.inHours', { count: hours }) ?? `in ${hours}h`;
   }
 
-  // Less than 7 days
   if (days < 7) {
     return isPast
       ? t?.('time.daysAgo', { count: days }) ?? `${days}d ago`
       : t?.('time.inDays', { count: days }) ?? `in ${days}d`;
   }
 
-  // Older than 7 days
   return formatDateTime(dateStr, timeFormat);
 }
 
@@ -468,8 +413,5 @@ export function formatDurationFromHours(hours: number): string {
 export function localDateKey(input: string | Date): string {
   const date = typeof input === 'string' ? parseUTCDate(input) : input;
   if (!date) return '';
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return formatDateInput(date, 'iso');
 }

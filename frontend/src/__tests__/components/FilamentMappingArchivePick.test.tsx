@@ -9,7 +9,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { useState } from 'react';
-import { screen, waitFor, cleanup, fireEvent } from '@testing-library/react';
+import { screen, waitFor, fireEvent } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { render } from '../utils';
 import { server } from '../mocks/server';
@@ -95,7 +95,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
   vi.clearAllMocks();
 });
 
@@ -106,20 +105,6 @@ describe('FilamentMapping — saved slicer AMS pick', () => {
     render(<Harness />);
     await waitForPanel();
     expect(screen.queryByRole('button', { name: 'Mapping' })).not.toBeInTheDocument();
-  });
-
-  it('selects every slot from the saved mapping when switched on', async () => {
-    // Saved pick says slot 1 -> tray 2 (the *second* red spool) and slot 2 ->
-    // tray 1. Auto-match would have taken tray 0 for slot 1, so this is a
-    // visible, load-bearing difference.
-    const onChange = vi.fn();
-    render(<Harness archiveAmsMapping={[2, 1]} onChange={onChange} />);
-    await waitForPanel();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Mapping' }));
-
-    expect(onChange).toHaveBeenCalledTimes(1);
-    expect(onChange).toHaveBeenCalledWith({ 1: 2, 2: 1 });
   });
 
   it('skips slots the slicer left unresolved', async () => {
@@ -147,13 +132,15 @@ describe('FilamentMapping — saved slicer AMS pick', () => {
     expect(onChange).toHaveBeenCalledWith({ 1: 2 });
   });
 
-  it('undoes exactly its own picks when switched off', async () => {
+  it('applies every saved slot and undoes exactly its own picks when switched off', async () => {
+    // The saved pick uses tray 2 for slot 1. Auto-match would choose tray 0.
     const onChange = vi.fn();
     render(<Harness archiveAmsMapping={[2, 1]} onChange={onChange} />);
     await waitForPanel();
 
     const toggle = screen.getByRole('button', { name: 'Mapping' });
     fireEvent.click(toggle);
+    expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenLastCalledWith({ 1: 2, 2: 1 });
 
     fireEvent.click(toggle);
@@ -161,12 +148,6 @@ describe('FilamentMapping — saved slicer AMS pick', () => {
   });
 
   it('leaves a hand-made pick untouched when switched off', async () => {
-    // The user picked slot 2 by hand first, then switched the toggle on, which
-    // overwrote it as part of applying the whole saved mapping. Switching off
-    // removes both, since both are now the toggle's own picks — the earlier
-    // hand pick is not restored, and slot 2 falls back to the auto-match. That
-    // is the documented behaviour, not an accident; the next test covers the
-    // case where the hand pick does survive.
     const onChange = vi.fn();
     render(<Harness archiveAmsMapping={[2, 1]} initialManualMappings={{ 2: 3 }} onChange={onChange} />);
     await waitForPanel();

@@ -11,8 +11,8 @@
  * hotend and cannot point at different positions.
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { screen, waitFor, cleanup, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
+import { screen, waitFor, fireEvent } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { render } from '../utils';
 import { server } from '../mocks/server';
@@ -73,7 +73,6 @@ function createStatus(nozzleRack: unknown[]): PrinterStatus {
     vt_tray: [],
     ams_extruder_map: {},
     nozzle_rack: nozzleRack,
-    ...{},
   } as unknown as PrinterStatus;
 }
 
@@ -101,24 +100,11 @@ function mount(props: Record<string, unknown> = {}, rack = fullRack) {
 }
 
 /** The rack pickers, in slot order. */
-async function pickers() {
-  return await waitFor(async () => {
-    const found = await screen.findAllByLabelText('Rack position');
-    expect(found.length).toBeGreaterThan(0);
-    return found as HTMLSelectElement[];
-  });
+function pickers() {
+  return screen.findAllByLabelText<HTMLSelectElement>('Rack position');
 }
 
-afterEach(() => {
-  cleanup();
-  vi.clearAllMocks();
-});
-
 describe('FilamentMapping — nozzle rack position picker', () => {
-  beforeEach(() => {
-    server.use(http.get('/api/v1/printers/:id/spool-assignments', () => HttpResponse.json([])));
-  });
-
   it('offers a picker for each rack-bound group and none for the fixed one', async () => {
     mount();
     const selects = await pickers();

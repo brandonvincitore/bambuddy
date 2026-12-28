@@ -113,6 +113,14 @@ async def _key_actor(db: AsyncSession, api_key: APIKey) -> ApiKeyActor | None:
     return ApiKeyActor(api_key, await resolve_apikey_owner(db, api_key)) if await is_auth_enabled(db) else None
 
 
+async def _get_printer_or_404(db: AsyncSession, printer_id: int) -> Printer:
+    result = await db.execute(select(Printer).where(Printer.id == printer_id))
+    printer = result.scalar_one_or_none()
+    if not printer:
+        raise HTTPException(status_code=404, detail="Printer not found")
+    return printer
+
+
 @router.post("/queue/add", response_model=QueueAddResponse)
 async def webhook_add_to_queue(
     data: QueueAddRequest,
@@ -135,11 +143,7 @@ async def webhook_add_to_queue(
     actor = await _key_actor(db, api_key)
     await _assert_can_queue_archive(archive, actor, await api_key_printer_scope(db, api_key))
 
-    # Verify printer exists
-    result = await db.execute(select(Printer).where(Printer.id == data.printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(status_code=404, detail="Printer not found")
+    printer = await _get_printer_or_404(db, data.printer_id)
     # Cross-model safety gate (#2578, #3843), as POST /queue/ applies it.
     if mismatch := gcode_mismatch_message(archive.sliced_for_model, printer.model):
         raise HTTPException(status_code=400, detail=mismatch)
@@ -148,7 +152,6 @@ async def webhook_add_to_queue(
     # pending items, not one per printer (#3200).
     next_position = await next_queue_position(db)
 
-    # Parse scheduled time if provided
     scheduled_time = None
     if data.scheduled_time:
         from datetime import datetime
@@ -159,7 +162,6 @@ async def webhook_add_to_queue(
         except (ValueError, OverflowError):
             raise HTTPException(status_code=400, detail="Invalid scheduled_time format")
 
-    # Create queue item
     queue_item = PrintQueueItem(
         printer_id=data.printer_id,
         archive_id=data.archive_id,
@@ -221,11 +223,7 @@ async def webhook_start_print(
     await check_webhook_permission(db, api_key, "control_printer")
     await ensure_api_key_printer_access(db, api_key, printer_id)
 
-    # Get printer
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(status_code=404, detail="Printer not found")
+    await _get_printer_or_404(db, printer_id)
 
     # The next pending queue item the key's owner could start from the queue:
     # theirs, or one nobody owns yet (a virtual-printer upload, claimed by
@@ -285,8 +283,18 @@ async def webhook_start_print(
 _STOPPABLE_STATES = ("RUNNING", "PAUSE")
 
 
-def _stop_current_print(printer_id: int) -> None:
+def _stop_current_print(printer_id: int, *, no_print_detail: str) -> None:
     """Stop the print on the user's behalf (cancel and stop are the same command)."""
+    status = printer_manager.get_status(printer_id)
+    # `printer_manager.get_status(...)` returns a ``PrinterState`` dataclass
+    # (see backend/app/services/bambu_mqtt.py), not a dict — `.get(...)` on it
+    # raises AttributeError and surfaces as a generic 500 (#1584).
+    if not status or not status.connected:
+        raise HTTPException(status_code=503, detail="Printer not connected")
+
+    if status.state not in _STOPPABLE_STATES:
+        raise HTTPException(status_code=409, detail=no_print_detail)
+
     try:
         sent = stop_print_by_user(printer_id)
     except Exception as e:
@@ -309,17 +317,7 @@ async def webhook_stop_print(
     await check_webhook_permission(db, api_key, "control_printer")
     await ensure_api_key_printer_access(db, api_key, printer_id)
 
-    status = printer_manager.get_status(printer_id)
-    # `printer_manager.get_status(...)` returns a ``PrinterState`` dataclass
-    # (see backend/app/services/bambu_mqtt.py), not a dict — `.get(...)` on it
-    # raises AttributeError and surfaces as a generic 500 (#1584).
-    if not status or not status.connected:
-        raise HTTPException(status_code=503, detail="Printer not connected")
-
-    if status.state not in _STOPPABLE_STATES:
-        raise HTTPException(status_code=409, detail="No print in progress")
-
-    _stop_current_print(printer_id)
+    _stop_current_print(printer_id, no_print_detail="No print in progress")
 
     return {"message": "Print stopped"}
 
@@ -337,15 +335,7 @@ async def webhook_cancel_print(
     await check_webhook_permission(db, api_key, "control_printer")
     await ensure_api_key_printer_access(db, api_key, printer_id)
 
-    status = printer_manager.get_status(printer_id)
-    # Same dataclass-not-dict shape as stop_print above (#1584).
-    if not status or not status.connected:
-        raise HTTPException(status_code=503, detail="Printer not connected")
-
-    if status.state not in _STOPPABLE_STATES:
-        raise HTTPException(status_code=409, detail="No print to cancel")
-
-    _stop_current_print(printer_id)
+    _stop_current_print(printer_id, no_print_detail="No print to cancel")
 
     return {"message": "Print cancelled"}
 
@@ -363,11 +353,7 @@ async def webhook_get_printer_status(
     await check_webhook_permission(db, api_key, "read_status")
     await ensure_api_key_printer_access(db, api_key, printer_id)
 
-    # Get printer
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(status_code=404, detail="Printer not found")
+    printer = await _get_printer_or_404(db, printer_id)
 
     status = printer_manager.get_status(printer_id)
 
@@ -417,7 +403,6 @@ async def webhook_get_queue_status(
     await check_webhook_permission(db, api_key, "read_status")
     actor = await _key_actor(db, api_key)
 
-    # Get printers
     if printer_id:
         await ensure_api_key_printer_access(db, api_key, printer_id)
         result = await db.execute(select(Printer).where(Printer.id == printer_id))
@@ -431,7 +416,6 @@ async def webhook_get_queue_status(
 
     response = []
     for printer in printers:
-        # Get queue items
         result = await db.execute(
             select(PrintQueueItem)
             .where(

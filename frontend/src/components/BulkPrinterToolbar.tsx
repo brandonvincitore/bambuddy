@@ -61,7 +61,6 @@ export function BulkPrinterToolbar({
   const [showLocationDropdown, setShowLocationDropdown] = useState(false);
   const [showStateDropdown, setShowStateDropdown] = useState(false);
 
-  // Read cached statuses for selected printers
   const selectedStatuses = Array.from(selectedIds).map(id => ({
     id,
     status: queryClient.getQueryData<PrinterStatus>(['printerStatus', id]),
@@ -119,21 +118,18 @@ export function BulkPrinterToolbar({
 
   return (
     <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl px-4 py-3 flex items-center gap-3 flex-wrap">
-      {/* Close */}
       <Button variant="secondary" size="sm" onClick={onClose}>
         <X className="w-4 h-4" />
       </Button>
 
       <div className="w-px h-6 bg-bambu-dark-tertiary" />
 
-      {/* Selection count */}
       <span className="text-white font-medium text-sm">
         {t('printers.bulk.selected', { count: selectedIds.size })}
       </span>
 
       <div className="w-px h-6 bg-bambu-dark-tertiary" />
 
-      {/* Select All */}
       <Button variant="secondary" size="sm" onClick={onSelectAll}>
         {t('printers.bulk.selectAll')}
       </Button>

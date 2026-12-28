@@ -23,7 +23,6 @@ export function NotificationsPage() {
   const [notifyPrintStopped, setNotifyPrintStopped] = useState(true);
   const [isDirty, setIsDirty] = useState(false);
 
-  // Check advanced auth status - redirect if disabled
   const { data: advancedAuthStatus, isLoading: isAdvancedAuthLoading } = useQuery({
     queryKey: ['advancedAuthStatus'],
     queryFn: api.getAdvancedAuthStatus,
@@ -32,20 +31,17 @@ export function NotificationsPage() {
 
   const { data: settings, isLoading: isSettingsLoading } = useUiSettings({ staleTime: 5 * 60 * 1000 });
 
-  // Fetch current preferences
   const { data: preferences, isLoading } = useQuery({
     queryKey: ['user-email-preferences'],
     queryFn: () => api.getUserEmailPreferences(),
   });
 
-  // Redirect to settings if Advanced Auth is disabled
   useEffect(() => {
     if ((advancedAuthStatus && !advancedAuthStatus.advanced_auth_enabled) || (settings && !settings.user_notifications_enabled)) {
       navigate('/settings', { replace: true });
     }
   }, [advancedAuthStatus, settings, navigate]);
 
-  // Populate form when preferences load
   useEffect(() => {
     if (preferences) {
       setNotifyPrintStart(preferences.notify_print_start);
@@ -56,7 +52,6 @@ export function NotificationsPage() {
     }
   }, [preferences]);
 
-  // Save preferences
   const saveMutation = useMutation({
     mutationFn: () =>
       api.updateUserEmailPreferences({
@@ -98,7 +93,6 @@ export function NotificationsPage() {
         <h1 className="text-2xl font-bold text-white">{t('notifications.userEmail.title')}</h1>
       </div>
 
-      {/* Info card */}
       <Card className="mb-6 border-blue-300 bg-blue-50 dark:border-blue-500/30 dark:bg-blue-500/5">
         <CardContent className="py-4">
           <div className="flex items-start gap-3">
@@ -124,14 +118,12 @@ export function NotificationsPage() {
         </CardContent>
       </Card>
 
-      {/* Preferences card */}
       <Card className="mb-6">
         <CardHeader>
           <h2 className="text-lg font-semibold text-white">{t('notifications.userEmail.printJobNotifications')}</h2>
           <p className="text-sm text-bambu-gray mt-1">{t('notifications.userEmail.printJobNotificationsDesc')}</p>
         </CardHeader>
         <CardContent className="space-y-4">
-          {/* Print Job Starts */}
           <div className="flex items-center justify-between p-4 bg-bambu-dark rounded-lg">
             <div className="flex items-center gap-3">
               <div className={`w-10 h-10 rounded-full flex items-center justify-center ${notifyPrintStart ? 'bg-bambu-green/20' : 'bg-bambu-dark-tertiary'}`}>
@@ -158,7 +150,6 @@ export function NotificationsPage() {
             </button>
           </div>
 
-          {/* Print Job Finishes */}
           <div className="flex items-center justify-between p-4 bg-bambu-dark rounded-lg">
             <div className="flex items-center gap-3">
               <div className={`w-10 h-10 rounded-full flex items-center justify-center ${notifyPrintComplete ? 'bg-bambu-green/20' : 'bg-bambu-dark-tertiary'}`}>
@@ -185,7 +176,6 @@ export function NotificationsPage() {
             </button>
           </div>
 
-          {/* Print Errors */}
           <div className="flex items-center justify-between p-4 bg-bambu-dark rounded-lg">
             <div className="flex items-center gap-3">
               <div className={`w-10 h-10 rounded-full flex items-center justify-center ${notifyPrintFailed ? 'bg-bambu-green/20' : 'bg-bambu-dark-tertiary'}`}>
@@ -212,7 +202,6 @@ export function NotificationsPage() {
             </button>
           </div>
 
-          {/* Print Job Stops */}
           <div className="flex items-center justify-between p-4 bg-bambu-dark rounded-lg">
             <div className="flex items-center gap-3">
               <div className={`w-10 h-10 rounded-full flex items-center justify-center ${notifyPrintStopped ? 'bg-bambu-green/20' : 'bg-bambu-dark-tertiary'}`}>
@@ -241,7 +230,6 @@ export function NotificationsPage() {
         </CardContent>
       </Card>
 
-      {/* Save button */}
       <div className="flex justify-end">
         <Button
           onClick={() => saveMutation.mutate()}

@@ -46,7 +46,6 @@ def no_broadcast():
 
 
 class TestBuiltInInventory:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_full_cycle_stamps_only_the_spools_in_that_ams(self, printer_factory, db_session, no_broadcast):
         printer = await printer_factory(name="H2D")
@@ -64,7 +63,6 @@ class TestBuiltInInventory:
         assert other_ams.last_dried_at is None
         no_broadcast.assert_awaited_once_with({"type": "inventory_changed"})
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cycle_stopped_early_keeps_the_earlier_drying(self, printer_factory, db_session, no_broadcast):
         printer = await printer_factory(name="H2D")
@@ -82,7 +80,6 @@ class TestBuiltInInventory:
         assert spool.last_dried_temp == 65
         no_broadcast.assert_not_awaited()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spoolman_mode_leaves_built_in_rows_alone(self, printer_factory, db_session, no_broadcast):
         """The built-in assignments are preserved while Spoolman is active
@@ -98,7 +95,6 @@ class TestBuiltInInventory:
         await db_session.refresh(spool)
         assert spool.last_dried_at is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_hand_set_date_clears_temperature_and_hours(self, async_client: AsyncClient, db_session):
         spool = Spool(
@@ -121,7 +117,6 @@ class TestBuiltInInventory:
         assert body["last_dried_temp"] is None
         assert body["last_dried_hours"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_null_clears_the_date(self, async_client: AsyncClient, db_session):
         spool = Spool(material="PLA", last_dried_at=datetime(2026, 9, 1, 12, 0), last_dried_temp=55)
@@ -134,7 +129,6 @@ class TestBuiltInInventory:
         assert response.json()["last_dried_at"] is None
         assert response.json()["last_dried_temp"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unrelated_edit_keeps_the_record(self, async_client: AsyncClient, db_session):
         spool = Spool(material="PLA", last_dried_at=datetime(2026, 9, 1, 12, 0), last_dried_temp=55)
@@ -147,7 +141,6 @@ class TestBuiltInInventory:
         assert response.json()["last_dried_at"].startswith("2026-09-01T12:00:00")
         assert response.json()["last_dried_temp"] == 55
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_set_date_clears_temperature_and_hours(self, async_client: AsyncClient, db_session):
         spools = [Spool(material="PLA", last_dried_temp=55, last_dried_hours=8.0) for _ in range(2)]
@@ -168,7 +161,6 @@ class TestBuiltInInventory:
 
 
 class TestSpoolmanInventory:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_full_cycle_writes_the_extra_fields(self, printer_factory, db_session, no_broadcast):
         printer = await printer_factory(name="H2D")
@@ -191,7 +183,6 @@ class TestSpoolmanInventory:
         assert json.loads(fields["bambu_last_dried_hours"]) == "8.0"
         assert datetime.fromisoformat(json.loads(fields["bambu_last_dried_at"]))
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_one_failing_spool_does_not_skip_the_rest(self, printer_factory, db_session, no_broadcast):
         printer = await printer_factory(name="H2D")
@@ -255,7 +246,6 @@ AMS3H_CYCLE = DryingCycleEnd(
 class TestRackAmsDriesOnlyItsZone:
     """An AMS 3H dries the two slots of its drying zone, not the unit (#3891)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_only_the_dryer_slots_are_stamped(self, printer_factory, db_session, no_broadcast):
         printer = await printer_factory(name="H3C")
@@ -270,7 +260,6 @@ class TestRackAmsDriesOnlyItsZone:
         await db_session.refresh(not_dried)
         assert not_dried.last_dried_at is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unknown_dryer_slots_stamp_nothing(self, printer_factory, db_session, no_broadcast, caplog):
         printer = await printer_factory(name="H3C")
@@ -287,7 +276,6 @@ class TestRackAmsDriesOnlyItsZone:
         no_broadcast.assert_not_awaited()
         assert "never reported which slots it dries" in caplog.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spoolman_writes_only_the_dryer_slots(self, printer_factory, db_session, no_broadcast):
         printer = await printer_factory(name="H3C")
@@ -346,7 +334,6 @@ class TestBypassFedSpools:
     when the live status at the cycle's end still shows it fed that way.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_loaded_inputs_spool_is_stamped(self, printer_factory, db_session, no_broadcast, live_status):
         printer = await printer_factory(name="H3C")
@@ -363,7 +350,6 @@ class TestBypassFedSpools:
         await db_session.refresh(other_input)
         assert other_input.last_dried_at is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         ("slots", "inputs"),
@@ -385,7 +371,6 @@ class TestBypassFedSpools:
         await db_session.refresh(assigned_to_input)
         assert assigned_to_input.last_dried_at is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_live_status_stamps_no_input(self, printer_factory, db_session, no_broadcast, live_status, caplog):
         printer = await printer_factory(name="H3C")
@@ -401,7 +386,6 @@ class TestBypassFedSpools:
         assert in_slot_8.last_dried_at is not None
         assert "no live status at the end of drying" in caplog.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_slots_own_spool_wins(self, printer_factory, db_session, no_broadcast, live_status):
         """Slot 6 has its own spool, so input 250's is fed from somewhere else."""
@@ -417,7 +401,6 @@ class TestBypassFedSpools:
         assert in_slot_6.last_dried_at is not None
         assert elsewhere.last_dried_at is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_whole_unit_dryer_stamps_no_external_spool(self, printer_factory, db_session, no_broadcast):
         printer = await printer_factory(name="H2D")
@@ -431,7 +414,6 @@ class TestBypassFedSpools:
         assert in_ams.last_dried_at is not None
         assert external.last_dried_at is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spoolman_stamps_a_loaded_inputs_spool(self, printer_factory, db_session, no_broadcast, live_status):
         printer = await printer_factory(name="H3C")

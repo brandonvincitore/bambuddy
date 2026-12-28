@@ -1,5 +1,6 @@
 """Notify configuration validation and lifecycle cleanup through the public API."""
 
+from contextlib import contextmanager
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -85,8 +86,8 @@ async def test_empty_config_update_is_rejected_and_keeps_previous_credentials(as
     assert saved.json()["config"] == SHOWN
 
 
-async def test_credential_change_queues_old_device_cleanup_with_old_credentials(async_client):
-    provider_id = await create_provider(async_client)
+@contextmanager
+def _mock_cleanup():
     with (
         patch(
             "backend.app.api.routes.notifications.notify_live_activities.schedule_cleanup", new_callable=AsyncMock
@@ -95,6 +96,12 @@ async def test_credential_change_queues_old_device_cleanup_with_old_credentials(
             "backend.app.api.routes.notifications.notify_widgets.schedule_cleanup", new_callable=AsyncMock
         ) as widget_cleanup,
     ):
+        yield cleanup, widget_cleanup
+
+
+async def test_credential_change_queues_old_device_cleanup_with_old_credentials(async_client):
+    provider_id = await create_provider(async_client)
+    with _mock_cleanup() as (cleanup, widget_cleanup):
         response = await async_client.patch(
             f"/api/v1/notifications/{provider_id}", json={"config": {**CONFIG, "token": "replacement-token"}}
         )
@@ -106,14 +113,7 @@ async def test_credential_change_queues_old_device_cleanup_with_old_credentials(
 
 async def test_disabling_or_changing_push_thread_leaves_cleanup_to_durable_worker(async_client):
     provider_id = await create_provider(async_client)
-    with (
-        patch(
-            "backend.app.api.routes.notifications.notify_live_activities.schedule_cleanup", new_callable=AsyncMock
-        ) as cleanup,
-        patch(
-            "backend.app.api.routes.notifications.notify_widgets.schedule_cleanup", new_callable=AsyncMock
-        ) as widget_cleanup,
-    ):
+    with _mock_cleanup() as (cleanup, widget_cleanup):
         response = await async_client.patch(
             f"/api/v1/notifications/{provider_id}",
             json={"enabled": False, "config": {**CONFIG, "group_type": "workshop"}},
@@ -125,14 +125,7 @@ async def test_disabling_or_changing_push_thread_leaves_cleanup_to_durable_worke
 
 async def test_delete_queues_cleanup_before_forgetting_credentials(async_client):
     provider_id = await create_provider(async_client)
-    with (
-        patch(
-            "backend.app.api.routes.notifications.notify_live_activities.schedule_cleanup", new_callable=AsyncMock
-        ) as cleanup,
-        patch(
-            "backend.app.api.routes.notifications.notify_widgets.schedule_cleanup", new_callable=AsyncMock
-        ) as widget_cleanup,
-    ):
+    with _mock_cleanup() as (cleanup, widget_cleanup):
         response = await async_client.delete(f"/api/v1/notifications/{provider_id}")
     assert response.status_code == 200
     cleanup.assert_awaited_once_with(provider_id, CONFIG)
@@ -162,14 +155,7 @@ async def test_lock_screen_widgets_can_be_enabled_without_live_activities_or_pus
 
 async def test_switching_provider_type_cleans_up_both_owned_notify_resources(async_client):
     provider_id = await create_provider(async_client)
-    with (
-        patch(
-            "backend.app.api.routes.notifications.notify_live_activities.schedule_cleanup", new_callable=AsyncMock
-        ) as cleanup,
-        patch(
-            "backend.app.api.routes.notifications.notify_widgets.schedule_cleanup", new_callable=AsyncMock
-        ) as widget_cleanup,
-    ):
+    with _mock_cleanup() as (cleanup, widget_cleanup):
         response = await async_client.patch(
             f"/api/v1/notifications/{provider_id}",
             json={"provider_type": "ntfy", "config": {"topic": "prints"}},

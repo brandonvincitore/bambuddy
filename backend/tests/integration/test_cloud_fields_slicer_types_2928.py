@@ -36,7 +36,6 @@ async def _prefer(db_session, slicer: str) -> None:
 
 
 class TestFilamentFieldsFollowThePreferredSlicer:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bambu_studio_is_the_default(self, async_client: AsyncClient):
         response = await async_client.get("/api/v1/cloud/fields/filament")
@@ -46,7 +45,6 @@ class TestFilamentFieldsFollowThePreferredSlicer:
         assert "TPU-AMS" in values
         assert "SBS" not in values
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bambu_studio_offers_its_own_types(self, async_client: AsyncClient, db_session):
         await _prefer(db_session, "bambu_studio")
@@ -60,7 +58,6 @@ class TestFilamentFieldsFollowThePreferredSlicer:
         assert {"TPU-AMS", "ASA-AERO", "PE-CF"} <= set(values)
         assert {"SBS", "PA6-GF", "PEEK"}.isdisjoint(values)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_orcaslicer_offers_its_own_types(self, async_client: AsyncClient, db_session):
         await _prefer(db_session, "orcaslicer")
@@ -74,7 +71,6 @@ class TestFilamentFieldsFollowThePreferredSlicer:
         assert {"SBS", "PA6-GF", "PEEK"} <= set(values)
         assert "TPU-AMS" not in values
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_changing_the_slicer_changes_the_list_on_the_next_request(
         self, async_client: AsyncClient, db_session
@@ -86,7 +82,6 @@ class TestFilamentFieldsFollowThePreferredSlicer:
 
         assert "SBS" not in _values((await async_client.get("/api/v1/cloud/fields/filament")).json())
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_unknown_slicer_leaves_the_list_as_the_field_file_has_it(
         self, async_client: AsyncClient, db_session
@@ -97,7 +92,6 @@ class TestFilamentFieldsFollowThePreferredSlicer:
 
         assert values == _values(_load_fields("filament"))
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_only_the_material_type_dropdown_changes(self, async_client: AsyncClient, db_session):
         await _prefer(db_session, "orcaslicer")
@@ -116,7 +110,6 @@ class TestFilamentFieldsFollowThePreferredSlicer:
             k: v for k, v in static_type.items() if k != "options"
         }
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_other_preset_types_are_not_touched(self, async_client: AsyncClient, db_session):
         await _prefer(db_session, "orcaslicer")
@@ -125,7 +118,6 @@ class TestFilamentFieldsFollowThePreferredSlicer:
             served = (await async_client.get(f"/api/v1/cloud/fields/{preset_type}")).json()
             assert served == _load_fields(preset_type)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_all_fields_route_follows_the_slicer_too(self, async_client: AsyncClient, db_session):
         await _prefer(db_session, "orcaslicer")
@@ -134,7 +126,6 @@ class TestFilamentFieldsFollowThePreferredSlicer:
 
         assert "SBS" in _values(served["filament"])
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_serving_one_slicer_does_not_change_the_next(self, async_client: AsyncClient, db_session):
         """The field file is cached; the list swap must work on a copy."""

@@ -1,8 +1,3 @@
-"""Integration tests for Notifications API endpoints.
-
-Tests the full request/response cycle for /api/v1/notifications/ endpoints.
-"""
-
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
@@ -11,37 +6,29 @@ from backend.tests._fixtures.notification_toggles import EVENT_TOGGLE_COLUMNS, T
 
 
 class TestNotificationsAPI:
-    """Integration tests for /api/v1/notifications/ endpoints."""
-
     # ========================================================================
     # List endpoints
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_notification_providers_empty(self, async_client: AsyncClient):
-        """Verify empty list is returned when no providers exist."""
         response = await async_client.get("/api/v1/notifications/")
 
         assert response.status_code == 200
         assert response.json() == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_notification_providers_with_data(
         self, async_client: AsyncClient, notification_provider_factory, db_session
     ):
-        """Verify list returns existing providers."""
         _provider = await notification_provider_factory(name="Test Provider")
 
         response = await async_client.get("/api/v1/notifications/")
 
         assert response.status_code == 200
         data = response.json()
-        assert len(data) >= 1
         assert any(p["name"] == "Test Provider" for p in data)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_row_with_null_event_flags_is_still_listable(
         self, async_client: AsyncClient, notification_provider_factory, db_session
@@ -55,9 +42,6 @@ class TestNotificationsAPI:
         on the response schema in #2827 turned those NULLs into a hard failure:
         pydantic rejects None for a bool, so every provider row failed at once
         and the list came back empty to the UI.
-
-        Written against the two flags that actually broke, but the whole set is
-        checked -- the next flag added to the schema has the same exposure.
         """
         provider = await notification_provider_factory(name="Legacy Provider")
 
@@ -98,10 +82,8 @@ class TestNotificationsAPI:
     # Create endpoints
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_callmebot_provider(self, async_client: AsyncClient):
-        """Verify callmebot notification provider can be created."""
         data = {
             "name": "Test CallMeBot",
             "provider_type": "callmebot",
@@ -122,10 +104,8 @@ class TestNotificationsAPI:
         assert result["on_print_start"] is True
         assert result["on_print_stopped"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_ntfy_provider(self, async_client: AsyncClient):
-        """Verify ntfy notification provider can be created."""
         data = {
             "name": "Test Ntfy",
             "provider_type": "ntfy",
@@ -143,10 +123,8 @@ class TestNotificationsAPI:
         result = response.json()
         assert result["provider_type"] == "ntfy"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_provider_with_printer(self, async_client: AsyncClient, printer_factory, db_session):
-        """Verify provider can be linked to specific printer."""
         printer = await printer_factory(name="Test Printer")
 
         data = {
@@ -166,12 +144,10 @@ class TestNotificationsAPI:
     # Get single endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_notification_provider(
         self, async_client: AsyncClient, notification_provider_factory, db_session
     ):
-        """Verify single provider can be retrieved."""
         provider = await notification_provider_factory(name="Get Test Provider")
 
         response = await async_client.get(f"/api/v1/notifications/{provider.id}")
@@ -181,10 +157,8 @@ class TestNotificationsAPI:
         assert result["id"] == provider.id
         assert result["name"] == "Get Test Provider"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_provider_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent provider."""
         response = await async_client.get("/api/v1/notifications/9999")
 
         assert response.status_code == 404
@@ -193,36 +167,29 @@ class TestNotificationsAPI:
     # Update endpoints (CRITICAL - toggle persistence)
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_event_toggles(self, async_client: AsyncClient, notification_provider_factory, db_session):
-        """CRITICAL: Verify notification event toggles persist correctly."""
         provider = await notification_provider_factory(
             on_print_start=True,
             on_print_complete=True,
             on_print_stopped=False,
         )
 
-        # Toggle on_print_stopped to True
         response = await async_client.patch(f"/api/v1/notifications/{provider.id}", json={"on_print_stopped": True})
 
         assert response.status_code == 200
         assert response.json()["on_print_stopped"] is True
 
-        # Verify change persisted
         response = await async_client.get(f"/api/v1/notifications/{provider.id}")
         assert response.json()["on_print_stopped"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_ams_alarm_toggles(self, async_client: AsyncClient, notification_provider_factory, db_session):
-        """CRITICAL: Verify AMS alarm toggles persist correctly."""
         provider = await notification_provider_factory(
             on_ams_humidity_high=False,
             on_ams_temperature_high=False,
         )
 
-        # Enable AMS alarms
         response = await async_client.patch(
             f"/api/v1/notifications/{provider.id}",
             json={
@@ -236,34 +203,27 @@ class TestNotificationsAPI:
         assert result["on_ams_humidity_high"] is True
         assert result["on_ams_temperature_high"] is True
 
-        # Verify persistence
         response = await async_client.get(f"/api/v1/notifications/{provider.id}")
         result = response.json()
         assert result["on_ams_humidity_high"] is True
         assert result["on_ams_temperature_high"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_enable_disable_provider(self, async_client: AsyncClient, notification_provider_factory, db_session):
-        """Verify provider can be enabled/disabled."""
         provider = await notification_provider_factory(enabled=True)
 
-        # Disable
         response = await async_client.patch(f"/api/v1/notifications/{provider.id}", json={"enabled": False})
 
         assert response.status_code == 200
         assert response.json()["enabled"] is False
 
-        # Enable
         response = await async_client.patch(f"/api/v1/notifications/{provider.id}", json={"enabled": True})
 
         assert response.status_code == 200
         assert response.json()["enabled"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_quiet_hours(self, async_client: AsyncClient, notification_provider_factory, db_session):
-        """Verify quiet hours can be configured."""
         provider = await notification_provider_factory(quiet_hours_enabled=False)
 
         response = await async_client.patch(
@@ -281,10 +241,8 @@ class TestNotificationsAPI:
         assert result["quiet_hours_start"] == "22:00"
         assert result["quiet_hours_end"] == "07:00"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_daily_digest(self, async_client: AsyncClient, notification_provider_factory, db_session):
-        """Verify daily digest can be configured."""
         provider = await notification_provider_factory(daily_digest_enabled=False)
 
         response = await async_client.patch(
@@ -300,12 +258,10 @@ class TestNotificationsAPI:
         assert result["daily_digest_enabled"] is True
         assert result["daily_digest_time"] == "09:00"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_multiple_event_toggles(
         self, async_client: AsyncClient, notification_provider_factory, db_session
     ):
-        """Verify multiple event toggles can be updated at once."""
         provider = await notification_provider_factory(
             on_print_start=True,
             on_print_complete=True,
@@ -328,7 +284,6 @@ class TestNotificationsAPI:
         assert result["on_print_start"] is False
         assert result["on_print_stopped"] is True
         assert result["on_printer_offline"] is True
-        # Unchanged fields should remain
         assert result["on_print_complete"] is True
         assert result["on_print_failed"] is True
 
@@ -336,12 +291,10 @@ class TestNotificationsAPI:
     # Test notification endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_test_notification(
         self, async_client: AsyncClient, notification_provider_factory, mock_httpx_client, db_session
     ):
-        """Verify test notification can be sent."""
         provider = await notification_provider_factory()
 
         response = await async_client.post(f"/api/v1/notifications/{provider.id}/test")
@@ -350,7 +303,6 @@ class TestNotificationsAPI:
         result = response.json()
         assert result["success"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_test_notification_disabled_provider(
         self, async_client: AsyncClient, notification_provider_factory, db_session
@@ -360,19 +312,16 @@ class TestNotificationsAPI:
 
         response = await async_client.post(f"/api/v1/notifications/{provider.id}/test")
 
-        # Test should still work for disabled providers
         assert response.status_code == 200
 
     # ========================================================================
     # Delete endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_notification_provider(
         self, async_client: AsyncClient, notification_provider_factory, db_session
     ):
-        """Verify notification provider can be deleted."""
         provider = await notification_provider_factory()
         provider_id = provider.id
 
@@ -380,19 +329,15 @@ class TestNotificationsAPI:
 
         assert response.status_code == 200
 
-        # Verify deleted
         response = await async_client.get(f"/api/v1/notifications/{provider_id}")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_nonexistent_provider(self, async_client: AsyncClient):
-        """Verify deleting non-existent provider returns 404."""
         response = await async_client.delete("/api/v1/notifications/9999")
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_provider_with_first_layer_complete(self, async_client: AsyncClient):
         """Verify first layer complete toggle persists on create."""
@@ -409,7 +354,6 @@ class TestNotificationsAPI:
         result = response.json()
         assert result["on_first_layer_complete"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_first_layer_complete_toggle(
         self, async_client: AsyncClient, notification_provider_factory, db_session
@@ -429,7 +373,6 @@ class TestNotificationsAPI:
         response = await async_client.get(f"/api/v1/notifications/{provider.id}")
         assert response.json()["on_first_layer_complete"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_first_layer_complete_independent_from_other_toggles(
         self, async_client: AsyncClient, notification_provider_factory, db_session
@@ -447,7 +390,6 @@ class TestNotificationsAPI:
         assert result["on_bed_cooled"] is False
         assert result["on_first_layer_complete"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_photo_skip_events_round_trip(self, async_client: AsyncClient):
         """#2877: the events sent without a photo persist on create and PATCH."""
@@ -475,7 +417,6 @@ class TestNotificationsAPI:
         response = await async_client.get(f"/api/v1/notifications/{provider_id}")
         assert response.json()["photo_skip_events"] == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_photo_skip_events_rejects_unknown_event(
         self, async_client: AsyncClient, notification_provider_factory
@@ -488,7 +429,6 @@ class TestNotificationsAPI:
 
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_null_photo_skip_events_reads_as_empty(
         self, async_client: AsyncClient, notification_provider_factory, db_session
@@ -505,7 +445,6 @@ class TestNotificationsAPI:
         assert response.status_code == 200
         assert response.json()["photo_skip_events"] == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_provider_with_missing_spool_assignment_toggle(self, async_client: AsyncClient):
         """Verify missing spool assignment toggle persists on create."""
@@ -522,7 +461,6 @@ class TestNotificationsAPI:
         result = response.json()
         assert result["on_print_missing_spool_assignment"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_missing_spool_assignment_toggle(
         self, async_client: AsyncClient, notification_provider_factory, db_session
@@ -541,7 +479,6 @@ class TestNotificationsAPI:
         response = await async_client.get(f"/api/v1/notifications/{provider.id}")
         assert response.json()["on_print_missing_spool_assignment"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_billing_charge_failed_toggle(
         self, async_client: AsyncClient, notification_provider_factory, db_session
@@ -576,7 +513,6 @@ class TestNotificationsAPI:
     # templates, its sending code and its whole UI shipped, but the schema
     # never carried the fields, so Pydantic dropped them from every payload and
     # the toggles could not be turned on at all.
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("field", EVENT_TOGGLE_COLUMNS)
     async def test_create_persists_and_returns_the_toggle(self, async_client: AsyncClient, field: str):
@@ -606,7 +542,6 @@ class TestNotificationsAPI:
         response = await async_client.get(f"/api/v1/notifications/{provider_id}")
         assert response.json()[field] is target
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("field", EVENT_TOGGLE_COLUMNS)
     async def test_patch_is_reflected_by_every_read_route(
@@ -636,11 +571,8 @@ class TestNotificationsAPI:
 
 
 class TestNotificationTemplatesAPI:
-    """Integration tests for /api/v1/notification-templates/ endpoints."""
-
     @pytest.fixture
     async def seeded_templates(self, db_session):
-        """Seed notification templates for tests."""
         from backend.app.models.notification_template import DEFAULT_TEMPLATES, NotificationTemplate
 
         templates = []
@@ -653,22 +585,16 @@ class TestNotificationTemplatesAPI:
             await db_session.refresh(template)
         return templates
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_templates(self, async_client: AsyncClient, seeded_templates):
-        """Verify default templates are seeded and can be listed."""
         response = await async_client.get("/api/v1/notification-templates/")
 
         assert response.status_code == 200
         templates = response.json()
-        # Should have default templates seeded
         assert len(templates) >= 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_template_by_id(self, async_client: AsyncClient, seeded_templates):
-        """Verify template can be retrieved by ID."""
-        # Get first template ID from seeded data
         template_id = seeded_templates[0].id
 
         response = await async_client.get(f"/api/v1/notification-templates/{template_id}")
@@ -677,11 +603,8 @@ class TestNotificationTemplatesAPI:
         template = response.json()
         assert template["id"] == template_id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_template(self, async_client: AsyncClient, seeded_templates):
-        """Verify template can be updated."""
-        # Get first template
         template_id = seeded_templates[0].id
 
         # Update it (route uses PUT, not PATCH)
@@ -698,10 +621,8 @@ class TestNotificationTemplatesAPI:
         assert result["title_template"] == "Custom Title: {printer}"
         assert result["body_template"] == "Custom body for {filename}"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reset_template_to_default(self, async_client: AsyncClient, seeded_templates):
-        """Verify template can be reset to default."""
         template_id = seeded_templates[0].id
 
         response = await async_client.post(f"/api/v1/notification-templates/{template_id}/reset")
@@ -712,9 +633,6 @@ class TestNotificationTemplatesAPI:
 
 
 class TestHomeAssistantNotificationProvider:
-    """Integration tests for Home Assistant notification provider."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_homeassistant_provider(self, async_client: AsyncClient):
         """Verify homeassistant notification provider can be created with empty config."""
@@ -736,12 +654,10 @@ class TestHomeAssistantNotificationProvider:
         assert result["on_print_complete"] is True
         assert result["on_print_failed"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_homeassistant_provider(
         self, async_client: AsyncClient, notification_provider_factory, db_session
     ):
-        """Verify homeassistant provider can be updated."""
         provider = await notification_provider_factory(
             name="HA Test",
             provider_type="homeassistant",
@@ -758,7 +674,6 @@ class TestHomeAssistantNotificationProvider:
         assert result["on_print_start"] is True
         assert result["on_printer_offline"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_test_homeassistant_config_without_ha_settings(self, async_client: AsyncClient):
         """Verify test-config returns error when HA is not configured."""

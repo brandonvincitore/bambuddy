@@ -27,7 +27,6 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 world = owner_tests.world
 
 _OWN_ONLY = [
-    "queue:read_own",
     "queue:delete_own",
     "queue:start_unreviewed",
     "archives:update_own",

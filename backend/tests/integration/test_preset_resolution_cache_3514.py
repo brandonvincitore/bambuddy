@@ -99,7 +99,6 @@ async def owner(db_session: AsyncSession):
     user = User(username="presetowner", password_hash="x", role="admin", is_active=True, cloud_token="tok")
     db_session.add(user)
     await db_session.commit()
-    await db_session.refresh(user)
     return user
 
 

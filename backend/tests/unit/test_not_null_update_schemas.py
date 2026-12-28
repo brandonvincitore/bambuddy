@@ -12,6 +12,7 @@ from backend.app.schemas.not_null import IgnoresNullForRequiredColumns, _table
 
 # PATCH/PUT bodies that don't update a row of their own, and why.
 NOT_A_ROW_UPDATE = {
+    "Rating": "replaces the entire workshop feedback JSON, rejects null rating and notes",
     "AppSettingsUpdate": "key/value settings; rejects null itself",
     "SupplierUpdate": "rejects a null name itself with a 422 (its only NOT NULL field)",
     "ArchivePurgeSettings": "a setting, every field required",

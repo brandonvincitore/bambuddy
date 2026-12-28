@@ -362,7 +362,6 @@ async def _pending_count(ctx) -> int:
         )
 
 
-@pytest.mark.asyncio
 async def test_uploads_to_different_printers_overlap(farm):
     """The #2555 headline: six printers must not queue behind each other.
 
@@ -380,7 +379,6 @@ async def test_uploads_to_different_printers_overlap(farm):
     assert await _statuses(ctx) == ["printing"] * 6
 
 
-@pytest.mark.asyncio
 async def test_pool_cap_holds_across_refills(farm):
     """Eight pending printers, cap of 3 — never more than 3 uploads at once.
 
@@ -399,7 +397,6 @@ async def test_pool_cap_holds_across_refills(farm):
     assert ticks >= 3, "8 items at a cap of 3 must take at least 3 ticks to drain"
 
 
-@pytest.mark.asyncio
 async def test_freed_slot_is_refilled_on_the_next_tick(farm):
     """The #2602 fix: a busy pool doesn't block, and a freed slot refills.
 
@@ -433,7 +430,6 @@ async def test_freed_slot_is_refilled_on_the_next_tick(farm):
     assert upload.peak == 1, "cap of 1 must never overlap two uploads"
 
 
-@pytest.mark.asyncio
 async def test_inflight_item_and_printer_are_excluded_from_reselection(farm):
     """A still-`pending` in-flight row must not be dispatched a second time (#2602).
 
@@ -461,7 +457,6 @@ async def test_inflight_item_and_printer_are_excluded_from_reselection(farm):
     assert len(upload.order) == 1, "the item must be uploaded exactly once, not twice"
 
 
-@pytest.mark.asyncio
 async def test_inflight_printer_is_kept_out_of_auto_drying(farm):
     """A printer with an upload in flight must not be auto-dried in the gap (#2602).
 
@@ -490,7 +485,6 @@ async def test_inflight_printer_is_kept_out_of_auto_drying(farm):
         await _drain(scheduler)
 
 
-@pytest.mark.asyncio
 async def test_limit_of_one_restores_serial_behaviour(farm):
     """An escape hatch for weak networks: 1 == one upload at a time."""
     ctx = await farm(4, max_concurrent=1)
@@ -502,7 +496,6 @@ async def test_limit_of_one_restores_serial_behaviour(farm):
     assert await _statuses(ctx) == ["printing"] * 4
 
 
-@pytest.mark.asyncio
 async def test_default_concurrency_applies_when_setting_absent(farm):
     """No Settings row (every existing install) must still dispatch in parallel.
 
@@ -517,7 +510,6 @@ async def test_default_concurrency_applies_when_setting_absent(farm):
     assert await _statuses(ctx) == ["printing"] * 5
 
 
-@pytest.mark.asyncio
 async def test_one_failing_upload_does_not_cancel_the_others(farm):
     """A dead printer must not take its siblings' in-flight uploads down with it.
 
@@ -536,7 +528,6 @@ async def test_one_failing_upload_does_not_cancel_the_others(farm):
     )
 
 
-@pytest.mark.asyncio
 async def test_check_queue_reports_it_dispatched(farm):
     """A productive pass returns True so ``run()`` re-checks quickly (#2555)."""
     ctx = await farm(3, max_concurrent=3)
@@ -546,7 +537,6 @@ async def test_check_queue_reports_it_dispatched(farm):
     assert dispatched is True, "check_queue dispatched 3 items but did not report it"
 
 
-@pytest.mark.asyncio
 async def test_check_queue_reports_nothing_dispatched_when_empty(farm):
     """An empty queue returns False so ``run()`` falls back to the idle interval."""
     ctx = await farm(0, max_concurrent=3)
@@ -556,7 +546,6 @@ async def test_check_queue_reports_nothing_dispatched_when_empty(farm):
     assert dispatched is False, "an empty pass must not trigger a fast re-tick"
 
 
-@pytest.mark.asyncio
 async def test_check_queue_returns_without_awaiting_the_uploads(farm):
     """The pass must return *before* the uploads finish (#2602).
 
@@ -641,7 +630,6 @@ class TestSharedLibraryRow:
 
         return SimpleNamespace(session_maker=session_maker, base_dir=base_dir, printer_ids=None)
 
-    @pytest.mark.asyncio
     async def test_plain_library_file_still_fans_out_in_parallel(self, tmp_path):
         """The reporter's actual workload: one File Manager file, four printers.
 
@@ -662,7 +650,6 @@ class TestSharedLibraryRow:
         finally:
             await engine.dispose()
 
-    @pytest.mark.asyncio
     async def test_cleanup_items_never_share_a_row_in_one_pass(self, tmp_path):
         """The mutating flow must be held to one dispatch per pass.
 
@@ -690,7 +677,6 @@ class TestSharedLibraryRow:
             await engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_library_print_without_a_parseable_print_time_does_not_crash(tmp_path):
     """Regression: `_start_print` read `library_file.print_time_seconds`, a column
     LibraryFile does not have.

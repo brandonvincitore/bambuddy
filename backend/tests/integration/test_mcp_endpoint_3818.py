@@ -299,7 +299,6 @@ class TestCalls:
         assert result["isError"] is True
         text = result["content"][0]["text"]
         assert text == "Internal server error. The details are in the Bambuddy log."
-        assert "SELECT" not in text and "access_code" not in text
         assert "SELECT access_code" in caplog.text
 
     async def test_a_route_value_error_is_not_shown_as_invalid_arguments(

@@ -112,8 +112,6 @@ class TestWhatTheGuardMustNotDestroy:
         assert _sanitize_camera_url(url, RTSP_SCHEMES) == url
 
     def test_percent_encoded_credentials_survive_byte_for_byte(self):
-        """urlparse's .username/.password are already decoded, so rebuilding
-        from them would corrupt any password containing an @ or a :."""
         url = "rtsp://ad%40min:p%3Ass%40word@192.168.1.50:554/live"
         assert _sanitize_camera_url(url, RTSP_SCHEMES) == url
 
@@ -160,7 +158,6 @@ class TestRtspCaptureRefusesUnsafeUrls:
     """`_capture_rtsp_frame` — the one-shot path behind the test-connection
     endpoint, which takes url and camera_type straight off the query string."""
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "url",
         [
@@ -177,7 +174,6 @@ class TestRtspCaptureRefusesUnsafeUrls:
             assert await _capture_rtsp_frame(url, timeout=5) is None
         spawn.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_real_camera_still_captures(self):
         with fake_ffmpeg(), spawn_spy() as spawn:
             frame = await _capture_rtsp_frame("rtsp://admin:hunter2@192.168.1.50:554/live", timeout=5)
@@ -188,7 +184,6 @@ class TestRtspCaptureRefusesUnsafeUrls:
             "the camera's credentials must reach ffmpeg or every authenticated camera breaks"
         )
 
-    @pytest.mark.asyncio
     async def test_ffmpeg_is_confined_to_rtsp_protocols(self):
         """Belt and braces behind the scheme check: a stream that references
         something outside itself must not be able to pull it in."""
@@ -205,7 +200,6 @@ class TestRtspCaptureRefusesUnsafeUrls:
 class TestRtspStreamRefusesUnsafeUrls:
     """`_stream_rtsp` — the live-view path, and the one the report missed."""
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "url",
         [
@@ -222,7 +216,6 @@ class TestRtspStreamRefusesUnsafeUrls:
         assert frames == []
         spawn.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_real_camera_still_reaches_ffmpeg(self):
         with fake_ffmpeg(), spawn_spy(returncode=None) as spawn:
             [frame async for frame in _stream_rtsp("rtsp://admin:hunter2@192.168.1.50:554/live", fps=5)]

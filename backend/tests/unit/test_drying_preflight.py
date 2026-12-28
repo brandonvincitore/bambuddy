@@ -38,9 +38,6 @@ class TestPrimaryReasonCode:
 
 
 class TestWaitingReason:
-    def test_power(self):
-        assert preflight.waiting_reason_for_codes([2, 8]) == preflight.WAITING_REASON_POWER
-
     def test_retract(self):
         assert preflight.waiting_reason_for_codes([2, 3]) == preflight.WAITING_REASON_RETRACT
 

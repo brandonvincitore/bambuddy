@@ -75,8 +75,6 @@ async def spoolman_settings(db_session):
 @pytest.fixture
 def mock_spoolman_client():
     client = MagicMock()
-    client.base_url = "http://localhost:7912"
-    client.health_check = AsyncMock(return_value=True)
     client.get_spool = AsyncMock(return_value=SAMPLE_SPOOL)
 
     with patch(
@@ -97,13 +95,11 @@ def _preset(model, diameter="", code="GFSA09", name="Bambu PLA Basic @BBL H2C"):
 
 @pytest.mark.integration
 class TestInternalInventory:
-    @pytest.mark.asyncio
     async def test_empty_by_default(self, async_client: AsyncClient, spool):
         response = await async_client.get(f"{INTERNAL}/{spool.id}/filament-presets")
         assert response.status_code == 200
         assert response.json() == []
 
-    @pytest.mark.asyncio
     async def test_put_then_get_round_trips(self, async_client: AsyncClient, spool):
         response = await async_client.put(
             f"{INTERNAL}/{spool.id}/filament-presets",
@@ -120,7 +116,6 @@ class TestInternalInventory:
         assert by_model["A1 mini"]["slicer_filament"] == "GFSA21"
         assert all(r["spool_id"] == spool.id for r in rows)
 
-    @pytest.mark.asyncio
     async def test_put_replaces_rather_than_appends(self, async_client: AsyncClient, spool):
         await async_client.put(f"{INTERNAL}/{spool.id}/filament-presets", json=[_preset("H2C")])
         await async_client.put(f"{INTERNAL}/{spool.id}/filament-presets", json=[_preset("X1C")])
@@ -128,7 +123,6 @@ class TestInternalInventory:
         rows = (await async_client.get(f"{INTERNAL}/{spool.id}/filament-presets")).json()
         assert [r["printer_model"] for r in rows] == ["X1C"]
 
-    @pytest.mark.asyncio
     async def test_empty_body_clears_every_override(self, async_client: AsyncClient, spool):
         await async_client.put(f"{INTERNAL}/{spool.id}/filament-presets", json=[_preset("H2C")])
 
@@ -136,7 +130,6 @@ class TestInternalInventory:
         assert response.status_code == 200
         assert (await async_client.get(f"{INTERNAL}/{spool.id}/filament-presets")).json() == []
 
-    @pytest.mark.asyncio
     async def test_replacing_the_same_key_does_not_trip_the_unique_constraint(self, async_client: AsyncClient, spool):
         """Deletes and inserts land in one transaction, and SQLAlchemy is free
         to order the INSERTs first. Re-saving the same (model, diameter) with a
@@ -153,7 +146,6 @@ class TestInternalInventory:
         assert len(rows) == 1
         assert rows[0]["slicer_filament"] == "GFSA11"
 
-    @pytest.mark.asyncio
     async def test_duplicate_key_is_rejected_without_losing_the_stored_rows(self, async_client: AsyncClient, spool):
         await async_client.put(f"{INTERNAL}/{spool.id}/filament-presets", json=[_preset("H2C")])
 
@@ -163,16 +155,13 @@ class TestInternalInventory:
         )
         assert response.status_code == 422
 
-        # The rejected save must not have taken the existing override with it.
         rows = (await async_client.get(f"{INTERNAL}/{spool.id}/filament-presets")).json()
         assert [r["printer_model"] for r in rows] == ["H2C"]
 
-    @pytest.mark.asyncio
     async def test_unknown_spool_is_404(self, async_client: AsyncClient):
         response = await async_client.put(f"{INTERNAL}/999999/filament-presets", json=[_preset("H2C")])
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     async def test_blank_model_is_rejected(self, async_client: AsyncClient, spool):
         """An empty printer_model would store a row the cascade can never
         match, since it refuses to resolve without a model."""
@@ -182,13 +171,11 @@ class TestInternalInventory:
 
 @pytest.mark.integration
 class TestSpoolmanInventory:
-    @pytest.mark.asyncio
     async def test_empty_by_default(self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client):
         response = await async_client.get(f"{SPOOLMAN}/7/filament-presets")
         assert response.status_code == 200
         assert response.json() == []
 
-    @pytest.mark.asyncio
     async def test_put_then_get_round_trips(self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client):
         response = await async_client.put(
             f"{SPOOLMAN}/7/filament-presets",
@@ -201,7 +188,6 @@ class TestSpoolmanInventory:
         assert all(r["spool_id"] == 7 for r in rows)
         assert {r["nozzle_diameter"] for r in rows} == {"", "0.2"}
 
-    @pytest.mark.asyncio
     async def test_put_replaces_rather_than_appends(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
     ):
@@ -211,7 +197,6 @@ class TestSpoolmanInventory:
         rows = (await async_client.get(f"{SPOOLMAN}/7/filament-presets")).json()
         assert [r["printer_model"] for r in rows] == ["X1C"]
 
-    @pytest.mark.asyncio
     async def test_duplicate_key_is_rejected_without_losing_the_stored_rows(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
     ):
@@ -226,7 +211,6 @@ class TestSpoolmanInventory:
         rows = (await async_client.get(f"{SPOOLMAN}/7/filament-presets")).json()
         assert [r["printer_model"] for r in rows] == ["H2C"]
 
-    @pytest.mark.asyncio
     async def test_one_spools_overrides_do_not_leak_into_another(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
     ):

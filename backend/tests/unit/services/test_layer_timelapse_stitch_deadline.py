@@ -16,17 +16,7 @@ import pytest
 
 from backend.app.services import layer_timelapse
 from backend.app.services.layer_timelapse import TimelapseSession
-
-
-@pytest.fixture
-def base_dir(tmp_path, monkeypatch):
-    fake = MagicMock(base_dir=tmp_path)
-    monkeypatch.setattr(layer_timelapse, "settings", fake)
-    layer_timelapse._active_sessions.clear()
-    layer_timelapse._finalizing_sessions.clear()
-    yield tmp_path
-    layer_timelapse._active_sessions.clear()
-    layer_timelapse._finalizing_sessions.clear()
+from backend.tests.unit.services.test_layer_timelapse import base_dir as base_dir
 
 
 def _session_with_frames(printer_id: int, frames: int) -> TimelapseSession:
@@ -42,7 +32,6 @@ def test_the_stitch_deadline_grows_with_the_frames(frames, seconds):
     assert layer_timelapse._stitch_timeout(frames) == seconds
 
 
-@pytest.mark.asyncio
 async def test_a_stitch_past_its_deadline_is_killed_and_reaped(base_dir, monkeypatch):
     session = _session_with_frames(1, 3)
     proc = MagicMock()
@@ -65,7 +54,6 @@ async def test_a_stitch_past_its_deadline_is_killed_and_reaped(base_dir, monkeyp
     proc.wait.assert_awaited()
 
 
-@pytest.mark.asyncio
 async def test_a_failed_stitch_keeps_its_frames(base_dir):
     session = _session_with_frames(1, 3)
     layer_timelapse._active_sessions[1] = session
@@ -82,7 +70,6 @@ async def test_a_failed_stitch_keeps_its_frames(base_dir):
     assert marker.exists() and "frames.txt" in marker.read_text()
 
 
-@pytest.mark.asyncio
 async def test_without_ffmpeg_the_frames_are_not_kept(base_dir):
     """Nothing a later attempt could do differently: an install without ffmpeg
     would otherwise keep every print's frames."""
@@ -95,7 +82,6 @@ async def test_without_ffmpeg_the_frames_are_not_kept(base_dir):
     assert not session.frames_dir.exists()
 
 
-@pytest.mark.asyncio
 async def test_a_stitch_cut_short_by_a_restart_keeps_its_frames(base_dir):
     """Marked before ffmpeg starts: at startup the janitor sees a kept folder."""
     session = _session_with_frames(1, 3)
@@ -116,7 +102,6 @@ async def test_a_stitch_cut_short_by_a_restart_keeps_its_frames(base_dir):
     assert marked_while_running == [True]
 
 
-@pytest.mark.asyncio
 async def test_a_failed_stitch_leaves_no_partial_video(base_dir, monkeypatch):
     session = _session_with_frames(1, 3)
     output = session.frames_dir.parent / "timelapse_x.mp4"
@@ -137,7 +122,6 @@ async def test_a_failed_stitch_leaves_no_partial_video(base_dir, monkeypatch):
     assert not output.exists()
 
 
-@pytest.mark.asyncio
 async def test_two_stitches_of_one_printer_are_both_protected(base_dir):
     """A short print can finish while a long one still stitches; the janitor
     now runs while Bambuddy does, so the first must stay protected."""
@@ -165,7 +149,6 @@ async def test_two_stitches_of_one_printer_are_both_protected(base_dir):
     assert 1 not in layer_timelapse._finalizing_sessions
 
 
-@pytest.mark.asyncio
 async def test_a_successful_stitch_still_cleans_up(base_dir):
     session = _session_with_frames(1, 3)
     layer_timelapse._active_sessions[1] = session
@@ -203,9 +186,7 @@ def test_the_janitor_still_reaps_ordinary_orphans(base_dir):
     assert layer_timelapse.cleanup_orphaned_timelapse_sessions() == 1
 
 
-@pytest.mark.asyncio
-async def test_the_janitor_also_runs_while_bambuddy_does(monkeypatch):
-    """Hourly, so kept frames go after a day rather than at the next restart."""
+async def _run_camera_cleanup_cycles(monkeypatch, cycles, *, stream_error=None):
     from backend.app import main
 
     sweeps = []
@@ -213,20 +194,25 @@ async def test_the_janitor_also_runs_while_bambuddy_does(monkeypatch):
 
     async def fake_sleep(_seconds):
         rounds["n"] += 1
-        if rounds["n"] >= main.TIMELAPSE_CLEANUP_EVERY * 2:
+        if rounds["n"] >= main.TIMELAPSE_CLEANUP_EVERY * cycles:
             raise asyncio.CancelledError
 
-    monkeypatch.setattr("backend.app.api.routes.camera.cleanup_orphaned_streams", AsyncMock())
+    monkeypatch.setattr("backend.app.api.routes.camera.cleanup_orphaned_streams", AsyncMock(side_effect=stream_error))
     monkeypatch.setattr(layer_timelapse, "cleanup_orphaned_timelapse_sessions", lambda: sweeps.append(1) or 0)
     monkeypatch.setattr(main.asyncio, "sleep", fake_sleep)
 
     with pytest.raises(asyncio.CancelledError):
         await main._camera_cleanup_loop()
 
+    return sweeps
+
+
+async def test_the_janitor_also_runs_while_bambuddy_does(monkeypatch):
+    """Hourly, so kept frames go after a day rather than at the next restart."""
+    sweeps = await _run_camera_cleanup_cycles(monkeypatch, 2)
     assert len(sweeps) == 2
 
 
-@pytest.mark.asyncio
 async def test_a_failed_attach_leaves_the_next_prints_session_alone():
     """The completed print's session left _active_sessions when its stitch
     began; the one there now is the next print's."""
@@ -239,7 +225,6 @@ async def test_a_failed_attach_leaves_the_next_prints_session_alone():
     assert 'if print_status != "completed":' in source[i : i + 600]
 
 
-@pytest.mark.asyncio
 async def test_ffmpeg_that_cannot_be_started_does_not_keep_the_frames(base_dir):
     session = _session_with_frames(1, 3)
     layer_timelapse._active_sessions[1] = session
@@ -253,7 +238,6 @@ async def test_ffmpeg_that_cannot_be_started_does_not_keep_the_frames(base_dir):
     assert not session.frames_dir.exists()
 
 
-@pytest.mark.asyncio
 async def test_a_session_is_protected_before_it_leaves_the_active_list(base_dir, monkeypatch):
     """The janitor runs in a thread: there must be no moment in which the
     stitching session is in neither list."""
@@ -274,7 +258,6 @@ async def test_a_session_is_protected_before_it_leaves_the_active_list(base_dir,
     assert 1 not in layer_timelapse._finalizing_sessions
 
 
-@pytest.mark.asyncio
 async def test_a_session_without_frames_is_not_left_protected(base_dir):
     session = _session_with_frames(1, 0)
     layer_timelapse._active_sessions[1] = session
@@ -284,31 +267,11 @@ async def test_a_session_without_frames_is_not_left_protected(base_dir):
     assert 1 not in layer_timelapse._active_sessions
 
 
-@pytest.mark.asyncio
 async def test_the_janitor_runs_even_when_the_stream_cleanup_fails(monkeypatch):
-    from backend.app import main
-
-    sweeps = []
-    rounds = {"n": 0}
-
-    async def fake_sleep(_seconds):
-        rounds["n"] += 1
-        if rounds["n"] >= main.TIMELAPSE_CLEANUP_EVERY:
-            raise asyncio.CancelledError
-
-    monkeypatch.setattr(
-        "backend.app.api.routes.camera.cleanup_orphaned_streams", AsyncMock(side_effect=RuntimeError("ps failed"))
-    )
-    monkeypatch.setattr(layer_timelapse, "cleanup_orphaned_timelapse_sessions", lambda: sweeps.append(1) or 0)
-    monkeypatch.setattr(main.asyncio, "sleep", fake_sleep)
-
-    with pytest.raises(asyncio.CancelledError):
-        await main._camera_cleanup_loop()
-
+    sweeps = await _run_camera_cleanup_cycles(monkeypatch, 1, stream_error=RuntimeError("ps failed"))
     assert sweeps == [1]
 
 
-@pytest.mark.asyncio
 async def test_an_ffmpeg_error_keeps_the_frames_end_to_end(base_dir):
     session = _session_with_frames(1, 3)
     layer_timelapse._active_sessions[1] = session

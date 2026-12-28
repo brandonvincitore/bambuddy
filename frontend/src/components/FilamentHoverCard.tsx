@@ -1,8 +1,9 @@
-import { useState, useRef, useEffect, useLayoutEffect, type ReactNode } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Droplets, Copy, Check, Settings2, Package, Unlink, Tag } from 'lucide-react';
+import { copyTextToClipboard } from '../utils/clipboard';
 import { isLightColor, resolveSpoolColorName } from '../utils/colors';
 import { buildFilamentBackground, parseStops } from './filamentSwatchHelpers';
 
@@ -18,14 +19,12 @@ interface FilamentData {
   kFactor: string;
   fillLevel: number | null; // null = unknown
   trayUuid?: string | null; // Bambu Lab spool UUID for Spoolman linking
-  tagUid?: string | null; // Generic NFC tag UID fallback for linking
   fillSource?: 'ams' | 'spoolman' | 'inventory'; // Source of fill level data
 }
 
 interface SpoolmanConfig {
   enabled: boolean;
   linkedSpoolId?: number | null; // Spoolman spool ID if this tray is already linked
-  spoolmanUrl?: string | null; // Base URL for Spoolman (for "Open in Spoolman" link)
 }
 
 interface InventoryConfig {
@@ -192,20 +191,17 @@ function useSlotCard(disabled = false) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isVisible]);
 
-  // Cleanup timeout on unmount
   useEffect(() => clearTimer, []);
 
   return { isVisible, triggerRef, cardRef, triggerProps, hoverProps, dismiss };
 }
 
-/**
- * A hover card that displays filament details when hovering over AMS slots.
- * Replaces the basic browser tooltip with a styled popover.
- */
-export function FilamentHoverCard({ data, children, disabled, className = '', spoolman, inventory, configureSlot, actions }: FilamentHoverCardProps) {
-  const { t } = useTranslation();
-  const navigate = useNavigate();
-  const { isVisible, triggerRef, cardRef, triggerProps, hoverProps, dismiss } = useSlotCard(disabled);
+function useSlotCardPosition(
+  isVisible: boolean,
+  triggerRef: RefObject<HTMLDivElement | null>,
+  cardRef: RefObject<HTMLDivElement | null>,
+  canFlipBelow: boolean,
+) {
   const [position, setPosition] = useState<'top' | 'bottom'>('top');
   // Screen-space coordinates for the portaled card (#1336 follow-up). Using
   // a portal + position:fixed lets the popover escape sibling printer cards
@@ -213,42 +209,6 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
   // a card later in DOM order draws over the hover popover regardless of
   // z-index because z-index doesn't cross stacking-context boundaries.
   const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
-  const [copied, setCopied] = useState(false);
-
-  const handleCopyUuid = () => {
-    const uuid = data.trayUuid;
-    if (!uuid) return;
-
-    // Try modern clipboard API first, fallback to execCommand
-    if (navigator.clipboard && window.isSecureContext) {
-      navigator.clipboard.writeText(uuid).then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-      }).catch(() => {
-        // Fallback on error
-        fallbackCopy(uuid);
-      });
-    } else {
-      fallbackCopy(uuid);
-    }
-  };
-
-  const fallbackCopy = (text: string) => {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.style.position = 'fixed';
-    textarea.style.opacity = '0';
-    document.body.appendChild(textarea);
-    textarea.select();
-    try {
-      document.execCommand('copy');
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      console.error('Failed to copy to clipboard');
-    }
-    document.body.removeChild(textarea);
-  };
 
   // Compute placement (top/bottom) + screen coordinates for the portaled
   // card. Runs on visibility change, scroll, and resize so the popover
@@ -269,7 +229,7 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
       const spaceAbove = triggerRect.top - headerHeight;
       const spaceBelow = window.innerHeight - triggerRect.bottom;
       const placement: 'top' | 'bottom' =
-        spaceAbove < cardHeight + 12 && spaceBelow > spaceAbove ? 'bottom' : 'top';
+        canFlipBelow && spaceAbove < cardHeight + 12 && spaceBelow > spaceAbove ? 'bottom' : 'top';
       const centerX = triggerRect.left + triggerRect.width / 2;
       const left = Math.max(8, Math.min(centerX - cardWidth / 2, window.innerWidth - cardWidth - 8));
       const top = placement === 'top' ? triggerRect.top - cardHeight - 8 : triggerRect.bottom + 8;
@@ -287,9 +247,30 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
       window.removeEventListener('scroll', compute, true);
       window.removeEventListener('resize', compute);
     };
-  }, [isVisible, triggerRef, cardRef]);
+  }, [isVisible, triggerRef, cardRef, canFlipBelow]);
 
-  // Get fill bar color based on percentage
+  return { coords, position };
+}
+
+/**
+ * A hover card that displays filament details when hovering over AMS slots.
+ * Replaces the basic browser tooltip with a styled popover.
+ */
+export function FilamentHoverCard({ data, children, disabled, className = '', spoolman, inventory, configureSlot, actions }: FilamentHoverCardProps) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const { isVisible, triggerRef, cardRef, triggerProps, hoverProps, dismiss } = useSlotCard(disabled);
+  const { coords, position } = useSlotCardPosition(isVisible, triggerRef, cardRef, true);
+  const [copied, setCopied] = useState(false);
+
+  const handleCopyUuid = async () => {
+    if (!data.trayUuid) return;
+    if (await copyTextToClipboard(data.trayUuid)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
+  };
+
   const getFillColor = (fill: number): string => {
     if (fill <= 15) return '#ef4444'; // red
     if (fill <= 30) return '#f97316'; // orange
@@ -398,13 +379,11 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
           }}
           {...hoverProps}
         >
-          {/* Card container */}
           <div className="
             w-52 bg-bambu-dark-secondary border border-bambu-dark-tertiary
             rounded-lg shadow-xl overflow-hidden
             backdrop-blur-sm
           ">
-            {/* Color swatch header - the hero element */}
             <div
               className="h-12 relative overflow-hidden"
               style={
@@ -416,7 +395,6 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
               {/* Subtle gradient overlay for depth */}
               <div className="absolute inset-0 bg-gradient-to-b from-white/10 to-transparent" />
 
-              {/* Color name on swatch */}
               <div className="absolute inset-0 flex items-center justify-center">
                 <span
                   className={
@@ -442,9 +420,7 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
               </div>
             </div>
 
-            {/* Details section */}
             <div className="p-3 space-y-2.5">
-              {/* Profile name */}
               <div className="flex items-center justify-between">
                 <span className="text-[10px] uppercase tracking-wider text-bambu-gray font-medium">
                   {t('ams.profile')}
@@ -454,7 +430,6 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
                 </span>
               </div>
 
-              {/* K Factor */}
               <div className="flex items-center justify-between">
                 <span className="text-[10px] uppercase tracking-wider text-bambu-gray font-medium">
                   {t('ams.kFactor')}
@@ -464,7 +439,6 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
                 </span>
               </div>
 
-              {/* Fill Level */}
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] uppercase tracking-wider text-bambu-gray font-medium flex items-center gap-1">
@@ -479,7 +453,6 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
                     )}
                   </span>
                 </div>
-                {/* Fill bar */}
                 <div className="h-1.5 bg-black/40 rounded-full overflow-hidden">
                   {data.fillLevel !== null ? (
                     <div
@@ -498,7 +471,6 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
               {/* Spoolman section - only show if enabled */}
               {spoolman?.enabled && (
                 <div className="pt-2 mt-2 border-t border-bambu-dark-tertiary space-y-2">
-                  {/* Tray UUID with copy button */}
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] uppercase tracking-wider text-bambu-gray font-medium">
                       {t('spoolman.spoolId')}
@@ -528,21 +500,18 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
 
                   {/* Open in inventory button (when already linked to a Spoolman spool) */}
                   {spoolman.linkedSpoolId && (
-                    <>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          dismiss();
-                          navigate(`/inventory?spool=${spoolman.linkedSpoolId}`);
-                        }}
-                        className="w-full flex items-center justify-start gap-1.5 px-2 py-1.5 text-xs font-medium rounded transition-colors bg-bambu-green/20 hover:bg-bambu-green/40 text-bambu-green"
-                        title={t('inventory.openInInventory')}
-                      >
-                        <Package className="w-3.5 h-3.5" />
-                        {t('inventory.openInInventory')}
-                      </button>
-
-                    </>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        dismiss();
+                        navigate(`/inventory?spool=${spoolman.linkedSpoolId}`);
+                      }}
+                      className="w-full flex items-center justify-start gap-1.5 px-2 py-1.5 text-xs font-medium rounded transition-colors bg-bambu-green/20 hover:bg-bambu-green/40 text-bambu-green"
+                      title={t('inventory.openInInventory')}
+                    >
+                      <Package className="w-3.5 h-3.5" />
+                      {t('inventory.openInInventory')}
+                    </button>
                   )}
 
                   {/* Link/Unlink action buttons intentionally NOT rendered
@@ -684,7 +653,6 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
             </div>
           </div>
 
-          {/* Arrow pointer */}
           <div
             className={`
               absolute left-1/2 -translate-x-1/2 w-0 h-0
@@ -724,35 +692,7 @@ interface EmptySlotHoverCardProps {
 export function EmptySlotHoverCard({ children, className = '', configureSlot, onAssignSpool, actions, kind, assigned }: EmptySlotHoverCardProps) {
   const { t } = useTranslation();
   const { isVisible, triggerRef, cardRef, triggerProps, hoverProps, dismiss } = useSlotCard();
-  // Screen-space coords for the portaled card — same pattern as
-  // FilamentHoverCard, see comment there (#1336 follow-up).
-  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
-
-  useLayoutEffect(() => {
-    if (!isVisible) {
-      setCoords(null);
-      return;
-    }
-    const compute = () => {
-      if (!triggerRef.current || !cardRef.current) return;
-      const triggerRect = triggerRef.current.getBoundingClientRect();
-      const cardHeight = cardRef.current.offsetHeight;
-      const cardWidth = cardRef.current.offsetWidth;
-      const centerX = triggerRect.left + triggerRect.width / 2;
-      const left = Math.max(8, Math.min(centerX - cardWidth / 2, window.innerWidth - cardWidth - 8));
-      const top = triggerRect.top - cardHeight - 8;
-      setCoords({ top, left });
-    };
-    compute();
-    const rafId = requestAnimationFrame(compute);
-    window.addEventListener('scroll', compute, true);
-    window.addEventListener('resize', compute);
-    return () => {
-      cancelAnimationFrame(rafId);
-      window.removeEventListener('scroll', compute, true);
-      window.removeEventListener('resize', compute);
-    };
-  }, [isVisible, triggerRef, cardRef]);
+  const { coords } = useSlotCardPosition(isVisible, triggerRef, cardRef, false);
 
   return (
     <div
@@ -795,7 +735,6 @@ export function EmptySlotHoverCard({ children, className = '', configureSlot, on
                 {kind === 'reset' ? t('ams.emptySlotReset') : t('ams.emptySlot')}
               </div>
             )}
-            {/* Configure slot button */}
             {(configureSlot?.enabled || onAssignSpool || assigned?.onUnassign || actions) && (
               <div className="px-2 pb-2 space-y-1">
                 {/* Assign before Configure, matching the filled-slot card

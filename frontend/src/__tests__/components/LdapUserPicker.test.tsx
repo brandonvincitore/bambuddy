@@ -98,7 +98,6 @@ describe('LdapUserPicker', () => {
 
     // Result list renders with the username + display name visible.
     const resultRow = await screen.findByText('jdoe');
-    expect(resultRow).toBeInTheDocument();
     expect(screen.getByText(/john doe/i)).toBeInTheDocument();
 
     await user.click(resultRow);
@@ -137,9 +136,6 @@ describe('LdapUserPicker', () => {
       expect(screen.getByText(/already provisioned/i)).toBeInTheDocument();
     });
 
-    // The row's <button> is disabled — userEvent.click will throw, so we just
-    // assert the disabled attribute is set, which is the contract that drives
-    // the cursor + opacity styling.
     const rowButton = screen.getByText('existing').closest('button')!;
     expect(rowButton).toBeDisabled();
 

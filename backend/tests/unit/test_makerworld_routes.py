@@ -10,9 +10,9 @@ listing endpoint.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
+from sqlalchemy import select
 
 from backend.app.api.routes import makerworld as makerworld_routes
 from backend.app.core.permissions import Permission
@@ -48,10 +48,7 @@ def _fake_service(**stubs):
     svc = AsyncMock()
     svc.close = AsyncMock()
     for name, value in stubs.items():
-        if callable(value) and not isinstance(value, AsyncMock):
-            setattr(svc, name, AsyncMock(side_effect=value))
-        else:
-            setattr(svc, name, AsyncMock(return_value=value))
+        setattr(svc, name, AsyncMock(return_value=value))
     return svc
 
 
@@ -110,10 +107,7 @@ class TestThumbnail:
     def _patch_service(self, svc):
         return patch("backend.app.api.routes.makerworld.MakerWorldService", return_value=svc)
 
-    @pytest.mark.asyncio
     async def test_proxies_image_with_immutable_cache(self, async_client):
-        from unittest.mock import MagicMock
-
         svc = MagicMock()
         svc.fetch_thumbnail = AsyncMock(return_value=(b"png-bytes", "image/png"))
         svc.close = AsyncMock()
@@ -132,10 +126,7 @@ class TestThumbnail:
         assert svc.fetch_thumbnail.await_args.args[0] == "https://makerworld.bblmw.com/img/x.png"
         svc.close.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_allowlist_comes_from_the_provider_descriptor(self, async_client):
-        from unittest.mock import MagicMock
-
         svc = MagicMock()
         svc.fetch_thumbnail = AsyncMock(return_value=(b"x", "image/png"))
         svc.close = AsyncMock()
@@ -147,10 +138,7 @@ class TestThumbnail:
             )
         assert cls.call_args.kwargs["thumbnail_hosts"] == makerworld_provider.thumbnail_hosts()
 
-    @pytest.mark.asyncio
     async def test_non_cdn_host_is_a_clean_400(self, async_client):
-        from unittest.mock import MagicMock
-
         from backend.app.services.model_providers.makerworld.errors import MakerWorldUrlError
 
         svc = MagicMock()
@@ -169,7 +157,6 @@ class TestThumbnail:
 
 
 class TestStatus:
-    @pytest.mark.asyncio
     async def test_status_reports_no_token_by_default(self, async_client, db_session):
         resp = await async_client.get("/api/v1/makerworld/status")
         assert resp.status_code == 200
@@ -178,7 +165,6 @@ class TestStatus:
         # sign_in_expired is False, not True: there is no sign-in to have expired.
         assert body == {"has_cloud_token": False, "can_download": False, "sign_in_expired": False}
 
-    @pytest.mark.asyncio
     async def test_rejected_token_blocks_download_and_reports_expired(self, async_client, db_session):
         """A token Bambu has already rejected downloads nothing. ``can_download``
         used to be a bare alias for ``has_cloud_token``, so the import button
@@ -199,7 +185,6 @@ class TestStatus:
             "sign_in_expired": True,
         }
 
-    @pytest.mark.asyncio
     async def test_sign_in_expired_reads_credential_rejected_not_auth_error(self, async_client):
         """The route keys ``sign_in_expired`` off the machine-readable
         ``credential_rejected`` flag, not ``auth_error`` (review round 3 note 1):
@@ -228,7 +213,6 @@ class TestStatus:
 
 
 class TestResolve:
-    @pytest.mark.asyncio
     async def test_rejects_non_makerworld_url(self, async_client):
         resp = await async_client.post(
             "/api/v1/makerworld/resolve",
@@ -239,7 +223,6 @@ class TestResolve:
         assert resp.status_code == 400
         assert "provider" in resp.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     async def test_happy_path_returns_design_and_instances(self, async_client):
         design_payload = {"id": 1400373, "title": "Seed Starter"}
         instances_payload = [
@@ -267,7 +250,6 @@ class TestResolve:
         assert len(body["instances"]) == 2
         assert body["already_imported_library_ids"] == []
 
-    @pytest.mark.asyncio
     async def test_flags_already_imported_library_ids(self, async_client, db_session):
         """Both dedupe shapes must be found through the provider's
         ``source_url_filter``: the whole-model canonical URL *and* any
@@ -290,8 +272,6 @@ class TestResolve:
         )
         db_session.add_all([model_row, plate_row])
         await db_session.commit()
-        await db_session.refresh(model_row)
-        await db_session.refresh(plate_row)
 
         svc = _fake_service(
             resolve=ProviderResolvedModel(
@@ -309,7 +289,6 @@ class TestResolve:
         assert resp.status_code == 200, resp.text
         assert sorted(resp.json()["already_imported_library_ids"]) == sorted([model_row.id, plate_row.id])
 
-    @pytest.mark.asyncio
     async def test_gate_uses_the_permission_of_the_provider_the_url_routes_to(self, async_client):
         """Same rule as import, keyed off the pasted URL instead of
         ``source_type``: a link that routes to another provider is gated on
@@ -343,7 +322,6 @@ class TestImport:
 
     _FAKE_3MF_BYTES = b"PK\x03\x04not-a-real-3mf"
 
-    @pytest.mark.asyncio
     async def test_returns_existing_on_source_url_match(self, async_client, db_session):
         """Re-importing a model we already have must NOT re-download.
 
@@ -360,7 +338,6 @@ class TestImport:
         )
         db_session.add(existing)
         await db_session.commit()
-        await db_session.refresh(existing)
 
         svc = _fake_service(get_download=_download_info())
         svc.download = AsyncMock()  # must remain uncalled
@@ -378,15 +355,11 @@ class TestImport:
         assert body["profile_id"] == 298919107
         svc.download.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_unknown_source_type_is_a_clean_400(self, async_client, db_session):
         """``source_type`` names the provider (there is no URL to route on);
         an unregistered value is a client-input problem — 400 before any
         service is built or bytes downloaded."""
-        svc = _fake_service(
-            get_download=_download_info(),
-            download=ProviderDownload(file_bytes=self._FAKE_3MF_BYTES, filename="benchy.3mf"),
-        )
+        svc = _fake_service(get_download=_download_info())
         svc.download = AsyncMock()
 
         with patch("backend.app.api.routes.makerworld._build_service", AsyncMock(return_value=svc)):
@@ -398,12 +371,9 @@ class TestImport:
         assert "thingiverse" in resp.json()["detail"].lower()
         svc.download.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_unknown_source_type_creates_no_folder_side_effect(self, async_client, db_session):
         """Provider resolution must precede destination handling — a rejected
         request must not leave an auto-created default folder behind."""
-        from sqlalchemy import select
-
         svc = _fake_service(get_download=_download_info())
 
         with patch("backend.app.api.routes.makerworld._build_service", AsyncMock(return_value=svc)):
@@ -415,14 +385,16 @@ class TestImport:
         result = await db_session.execute(select(LibraryFolder))
         assert result.scalars().all() == []
 
-    @pytest.mark.asyncio
-    async def test_autocreates_makerworld_folder_when_folder_id_none(self, async_client, db_session):
-        """Default destination — a top-level "MakerWorld" folder — is created
-        on first import so users don't have to set it up."""
-        svc = _fake_service(
+    def _import_service(self):
+        return _fake_service(
             get_download=_download_info(),
             download=ProviderDownload(file_bytes=self._FAKE_3MF_BYTES, filename="benchy.3mf"),
         )
+
+    async def test_autocreates_makerworld_folder_when_folder_id_none(self, async_client, db_session):
+        """Default destination — a top-level "MakerWorld" folder — is created
+        on first import so users don't have to set it up."""
+        svc = self._import_service()
 
         with patch("backend.app.api.routes.makerworld._build_service", AsyncMock(return_value=svc)):
             resp = await async_client.post(
@@ -432,7 +404,6 @@ class TestImport:
         assert resp.status_code == 200, resp.text
 
         # The new folder should exist, at the root.
-        from sqlalchemy import select
 
         result = await db_session.execute(
             select(LibraryFolder).where(LibraryFolder.name == "MakerWorld", LibraryFolder.parent_id.is_(None))
@@ -440,17 +411,13 @@ class TestImport:
         folder = result.scalar_one()
         assert resp.json()["folder_id"] == folder.id
 
-    @pytest.mark.asyncio
     async def test_default_folder_comes_from_resolved_provider(self, async_client, db_session):
         """``import_instance`` must read ``default_folder_name`` off the provider
         it resolved — not the MakerWorld singleton (review round 3 fix). Latent
         with one provider, but the difference is visible behind a stand-in: a
         second provider's import lands in *its* folder, not "MakerWorld"."""
         dummy = _DummyProvider(default_folder_name="Dummy Imports")
-        svc = _fake_service(
-            get_download=_download_info(),
-            download=ProviderDownload(file_bytes=self._FAKE_3MF_BYTES, filename="benchy.3mf"),
-        )
+        svc = self._import_service()
 
         with (
             patch("backend.app.api.routes.makerworld._provider_for_source", return_value=dummy),
@@ -461,8 +428,6 @@ class TestImport:
                 json={"model_id": 1400373, "profile_id": 298919107, "source_type": "dummy"},
             )
         assert resp.status_code == 200, resp.text
-
-        from sqlalchemy import select
 
         result = await db_session.execute(
             select(LibraryFolder).where(LibraryFolder.name == "Dummy Imports", LibraryFolder.parent_id.is_(None))
@@ -475,16 +440,12 @@ class TestImport:
             )
         ).scalar_one_or_none() is None
 
-    @pytest.mark.asyncio
     async def test_none_default_folder_name_imports_to_library_root(self, async_client, db_session):
         """A provider that leaves ``default_folder_name`` unset imports into the
         library root rather than minting a NULL-named folder (review round 3,
         note 3)."""
         dummy = _DummyProvider(default_folder_name=None)
-        svc = _fake_service(
-            get_download=_download_info(),
-            download=ProviderDownload(file_bytes=self._FAKE_3MF_BYTES, filename="benchy.3mf"),
-        )
+        svc = self._import_service()
 
         with (
             patch("backend.app.api.routes.makerworld._provider_for_source", return_value=dummy),
@@ -497,20 +458,14 @@ class TestImport:
         assert resp.status_code == 200, resp.text
         assert resp.json()["folder_id"] is None
 
-        from sqlalchemy import select
-
         result = await db_session.execute(select(LibraryFolder))
         assert result.scalars().all() == []
 
-    @pytest.mark.asyncio
     async def test_gate_uses_the_makerworld_permission_for_makerworld(self, async_client):
         """Control for the test below: the default ``source_type`` still gates
         on ``makerworld:import``, exactly as the route decorator used to."""
         seen, factory = _permission_spy()
-        svc = _fake_service(
-            get_download=_download_info(),
-            download=ProviderDownload(file_bytes=self._FAKE_3MF_BYTES, filename="benchy.3mf"),
-        )
+        svc = self._import_service()
 
         with (
             patch("backend.app.api.routes.makerworld.require_permission_if_auth_enabled", factory),
@@ -523,7 +478,6 @@ class TestImport:
         assert resp.status_code == 200, resp.text
         assert seen == [Permission.MAKERWORLD_IMPORT]
 
-    @pytest.mark.asyncio
     async def test_gate_uses_the_resolved_providers_permission(self, async_client):
         """The permission is the resolved provider's, not the MakerWorld
         singleton's. It cannot be a route dependency — FastAPI resolves those
@@ -532,10 +486,7 @@ class TestImport:
         ``makerworld:import``."""
         seen, factory = _permission_spy()
         dummy = _DummyProvider()
-        svc = _fake_service(
-            get_download=_download_info(),
-            download=ProviderDownload(file_bytes=self._FAKE_3MF_BYTES, filename="benchy.3mf"),
-        )
+        svc = self._import_service()
 
         with (
             patch("backend.app.api.routes.makerworld.require_permission_if_auth_enabled", factory),
@@ -548,17 +499,12 @@ class TestImport:
             )
         assert resp.status_code == 200, resp.text
         assert seen == [Permission.LIBRARY_UPLOAD]
-        assert Permission.MAKERWORLD_IMPORT not in seen
 
-    @pytest.mark.asyncio
     async def test_provider_without_a_permission_is_refused_not_waved_through(self, async_client, db_session):
         """``import_permission`` is optional on the descriptor, so "unset" must
         fail closed rather than read as "unrestricted"."""
         dummy = _DummyProvider(import_permission=None)
-        svc = _fake_service(
-            get_download=_download_info(),
-            download=ProviderDownload(file_bytes=self._FAKE_3MF_BYTES, filename="benchy.3mf"),
-        )
+        svc = self._import_service()
 
         with (
             patch("backend.app.api.routes.makerworld._provider_for_source", return_value=dummy),
@@ -571,23 +517,16 @@ class TestImport:
         assert resp.status_code == 500
         assert "declares no permission" in resp.json()["detail"]
 
-        from sqlalchemy import select
-
         assert (await db_session.execute(select(LibraryFile))).scalars().all() == []
 
-    @pytest.mark.asyncio
     async def test_uses_existing_folder_when_folder_id_provided(self, async_client, db_session):
         """Caller-supplied ``folder_id`` must be honoured even if the default
         ``MakerWorld`` folder also exists — no silent hijacking."""
         folder = LibraryFolder(name="MyCustomFolder", parent_id=None)
         db_session.add(folder)
         await db_session.commit()
-        await db_session.refresh(folder)
 
-        svc = _fake_service(
-            get_download=_download_info(),
-            download=ProviderDownload(file_bytes=self._FAKE_3MF_BYTES, filename="benchy.3mf"),
-        )
+        svc = self._import_service()
 
         with patch("backend.app.api.routes.makerworld._build_service", AsyncMock(return_value=svc)):
             resp = await async_client.post(
@@ -597,14 +536,10 @@ class TestImport:
         assert resp.status_code == 200, resp.text
         assert resp.json()["folder_id"] == folder.id
 
-    @pytest.mark.asyncio
     async def test_canonical_source_url_includes_profile_id(self, async_client, db_session):
         """The saved row's ``source_url`` must include ``#profileId-`` so two
         plates of the same model become two library rows (dedupe is per-plate)."""
-        svc = _fake_service(
-            get_download=_download_info(),
-            download=ProviderDownload(file_bytes=self._FAKE_3MF_BYTES, filename="benchy.3mf"),
-        )
+        svc = self._import_service()
 
         with patch("backend.app.api.routes.makerworld._build_service", AsyncMock(return_value=svc)):
             resp = await async_client.post(
@@ -613,14 +548,11 @@ class TestImport:
             )
         assert resp.status_code == 200, resp.text
 
-        from sqlalchemy import select
-
         row = (
             await db_session.execute(select(LibraryFile).where(LibraryFile.id == resp.json()["library_file_id"]))
         ).scalar_one()
         assert row.source_url == "https://makerworld.com/models/1400373#profileId-298919107"
 
-    @pytest.mark.asyncio
     async def test_filename_from_upstream_is_basenamed(self, async_client, db_session):
         """Defence-in-depth: a malicious ``name`` from the upstream manifest
         (e.g. ``"../../evil.3mf"``) must not persist path components into the
@@ -639,15 +571,11 @@ class TestImport:
         assert resp.status_code == 200, resp.text
         assert resp.json()["filename"] == "evil.3mf"
 
-    @pytest.mark.asyncio
     async def test_response_includes_profile_id(self, async_client, db_session):
         """UI matches imports back to the plate row via ``profile_id`` — the
         response field must always be populated, even when the caller provided
         it explicitly (rather than the backend falling back to design defaults)."""
-        svc = _fake_service(
-            get_download=_download_info(),
-            download=ProviderDownload(file_bytes=self._FAKE_3MF_BYTES, filename="benchy.3mf"),
-        )
+        svc = self._import_service()
 
         with patch("backend.app.api.routes.makerworld._build_service", AsyncMock(return_value=svc)):
             resp = await async_client.post(
@@ -657,7 +585,6 @@ class TestImport:
         assert resp.status_code == 200, resp.text
         assert resp.json()["profile_id"] == 298919107
 
-    @pytest.mark.asyncio
     async def test_import_to_writable_external_writes_bytes_to_mount(self, async_client, db_session, tmp_path):
         """#1645: importing into a writable external folder writes the bytes to
         ``<external_path>/<filename>`` and tags the row ``is_external=True`` —
@@ -676,7 +603,6 @@ class TestImport:
         )
         db_session.add(folder)
         await db_session.commit()
-        await db_session.refresh(folder)
 
         svc = _fake_service(
             get_download=_download_info(name="seed-starter.3mf"),
@@ -690,8 +616,6 @@ class TestImport:
             )
         assert resp.status_code == 200, resp.text
 
-        from sqlalchemy import select
-
         row = (
             await db_session.execute(select(LibraryFile).where(LibraryFile.id == resp.json()["library_file_id"]))
         ).scalar_one()
@@ -703,7 +627,6 @@ class TestImport:
         assert on_disk.is_file(), "Bytes must land on the external mount, not in the internal library dir"
         assert on_disk.read_bytes() == self._FAKE_3MF_BYTES
 
-    @pytest.mark.asyncio
     async def test_import_to_readonly_external_rejected_at_route(self, async_client, db_session, tmp_path):
         """The route-layer gate in ``import_instance`` rejects read-only
         external folders with 403 before any download happens — so MakerWorld
@@ -719,7 +642,6 @@ class TestImport:
         )
         db_session.add(folder)
         await db_session.commit()
-        await db_session.refresh(folder)
 
         svc = _fake_service(get_download=_download_info())
         svc.download = AsyncMock()
@@ -732,7 +654,6 @@ class TestImport:
         assert resp.status_code == 403, resp.text
         svc.download.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_import_to_external_with_missing_path_returns_400(self, async_client, db_session, tmp_path):
         """If the external folder's mount has gone away (NAS unplugged, SMB
         share down), ``_resolve_upload_destination`` returns 400 before the
@@ -747,12 +668,8 @@ class TestImport:
         )
         db_session.add(folder)
         await db_session.commit()
-        await db_session.refresh(folder)
 
-        svc = _fake_service(
-            get_download=_download_info(),
-            download=ProviderDownload(file_bytes=self._FAKE_3MF_BYTES, filename="benchy.3mf"),
-        )
+        svc = self._import_service()
 
         with patch("backend.app.api.routes.makerworld._build_service", AsyncMock(return_value=svc)):
             resp = await async_client.post(
@@ -762,7 +679,6 @@ class TestImport:
         assert resp.status_code == 400, resp.text
         assert "not accessible" in resp.text.lower()
 
-    @pytest.mark.asyncio
     async def test_import_to_external_with_name_collision_returns_409(self, async_client, db_session, tmp_path):
         """A user-visible 409 fires when the filename already exists on the
         external mount, instead of silently overwriting a file the user put
@@ -780,12 +696,8 @@ class TestImport:
         )
         db_session.add(folder)
         await db_session.commit()
-        await db_session.refresh(folder)
 
-        svc = _fake_service(
-            get_download=_download_info(name="benchy.3mf"),
-            download=ProviderDownload(file_bytes=self._FAKE_3MF_BYTES, filename="benchy.3mf"),
-        )
+        svc = self._import_service()
 
         with patch("backend.app.api.routes.makerworld._build_service", AsyncMock(return_value=svc)):
             resp = await async_client.post(
@@ -800,13 +712,11 @@ class TestImport:
 class TestRecentImports:
     """GET /makerworld/recent-imports — sidebar feed on the MakerWorld page."""
 
-    @pytest.mark.asyncio
     async def test_empty_when_no_makerworld_imports(self, async_client):
         resp = await async_client.get("/api/v1/makerworld/recent-imports")
         assert resp.status_code == 200
         assert resp.json() == []
 
-    @pytest.mark.asyncio
     async def test_returns_items_newest_first(self, async_client, db_session):
         # Seed three rows with explicit, decreasing created_at timestamps so
         # ordering doesn't depend on auto-increment PK ordering.
@@ -857,7 +767,6 @@ class TestRecentImports:
         names = [row["filename"] for row in body]
         assert names == ["newer.3mf", "middle.3mf", "older.3mf"]
 
-    @pytest.mark.asyncio
     async def test_response_matches_pydantic_shape(self, async_client, db_session):
         """Lock the exact key set so the frontend's typed ``MakerworldRecentImport``
         doesn't silently fall out of sync with the backend schema."""
@@ -885,9 +794,9 @@ class TestRecentImports:
         }
         assert item["source_url"] == "https://makerworld.com/models/1#profileId-2"
 
-    @pytest.mark.asyncio
-    async def test_limit_is_honoured(self, async_client, db_session):
-        for i in range(5):
+    @staticmethod
+    async def _seed_imports(db_session, count):
+        for i in range(count):
             db_session.add(
                 LibraryFile(
                     filename=f"f{i}.3mf",
@@ -900,11 +809,13 @@ class TestRecentImports:
             )
         await db_session.commit()
 
+    async def test_limit_is_honoured(self, async_client, db_session):
+        await self._seed_imports(db_session, 5)
+
         resp = await async_client.get("/api/v1/makerworld/recent-imports?limit=2")
         assert resp.status_code == 200
         assert len(resp.json()) == 2
 
-    @pytest.mark.asyncio
     async def test_limit_clamped_to_minimum(self, async_client, db_session):
         """``limit=0`` or negative must clamp to 1 — a zero limit would be
         silently swallowed by SQL and return nothing, which is surprising."""
@@ -924,22 +835,10 @@ class TestRecentImports:
         assert resp.status_code == 200
         assert len(resp.json()) == 1
 
-    @pytest.mark.asyncio
     async def test_limit_clamped_to_maximum(self, async_client, db_session):
         """``limit`` is clamped to 50 so a pathological client can't request
         the whole table. We seed 60 rows and assert the response is capped."""
-        for i in range(60):
-            db_session.add(
-                LibraryFile(
-                    filename=f"f{i}.3mf",
-                    file_path=f"library/f{i}.3mf",
-                    file_type="3mf",
-                    file_size=10,
-                    source_type="makerworld",
-                    source_url=f"https://makerworld.com/models/{i}",
-                )
-            )
-        await db_session.commit()
+        await self._seed_imports(db_session, 60)
 
         resp = await async_client.get("/api/v1/makerworld/recent-imports?limit=9999")
         assert resp.status_code == 200

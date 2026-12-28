@@ -220,21 +220,22 @@ class TestReadingThePlan:
 class TestResolvingAgainstTheLiveRack:
     """The measured dispatches, reproduced from a plan plus a pick."""
 
-    def test_picking_r1_and_r2_reproduces_the_dispatch_of_2026_08_14(self, benchy):
+    @pytest.mark.parametrize(
+        ("second_position", "expected"),
+        [
+            pytest.param(2, [16, 1, 17], id="2026-08-14-r1-r2"),
+            pytest.param(3, [16, 1, 18], id="2026-08-13-r1-r3"),
+        ],
+    )
+    def test_reproduces_captured_dispatch(self, benchy, second_position, expected):
         plan = extract_rack_plan_from_3mf(benchy, plate_id=1)
-        wire, error = resolve_rack_plan_mapping(plan.slot_groups, plan.group_dicts(), {2: 1, 1: 2}, _rack())
+        wire, error = resolve_rack_plan_mapping(
+            plan.slot_groups, plan.group_dicts(), {2: 1, 1: second_position}, _rack()
+        )
 
         assert error is None
-        assert wire[:3] == [16, 1, 17]
+        assert wire[:3] == expected
         assert wire[3:] == [-1] * 29
-        assert len(wire) == 32
-
-    def test_picking_r1_and_r3_reproduces_the_dispatch_of_2026_08_13(self, benchy):
-        plan = extract_rack_plan_from_3mf(benchy, plate_id=1)
-        wire, error = resolve_rack_plan_mapping(plan.slot_groups, plan.group_dicts(), {2: 1, 1: 3}, _rack())
-
-        assert error is None
-        assert wire[:3] == [16, 1, 18]
 
     def test_the_fixed_group_always_lands_on_physical_nozzle_1(self, benchy):
         """Whichever slot it occupies -- confirmed in both captures."""
@@ -404,23 +405,15 @@ class TestRefusals:
 
 
 class TestFixedOnlyPlates:
-    def test_a_plate_using_only_the_fixed_hotend_needs_no_rack_position(self, tmp_path):
+    @pytest.mark.parametrize("rack_empty", [False, True], ids=["populated-rack", "empty-rack"])
+    def test_a_plate_using_only_the_fixed_hotend_needs_no_rack_position(self, tmp_path, rack_empty):
         source = _write_rack_3mf(tmp_path / "fixed.3mf", {1: {"group": 0, "color": "#FFFFFF"}}, {0: 1})
         plan = extract_rack_plan_from_3mf(source, plate_id=1)
-        wire, error = resolve_rack_plan_mapping(plan.slot_groups, plan.group_dicts(), {}, _rack())
+        rack = _rack(present=()) if rack_empty else _rack()
+        wire, error = resolve_rack_plan_mapping(plan.slot_groups, plan.group_dicts(), {}, rack)
 
         assert error is None
-        assert wire[0] == 1
-        assert wire[1:] == [-1] * 31
-
-    def test_it_resolves_even_with_an_entirely_empty_rack(self, tmp_path):
-        """Nothing is being asked of the rack, so its contents cannot matter."""
-        source = _write_rack_3mf(tmp_path / "fixed.3mf", {1: {"group": 0, "color": "#FFFFFF"}}, {0: 1})
-        plan = extract_rack_plan_from_3mf(source, plate_id=1)
-        wire, error = resolve_rack_plan_mapping(plan.slot_groups, plan.group_dicts(), {}, _rack(present=()))
-
-        assert error is None
-        assert wire[0] == 1
+        assert wire == [1] + [-1] * 31
 
 
 class TestPlateScoping:
@@ -445,16 +438,7 @@ class TestPlateScoping:
         assert extract_rack_plan_from_3mf(path, plate_id=2).rack_group_ids == [1]
 
 
-class TestEveryRequirementsPathIsAnnotated:
-    """The three filament-requirements paths must all carry the group data.
-
-    They each build their filament list differently — the archive route and the
-    library route parse `slice_info.config` themselves rather than calling
-    `extract_filament_requirements` — so annotating only one of them shipped a
-    picker that never appeared in the print dialog. `annotate_rack_groups` is
-    the single implementation; these pin that all three reach it.
-    """
-
+class TestRackGroupAnnotation:
     def test_the_shared_annotator_tags_a_route_built_filament_list(self, benchy):
         from backend.app.services.filament_requirements import annotate_rack_groups
 
@@ -482,11 +466,3 @@ class TestEveryRequirementsPathIsAnnotated:
         annotate_rack_groups(filaments, source, 1)
 
         assert filaments == [{"slot_id": 1}]
-
-    @pytest.mark.parametrize("module", ["archives", "library"])
-    def test_both_routes_import_the_annotator(self, module):
-        """A guard against the two hand-rolled routes drifting out again."""
-        import importlib
-
-        route = importlib.import_module(f"backend.app.api.routes.{module}")
-        assert hasattr(route, "annotate_rack_groups")

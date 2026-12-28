@@ -7,8 +7,6 @@ overlap must count it once.
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.tests._fixtures.background_tasks import MAIN_TARGET, discarding_spawn_patch
 
 
@@ -44,7 +42,6 @@ async def _complete_without_archive(subtask_name: str) -> AsyncMock:
     return counted
 
 
-@pytest.mark.asyncio
 async def test_a_print_without_an_archive_is_counted():
     counted = await _complete_without_archive("Benchy")
 
@@ -52,14 +49,12 @@ async def test_a_print_without_an_archive_is_counted():
     assert counted.await_args.args[1:] == (1, "failed")
 
 
-@pytest.mark.asyncio
 async def test_the_printers_own_calibration_is_not_counted():
     counted = await _complete_without_archive("auto_pa_line_calib_mode")
 
     counted.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_count_print_without_run_adds_a_print_and_no_grams(printer_factory, db_session):
     from backend.app.models.printer import Printer
     from backend.app.services.print_log import count_print_without_run
@@ -74,7 +69,6 @@ async def test_count_print_without_run_adds_a_print_and_no_grams(printer_factory
     assert (row.print_count, row.filament_grams_total) == (1, 0.0)
 
 
-@pytest.mark.asyncio
 async def test_two_ends_of_one_run_count_it_once(printer_factory, archive_factory, db_session):
     """The second end still sees the run as printing, as it read it before the
     first committed; the run's row says otherwise, and it does not count again."""

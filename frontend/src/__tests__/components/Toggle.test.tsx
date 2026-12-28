@@ -1,49 +1,22 @@
-/**
- * Tests for the Toggle component.
- */
-
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Toggle } from '../../components/Toggle';
 
 describe('Toggle', () => {
-  it('renders in unchecked state', () => {
-    render(<Toggle checked={false} onChange={() => {}} />);
-
-    const toggle = screen.getByRole('switch');
-    expect(toggle).toHaveAttribute('aria-checked', 'false');
-  });
-
-  it('renders in checked state', () => {
-    render(<Toggle checked={true} onChange={() => {}} />);
-
-    const toggle = screen.getByRole('switch');
-    expect(toggle).toHaveAttribute('aria-checked', 'true');
-  });
-
-  it('calls onChange with true when clicking unchecked toggle', async () => {
+  it.each([
+    { checked: false, ariaChecked: 'false', background: 'bg-bambu-dark-tertiary', nextChecked: true },
+    { checked: true, ariaChecked: 'true', background: 'bg-bambu-green', nextChecked: false },
+  ])('renders and toggles checked=$checked', async ({ checked, ariaChecked, background, nextChecked }) => {
     const user = userEvent.setup();
     const handleChange = vi.fn();
+    render(<Toggle checked={checked} onChange={handleChange} />);
 
-    render(<Toggle checked={false} onChange={handleChange} />);
-
-    await user.click(screen.getByRole('switch'));
-
-    expect(handleChange).toHaveBeenCalledWith(true);
-    expect(handleChange).toHaveBeenCalledTimes(1);
-  });
-
-  it('calls onChange with false when clicking checked toggle', async () => {
-    const user = userEvent.setup();
-    const handleChange = vi.fn();
-
-    render(<Toggle checked={true} onChange={handleChange} />);
-
-    await user.click(screen.getByRole('switch'));
-
-    expect(handleChange).toHaveBeenCalledWith(false);
-    expect(handleChange).toHaveBeenCalledTimes(1);
+    const toggle = screen.getByRole('switch');
+    expect(toggle).toHaveAttribute('aria-checked', ariaChecked);
+    expect(toggle).toHaveClass(background);
+    await user.click(toggle);
+    expect(handleChange).toHaveBeenCalledExactlyOnceWith(nextChecked);
   });
 
   it('does not call onChange when disabled', async () => {
@@ -52,38 +25,12 @@ describe('Toggle', () => {
 
     render(<Toggle checked={false} onChange={handleChange} disabled />);
 
-    await user.click(screen.getByRole('switch'));
-
-    expect(handleChange).not.toHaveBeenCalled();
-  });
-
-  it('has disabled attribute when disabled prop is true', () => {
-    render(<Toggle checked={false} onChange={() => {}} disabled />);
-
     const toggle = screen.getByRole('switch');
     expect(toggle).toBeDisabled();
-  });
+    expect(toggle).toHaveClass('cursor-not-allowed', 'opacity-50');
+    await user.click(toggle);
 
-  it('applies correct styles when checked', () => {
-    render(<Toggle checked={true} onChange={() => {}} />);
-
-    const toggle = screen.getByRole('switch');
-    expect(toggle.className).toContain('bg-bambu-green');
-  });
-
-  it('applies correct styles when unchecked', () => {
-    render(<Toggle checked={false} onChange={() => {}} />);
-
-    const toggle = screen.getByRole('switch');
-    expect(toggle.className).toContain('bg-bambu-dark-tertiary');
-  });
-
-  it('applies disabled styles when disabled', () => {
-    render(<Toggle checked={false} onChange={() => {}} disabled />);
-
-    const toggle = screen.getByRole('switch');
-    expect(toggle.className).toContain('cursor-not-allowed');
-    expect(toggle.className).toContain('opacity-50');
+    expect(handleChange).not.toHaveBeenCalled();
   });
 
   it('stops event propagation on click', async () => {

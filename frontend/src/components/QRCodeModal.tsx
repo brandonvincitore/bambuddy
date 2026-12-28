@@ -14,7 +14,6 @@ export function QRCodeModal({ archiveId, archiveName, onClose }: QRCodeModalProp
   const { t } = useTranslation();
   const qrCodeUrl = api.getArchiveQRCodeUrl(archiveId, 300);
 
-  // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -39,7 +38,6 @@ export function QRCodeModal({ archiveId, archiveName, onClose }: QRCodeModalProp
         className="bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary w-full max-w-sm"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-bambu-dark-tertiary">
           <h2 className="text-lg font-semibold text-white">{t('qrCodeModal.title')}</h2>
           <button
@@ -50,7 +48,6 @@ export function QRCodeModal({ archiveId, archiveName, onClose }: QRCodeModalProp
           </button>
         </div>
 
-        {/* Content */}
         <div className="p-6 flex flex-col items-center">
           <p className="text-sm text-bambu-gray mb-4 text-center truncate max-w-full">
             {archiveName}

@@ -90,18 +90,15 @@ class CertificateService:
             return None
 
         try:
-            # Load CA certificate
             ca_cert_pem = self.ca_cert_path.read_bytes()
             ca_cert = x509.load_pem_x509_certificate(ca_cert_pem)
 
-            # Check if CA is expired or about to expire
             now = datetime.now(timezone.utc)
             days_remaining = (ca_cert.not_valid_after_utc - now).days
             if days_remaining < CA_EXPIRY_THRESHOLD_DAYS:
                 logger.warning("CA certificate expires in %s days, will regenerate", days_remaining)
                 return None
 
-            # Load CA private key
             ca_key_pem = self.ca_key_path.read_bytes()
             ca_key = serialization.load_pem_private_key(ca_key_pem, password=None)
 
@@ -118,12 +115,10 @@ class CertificateService:
         Returns:
             Tuple of (ca_private_key, ca_certificate)
         """
-        # Try to load existing CA first
         existing = self._load_existing_ca()
         if existing:
             return existing
 
-        # Generate new CA
         ca_key, ca_cert = self._generate_ca_certificate()
 
         # Save CA certificate and key. ``ca_key_path`` and ``ca_cert_path``
@@ -161,7 +156,6 @@ class CertificateService:
         """
         logger.info("Generating new Virtual Printer CA certificate...")
 
-        # Generate CA private key
         ca_key = rsa.generate_private_key(
             public_exponent=65537,
             key_size=2048,
@@ -264,10 +258,8 @@ class CertificateService:
         # Ensure directory exists
         self.cert_dir.mkdir(parents=True, exist_ok=True)
 
-        # Get or create CA (reuses existing if valid)
         ca_key, ca_cert = self._get_or_create_ca()
 
-        # Generate printer private key
         printer_key = rsa.generate_private_key(
             public_exponent=65537,
             key_size=2048,
@@ -280,7 +272,6 @@ class CertificateService:
             ]
         )
 
-        # Issuer is the CA
         issuer = ca_cert.subject
 
         # Key identifiers, but only when the CA carries one to point at. A CA
@@ -298,7 +289,6 @@ class CertificateService:
         local_ip = _get_local_ip()
         logger.info("Generating printer certificate with CN=%s, local IP: %s", self.serial, local_ip)
 
-        # Build printer certificate signed by CA
         printer_cert_builder = (
             x509.CertificateBuilder()
             .subject_name(printer_subject)
@@ -352,7 +342,6 @@ class CertificateService:
 
         printer_cert = printer_cert_builder.sign(ca_key, hashes.SHA256())  # Signed by CA, not self-signed
 
-        # Write printer private key
         self.key_path.write_bytes(
             printer_key.private_bytes(
                 encoding=serialization.Encoding.PEM,
@@ -365,7 +354,6 @@ class CertificateService:
         except OSError as e:
             logger.warning("Could not set printer key permissions on %s: %s", self.key_path, e)
 
-        # Write printer certificate (include CA cert in chain for full chain)
         cert_chain = printer_cert.public_bytes(serialization.Encoding.PEM) + ca_cert.public_bytes(
             serialization.Encoding.PEM
         )

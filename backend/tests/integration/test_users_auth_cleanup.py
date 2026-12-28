@@ -16,11 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class TestDeleteUserCleansAuthRows:
-    """Verify delete_user removes OIDC link + TOTP + OTP rows owned by the user."""
-
     @pytest.fixture
     async def auth_token(self, async_client: AsyncClient):
-        """Setup auth and return admin token."""
         await async_client.post(
             "/api/v1/auth/setup",
             json={
@@ -36,7 +33,6 @@ class TestDeleteUserCleansAuthRows:
         return login_response.json()["access_token"]
 
     async def _create_user(self, async_client: AsyncClient, auth_token: str, username: str) -> int:
-        """Helper: create a non-admin user via the API and return their id."""
         create_resp = await async_client.post(
             "/api/v1/users/",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -49,7 +45,6 @@ class TestDeleteUserCleansAuthRows:
         assert create_resp.status_code in (200, 201), create_resp.text
         return create_resp.json()["id"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_user_removes_oidc_links(
         self,
@@ -86,11 +81,9 @@ class TestDeleteUserCleansAuthRows:
         )
         await db_session.commit()
 
-        # Sanity check: link exists before delete
         pre = await db_session.execute(select(UserOIDCLink).where(UserOIDCLink.user_id == user_id))
         assert pre.scalar_one_or_none() is not None
 
-        # Delete via API
         resp = await async_client.delete(
             f"/api/v1/users/{user_id}",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -102,7 +95,6 @@ class TestDeleteUserCleansAuthRows:
         post = await db_session.execute(select(UserOIDCLink).where(UserOIDCLink.user_id == user_id))
         assert post.scalar_one_or_none() is None, "UserOIDCLink orphan left behind — #1285 regression"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_user_removes_user_totp(
         self,
@@ -133,7 +125,6 @@ class TestDeleteUserCleansAuthRows:
         post = await db_session.execute(select(UserTOTP).where(UserTOTP.user_id == user_id))
         assert post.scalar_one_or_none() is None, "UserTOTP orphan — MFA secret leaked after user delete"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_user_removes_long_lived_tokens(
         self,
@@ -178,7 +169,6 @@ class TestDeleteUserCleansAuthRows:
             "LongLivedToken orphan — camera-stream secret still in DB after user delete"
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_user_removes_connected_app_consent_and_codes(
         self,
@@ -223,7 +213,6 @@ class TestDeleteUserCleansAuthRows:
         )
         assert codes.scalar_one_or_none() is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_user_removes_user_otp_codes(
         self,
@@ -260,7 +249,6 @@ class TestDeleteUserCleansAuthRows:
         post = await db_session.execute(select(UserOTPCode).where(UserOTPCode.user_id == user_id))
         assert post.scalars().all() == [], "UserOTPCode orphans left behind"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_user_with_all_auth_rows(
         self,

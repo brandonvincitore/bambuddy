@@ -26,9 +26,8 @@ import pytest
 from backend.app import main as main_module
 from backend.app.main import register_expected_print
 from backend.app.models.archive import PrintArchive
-from backend.tests.integration.test_external_print_confirmation_1898 import (  # noqa: F401
+from backend.tests.integration.test_external_print_confirmation_1898 import (
     SUBTASK,
-    _clear_print_state,
     _drive_print_start,
 )
 

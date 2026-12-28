@@ -102,6 +102,14 @@ def _is_readable_zip(data: bytes) -> bool:
         return False
 
 
+def _first_profile_id(instances: list[dict[str, Any]]) -> int | None:
+    for instance in instances:
+        profile_id = instance.get("profileId")
+        if isinstance(profile_id, int) and profile_id > 0:
+            return profile_id
+    return None
+
+
 class MakerWorldService(ProviderService):
     """Per-request MakerWorld API client.
 
@@ -252,18 +260,10 @@ class MakerWorldService(ProviderService):
         profile_id = int(ref.sub_id) if ref.sub_id else None
         envelope: dict[str, Any] | None = None
         if profile_id is None:
-            for instance in design.get("instances") or []:
-                pid = instance.get("profileId")
-                if isinstance(pid, int) and pid > 0:
-                    profile_id = pid
-                    break
+            profile_id = _first_profile_id(design.get("instances") or [])
             if profile_id is None:
                 envelope = await self.get_design_instances(model_id)
-                for hit in envelope.get("hits") or []:
-                    pid = hit.get("profileId")
-                    if isinstance(pid, int) and pid > 0:
-                        profile_id = pid
-                        break
+                profile_id = _first_profile_id(envelope.get("hits") or [])
             if profile_id is None:
                 raise MakerWorldUnavailableError("MakerWorld returned no instances for this model")
 
@@ -336,9 +336,6 @@ class MakerWorldService(ProviderService):
         # 403 → user has to go to MakerWorld and meet the access requirement.
         if response.status_code == 401:
             if self._auth_token:
-                # We sent a token and Bambu refused it — the credential is dead,
-                # not merely absent. Record that before raising so the rest of the
-                # app stops claiming the user is connected.
                 await self._note_auth_failure(response)
                 raise MakerWorldAuthError(_SIGN_IN_EXPIRED_MESSAGE)
             raise MakerWorldAuthError(f"Signing in to Bambu Cloud is required for {path}")
@@ -499,8 +496,7 @@ class MakerWorldService(ProviderService):
         if not self._auth_token:
             raise MakerWorldAuthError("Downloading files from MakerWorld requires a Bambu Cloud login")
 
-        headers = dict(_CLIENT_HEADERS)
-        headers["Authorization"] = f"Bearer {self._auth_token}"
+        headers = self._headers()
 
         try:
             response = await self._client.get(

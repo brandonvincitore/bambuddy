@@ -143,6 +143,21 @@ async def get_cloud_accounts(
     return CloudAccountCounts(bambu=bambu, orca=orca)
 
 
+_CONFIGURE_FIRST = "No configuration found. Configure backup first."
+
+
+async def _get_config(db: AsyncSession) -> GitHubBackupConfig | None:
+    result = await db.execute(select(GitHubBackupConfig).limit(1))
+    return result.scalar_one_or_none()
+
+
+async def _require_config(db: AsyncSession, detail: str = "No configuration found") -> GitHubBackupConfig:
+    config = await _get_config(db)
+    if config is None:
+        raise HTTPException(status_code=404, detail=detail)
+    return config
+
+
 def _config_to_response(config: GitHubBackupConfig) -> dict:
     """Convert config model to response dict."""
     return {
@@ -176,8 +191,7 @@ async def get_config(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.GITHUB_BACKUP),
 ):
     """Get the current GitHub backup configuration."""
-    result = await db.execute(select(GitHubBackupConfig).limit(1))
-    config = result.scalar_one_or_none()
+    config = await _get_config(db)
 
     if not config:
         return None
@@ -204,56 +218,32 @@ async def save_config(
         config_data.provider.value,
     )
 
-    # Check for existing config
-    result = await db.execute(select(GitHubBackupConfig).limit(1))
-    config = result.scalar_one_or_none()
+    config = await _get_config(db)
 
-    if config:
-        # Update existing
-        config.repository_url = config_data.repository_url
-        config.access_token = config_data.access_token
-        config.branch = config_data.branch
-        config.provider = config_data.provider.value
-        config.schedule_enabled = config_data.schedule_enabled
-        config.schedule_type = config_data.schedule_type.value
-        config.backup_kprofiles = config_data.backup_kprofiles
-        config.backup_cloud_profiles = config_data.backup_cloud_profiles
-        config.backup_settings = config_data.backup_settings
-        config.backup_spools = config_data.backup_spools
-        config.backup_archives = config_data.backup_archives
-        config.allow_insecure_http = config_data.allow_insecure_http
-        config.enabled = config_data.enabled
+    creating = config is None
+    if config is None:
+        config = GitHubBackupConfig()
 
-        # Calculate next scheduled run if enabled
-        if config.schedule_enabled:
-            config.next_scheduled_run = github_backup_service.calculate_next_run(config.schedule_type)
-        else:
-            config.next_scheduled_run = None
+    config.repository_url = config_data.repository_url
+    config.access_token = config_data.access_token
+    config.branch = config_data.branch
+    config.provider = config_data.provider.value
+    config.schedule_enabled = config_data.schedule_enabled
+    config.schedule_type = config_data.schedule_type.value
+    config.backup_kprofiles = config_data.backup_kprofiles
+    config.backup_cloud_profiles = config_data.backup_cloud_profiles
+    config.backup_settings = config_data.backup_settings
+    config.backup_spools = config_data.backup_spools
+    config.backup_archives = config_data.backup_archives
+    config.allow_insecure_http = config_data.allow_insecure_http
+    config.enabled = config_data.enabled
 
-        logger.info("Updated GitHub backup config: %s", config.repository_url)
-    else:
-        # Create new
-        config = GitHubBackupConfig(
-            repository_url=config_data.repository_url,
-            access_token=config_data.access_token,
-            branch=config_data.branch,
-            provider=config_data.provider.value,
-            schedule_enabled=config_data.schedule_enabled,
-            schedule_type=config_data.schedule_type.value,
-            backup_kprofiles=config_data.backup_kprofiles,
-            backup_cloud_profiles=config_data.backup_cloud_profiles,
-            backup_settings=config_data.backup_settings,
-            backup_spools=config_data.backup_spools,
-            backup_archives=config_data.backup_archives,
-            allow_insecure_http=config_data.allow_insecure_http,
-            enabled=config_data.enabled,
-        )
-
-        if config.schedule_enabled:
-            config.next_scheduled_run = github_backup_service.calculate_next_run(config.schedule_type)
-
+    config.next_scheduled_run = (
+        github_backup_service.calculate_next_run(config.schedule_type) if config.schedule_enabled else None
+    )
+    if creating:
         db.add(config)
-        logger.info("Created GitHub backup config: %s", config.repository_url)
+    logger.info("%s GitHub backup config: %s", "Created" if creating else "Updated", config.repository_url)
 
     await db.commit()
     await db.refresh(config)
@@ -268,11 +258,7 @@ async def update_config(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.GITHUB_BACKUP),
 ):
     """Partially update GitHub backup configuration."""
-    result = await db.execute(select(GitHubBackupConfig).limit(1))
-    config = result.scalar_one_or_none()
-
-    if not config:
-        raise HTTPException(status_code=404, detail="No configuration found")
+    config = await _require_config(db)
 
     update_dict = update_data.model_dump(exclude_unset=True)
 
@@ -308,7 +294,6 @@ async def update_config(
         else:
             setattr(config, key, value)
 
-    # Recalculate next scheduled run if schedule settings changed
     if "schedule_enabled" in update_dict or "schedule_type" in update_dict:
         if config.schedule_enabled:
             config.next_scheduled_run = github_backup_service.calculate_next_run(config.schedule_type)
@@ -329,11 +314,7 @@ async def delete_config(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.GITHUB_BACKUP),
 ):
     """Delete the GitHub backup configuration and all logs."""
-    result = await db.execute(select(GitHubBackupConfig).limit(1))
-    config = result.scalar_one_or_none()
-
-    if not config:
-        raise HTTPException(status_code=404, detail="No configuration found")
+    config = await _require_config(db)
 
     await db.delete(config)
     await db.commit()
@@ -367,11 +348,7 @@ async def test_stored_connection(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.GITHUB_BACKUP),
 ):
     """Test GitHub connection using stored configuration."""
-    result = await db.execute(select(GitHubBackupConfig).limit(1))
-    config = result.scalar_one_or_none()
-
-    if not config:
-        raise HTTPException(status_code=404, detail="No configuration found")
+    config = await _require_config(db)
 
     if not config.access_token:
         raise HTTPException(status_code=400, detail="No access token configured")
@@ -390,11 +367,7 @@ async def trigger_backup(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.GITHUB_BACKUP),
 ):
     """Manually trigger a backup."""
-    result = await db.execute(select(GitHubBackupConfig).limit(1))
-    config = result.scalar_one_or_none()
-
-    if not config:
-        raise HTTPException(status_code=404, detail="No configuration found. Configure backup first.")
+    config = await _require_config(db, _CONFIGURE_FIRST)
 
     if not config.enabled:
         raise HTTPException(status_code=400, detail="Backup is disabled")
@@ -410,8 +383,7 @@ async def get_status(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.GITHUB_BACKUP),
 ):
     """Get current backup status."""
-    result = await db.execute(select(GitHubBackupConfig).limit(1))
-    config = result.scalar_one_or_none()
+    config = await _get_config(db)
 
     if not config:
         return GitHubBackupStatus(
@@ -443,11 +415,7 @@ async def list_commits(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.GITHUB_RESTORE),
 ):
     """List recent backup commits so the user can pick one to restore from."""
-    result = await db.execute(select(GitHubBackupConfig).limit(1))
-    config = result.scalar_one_or_none()
-
-    if not config:
-        raise HTTPException(status_code=404, detail="No configuration found. Configure backup first.")
+    config = await _require_config(db, _CONFIGURE_FIRST)
 
     commit_result = await github_restore_service.list_commits(config, limit=limit)
     return GitHubCommitListResponse(**commit_result)
@@ -460,11 +428,7 @@ async def preview_restore(
     current_user: User | None = RequirePermissionIfAuthEnabled(Permission.GITHUB_RESTORE),
 ):
     """Report which categories a given backup commit contains."""
-    result = await db.execute(select(GitHubBackupConfig).limit(1))
-    config = result.scalar_one_or_none()
-
-    if not config:
-        raise HTTPException(status_code=404, detail="No configuration found. Configure backup first.")
+    config = await _require_config(db, _CONFIGURE_FIRST)
 
     preview = await github_restore_service.preview(
         db, config, ref=ref, as_admin=current_user is None or current_user.is_admin
@@ -510,11 +474,7 @@ async def restore_backup(
                 detail=f"Missing required permissions: {', '.join(missing)}",
             )
 
-    result = await db.execute(select(GitHubBackupConfig).limit(1))
-    config = result.scalar_one_or_none()
-
-    if not config:
-        raise HTTPException(status_code=404, detail="No configuration found. Configure backup first.")
+    config = await _require_config(db, _CONFIGURE_FIRST)
 
     restore_result = await github_restore_service.run_restore(
         config.id,
@@ -535,8 +495,7 @@ async def get_logs(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.GITHUB_BACKUP),
 ):
     """Get backup logs."""
-    result = await db.execute(select(GitHubBackupConfig).limit(1))
-    config = result.scalar_one_or_none()
+    config = await _get_config(db)
 
     if not config:
         return []
@@ -550,20 +509,7 @@ async def get_logs(
     )
     logs = logs_result.scalars().all()
 
-    return [
-        GitHubBackupLogResponse(
-            id=log.id,
-            config_id=log.config_id,
-            started_at=log.started_at,
-            completed_at=log.completed_at,
-            status=log.status,
-            trigger=log.trigger,
-            commit_sha=log.commit_sha,
-            files_changed=log.files_changed,
-            error_message=log.error_message,
-        )
-        for log in logs
-    ]
+    return [GitHubBackupLogResponse.model_validate(log) for log in logs]
 
 
 @router.delete("/logs")
@@ -573,8 +519,7 @@ async def clear_logs(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.GITHUB_BACKUP),
 ):
     """Clear backup logs, optionally keeping the most recent entries."""
-    result = await db.execute(select(GitHubBackupConfig).limit(1))
-    config = result.scalar_one_or_none()
+    config = await _get_config(db)
 
     if not config:
         return {"deleted": 0, "message": "No configuration found"}

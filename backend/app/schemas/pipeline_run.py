@@ -1,7 +1,7 @@
 """Pydantic schemas for PipelineRun + eligibility (#1425 PR B + PR C)."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -67,27 +67,28 @@ class EligibilityReportResponse(BaseModel):
     printer_reports: list[PerPrinterReport] = []
 
 
-class CheckEligibilityRequest(BaseModel):
-    """Exactly one of ``source_library_file_id`` / ``source_archive_id`` must
-    be set."""
-
+class _PipelineSourceRequest(BaseModel):
     source_library_file_id: int | None = None
     source_archive_id: int | None = None
-    force: bool = Field(default=False)
 
     @model_validator(mode="after")
-    def exactly_one_source(self) -> "CheckEligibilityRequest":
+    def exactly_one_source(self) -> Self:
         if (self.source_library_file_id is None) == (self.source_archive_id is None):
             raise ValueError("exactly one of source_library_file_id or source_archive_id must be set")
         return self
 
 
-class PipelineRunCreateRequest(BaseModel):
+class CheckEligibilityRequest(_PipelineSourceRequest):
+    """Exactly one of ``source_library_file_id`` / ``source_archive_id`` must
+    be set."""
+
+    force: bool = Field(default=False)
+
+
+class PipelineRunCreateRequest(_PipelineSourceRequest):
     """``copies`` defaults to 1 (PR B parity). The route handler enforces the
     ``pipeline_max_copies`` setting on top of the schema's lower bound."""
 
-    source_library_file_id: int | None = None
-    source_archive_id: int | None = None
     copies: int = Field(default=1, ge=1, le=1000)
     force: bool = Field(
         default=False,
@@ -97,12 +98,6 @@ class PipelineRunCreateRequest(BaseModel):
             "even when issues exist — recorded on PipelineRun.eligibility_overridden."
         ),
     )
-
-    @model_validator(mode="after")
-    def exactly_one_source(self) -> "PipelineRunCreateRequest":
-        if (self.source_library_file_id is None) == (self.source_archive_id is None):
-            raise ValueError("exactly one of source_library_file_id or source_archive_id must be set")
-        return self
 
 
 class PipelineJobResponse(BaseModel):

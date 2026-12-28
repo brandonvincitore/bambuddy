@@ -6,7 +6,6 @@ import {
   getStreamToken,
   setMediaToken,
   getMediaToken,
-  withStreamToken,
 } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -170,12 +169,4 @@ export function useStreamTokenSync() {
     document.addEventListener('error', handleError, true);
     return () => document.removeEventListener('error', handleError, true);
   }, [authEnabled, queryClient]);
-}
-
-/**
- * Hook for components that need to wrap camera URLs with the stream token.
- * Returns a withToken function that appends ?token=xxx when auth is enabled.
- */
-export function useCameraStreamToken() {
-  return { withToken: withStreamToken };
 }

@@ -9,22 +9,10 @@ from __future__ import annotations
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from backend.app.core.database import load_all_models, run_migrations
 
 NEW_COLUMNS = ("mqtt_energy_total_path", "mqtt_energy_total_multiplier")
-
-
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    """settings.database_url may point at Postgres in dev configs; the test engine
-    is SQLite, so force the dialect both places run_migrations reads it from."""
-    from backend.app.core import database as database_module, db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
 
 
 async def _columns(conn) -> dict[str, tuple]:
@@ -34,21 +22,16 @@ async def _columns(conn) -> dict[str, tuple]:
 
 
 @pytest.fixture
-async def fresh_engine():
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
-    async with engine.begin() as conn:
-        await conn.run_sync(load_all_models().create_all)
-    yield engine
-    await engine.dispose()
+async def fresh_columns(sqlite_engine):
+    async with sqlite_engine.begin() as conn:
+        return await _columns(conn)
 
 
 @pytest.fixture
-async def legacy_engine():
+async def legacy_engine(sqlite_engine, fresh_columns):
     """A current schema whose smart_plugs predates #3582, holding one MQTT plug."""
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         metadata = load_all_models()
-        await conn.run_sync(metadata.create_all)
         await conn.execute(
             metadata.tables["smart_plugs"]
             .insert()
@@ -62,15 +45,8 @@ async def legacy_engine():
         )
         for column in NEW_COLUMNS:
             await conn.execute(text(f"ALTER TABLE smart_plugs DROP COLUMN {column}"))
-    yield engine
-    await engine.dispose()
-
-
-async def test_columns_missing_before_migration(legacy_engine):
-    """Sanity check so the assertions below can't pass by accident."""
-    async with legacy_engine.begin() as conn:
-        columns = await _columns(conn)
-    assert not set(NEW_COLUMNS) & set(columns)
+        assert not set(NEW_COLUMNS) & set(await _columns(conn))
+    return sqlite_engine
 
 
 async def test_existing_plug_has_no_lifetime_path(legacy_engine):
@@ -86,17 +62,13 @@ async def test_existing_plug_has_no_lifetime_path(legacy_engine):
     assert tuple(row) == (None, 1.0)
 
 
-async def test_upgraded_columns_match_a_fresh_install(legacy_engine, fresh_engine):
+async def test_upgraded_columns_match_a_fresh_install(legacy_engine, fresh_columns):
     async with legacy_engine.begin() as conn:
         await run_migrations(conn)
         upgraded = await _columns(conn)
-    async with fresh_engine.begin() as conn:
-        fresh = await _columns(conn)
 
-    # NOT NULL and default as a fresh install; the type name differs (REAL from
-    # the migration, FLOAT from create_all), the REAL affinity does not.
     for column in NEW_COLUMNS:
-        assert upgraded[column][1:] == fresh[column][1:], column
+        assert upgraded[column][1:] == fresh_columns[column][1:], column
     assert upgraded["mqtt_energy_total_multiplier"][1] == 1, "the multiplier must be NOT NULL"
 
 

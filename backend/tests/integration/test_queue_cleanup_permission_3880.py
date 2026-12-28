@@ -15,6 +15,7 @@ from backend.app.core.auth import generate_api_key
 from backend.app.models.api_key import APIKey
 from backend.app.models.print_queue import PrintQueueItem
 from backend.tests.integration import test_clears_plate_permission_3576 as clears_plate
+from backend.tests.integration.test_printer_scope_1727 import _admin_token, _auth
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -36,12 +37,7 @@ BASE_PERMISSIONS = [
 
 @pytest.fixture
 async def users(async_client):
-    await async_client.post(
-        "/api/v1/auth/setup",
-        json={"auth_enabled": True, "admin_username": "cleanupadmin", "admin_password": "AdminPass1!"},
-    )
-    login = await async_client.post("/api/v1/auth/login", json={"username": "cleanupadmin", "password": "AdminPass1!"})
-    admin = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    admin = _auth(await _admin_token(async_client))
     return {
         "admin": {"headers": admin},
         "none": await clears_plate._user(async_client, admin, "nodelete", BASE_PERMISSIONS),
@@ -165,12 +161,7 @@ class TestSingleFile:
 class TestDirectPrint:
     async def test_the_built_in_operators_role_still_direct_prints_its_upload(self, async_client, file_factory):
         """The printer card's Direct Print queues the user's own upload with the flag set."""
-        await async_client.post(
-            "/api/v1/auth/setup",
-            json={"auth_enabled": True, "admin_username": "dpadmin", "admin_password": "AdminPass1!"},
-        )
-        login = await async_client.post("/api/v1/auth/login", json={"username": "dpadmin", "password": "AdminPass1!"})
-        admin = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        admin = _auth(await _admin_token(async_client))
         groups = (await async_client.get("/api/v1/groups/", headers=admin)).json()
         operators = next(g for g in groups if g["name"] == "Operators")
         created = await async_client.post(

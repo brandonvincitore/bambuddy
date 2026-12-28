@@ -53,6 +53,14 @@ async def _setup_auth_with_admin(client: AsyncClient) -> str:
     return login.json()["access_token"]
 
 
+def _build_users(build):
+    args, kwargs = build.await_args
+    return (
+        args[2] if len(args) > 2 else kwargs.get("current_user"),
+        args[3] if len(args) > 3 else kwargs.get("api_key_cloud_owner"),
+    )
+
+
 async def _store_admin_cloud_token(db: AsyncSession, username: str, token: str) -> User:
     result = await db.execute(select(User).where(User.username == username))
     user = result.scalar_one()
@@ -60,7 +68,6 @@ async def _store_admin_cloud_token(db: AsyncSession, username: str, token: str) 
     user.cloud_email = "owner@example.com"
     user.cloud_region = "global"
     await db.commit()
-    await db.refresh(user)
     return user
 
 
@@ -125,7 +132,6 @@ def _download_info(
 
 
 class TestStatusEndpoint:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_api_key_owner_with_token_sees_has_cloud_token_true(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -141,7 +147,6 @@ class TestStatusEndpoint:
         assert resp.status_code == 200, resp.text
         assert resp.json() == {"has_cloud_token": True, "can_download": True, "sign_in_expired": False}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_api_key_without_cloud_scope_reports_no_token(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -167,7 +172,6 @@ class TestStatusEndpoint:
 
 
 class TestResolveEndpoint:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_api_key_owner_with_token_builds_authed_service(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -202,21 +206,13 @@ class TestResolveEndpoint:
         # call current_user is None by design and the key's owner must arrive
         # via api_key_cloud_owner — without the fix it'd be dropped entirely.
         assert build.await_count == 1
-        jwt_user = (
-            build.await_args.args[2] if len(build.await_args.args) > 2 else build.await_args.kwargs.get("current_user")
-        )
-        key_owner = (
-            build.await_args.args[3]
-            if len(build.await_args.args) > 3
-            else build.await_args.kwargs.get("api_key_cloud_owner")
-        )
+        jwt_user, key_owner = _build_users(build)
         assert jwt_user is None, "API-keyed callers present no JWT user"
         assert key_owner is not None, "resolve_url must forward the API-key owner to the provider"
         assert key_owner.id == admin.id
 
 
 class TestImportEndpoint:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_api_key_owner_import_succeeds_and_stamps_owner_id(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -252,7 +248,6 @@ class TestImportEndpoint:
         saved = result.scalar_one()
         assert saved.created_by_id == admin.id, "Import via API key must attribute the row to the key's owner, not NULL"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_api_key_without_cloud_scope_imports_anonymously_for_its_owner(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -287,14 +282,7 @@ class TestImportEndpoint:
         # Both identity slots are None — same as before the PR for non-cloud
         # keys: no JWT user, and the cloud-scope fence keeps the key's owner
         # back, so the provider builds an anonymous service.
-        jwt_user = (
-            build.await_args.args[2] if len(build.await_args.args) > 2 else build.await_args.kwargs.get("current_user")
-        )
-        key_owner = (
-            build.await_args.args[3]
-            if len(build.await_args.args) > 3
-            else build.await_args.kwargs.get("api_key_cloud_owner")
-        )
+        jwt_user, key_owner = _build_users(build)
         assert jwt_user is None
         assert key_owner is None
 
@@ -309,7 +297,6 @@ class TestJwtPathUnchanged:
     for JWT callers so current_user from RequirePermissionIfAuthEnabled
     wins the ``or`` and nothing about the JWT path changes."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_with_jwt_admin_token(self, async_client: AsyncClient, db_session: AsyncSession):
         admin_token = await _setup_auth_with_admin(async_client)

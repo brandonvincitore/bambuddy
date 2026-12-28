@@ -77,9 +77,7 @@ describe('SpoolmanSettings wiring', () => {
 
     await waitFor(
       () => {
-        const calls = mocked.updateSpoolmanSettings.mock.calls;
-        expect(calls.length).toBeGreaterThan(0);
-        expect(calls[calls.length - 1][0]).toEqual({
+        expect(mocked.updateSpoolmanSettings).toHaveBeenLastCalledWith({
           spoolman_enabled: 'true',
           spoolman_url: 'http://sm:7912',
           spoolman_sync_mode: 'manual',

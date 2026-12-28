@@ -8,7 +8,7 @@ spools of a printing printer alone, whose usage the print's completion charges.
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
@@ -41,7 +41,6 @@ async def _sync(async_client, state):
         return await async_client.post("/api/v1/inventory/sync-ams-weights")
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_sync_updates_a_locked_spool_and_releases_the_lock(
     async_client: AsyncClient, db_session, printer_factory
@@ -57,7 +56,6 @@ async def test_the_sync_updates_a_locked_spool_and_releases_the_lock(
     assert (spool.weight_used, spool.weight_locked) == (500, False)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(
     ("remain", "weight_used"),
@@ -81,7 +79,6 @@ async def test_a_weight_that_already_reads_as_the_printers_percentage_is_kept(
     assert (spool.weight_used, spool.weight_locked) == (weight_used, False)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("gcode_state", ["PREPARE", "RUNNING", "PAUSE"])
 async def test_a_printing_printers_spool_is_left_alone(
@@ -97,7 +94,6 @@ async def test_a_printing_printers_spool_is_left_alone(
     assert spool.weight_used == 100
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_weighing_on_the_scale_locks_the_spool(async_client: AsyncClient, db_session):
     db_session.add(
@@ -121,7 +117,6 @@ async def test_weighing_on_the_scale_locks_the_spool(async_client: AsyncClient, 
     assert (spool.weight_used, spool.weight_locked) == (650, True)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_print_whose_completion_is_still_being_charged_counts_as_printing(
     async_client: AsyncClient, db_session, printer_factory
@@ -146,7 +141,6 @@ async def test_a_print_whose_completion_is_still_being_charged_counts_as_printin
     assert spool.weight_used == 100
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_disconnected_printers_last_report_is_not_used(async_client: AsyncClient, db_session, printer_factory):
     spool_id = await _assigned_spool(db_session, printer_factory, locked=False)
@@ -163,11 +157,9 @@ def _broadcast_types(ws) -> list[str]:
     return [c.args[0]["type"] for c in ws.broadcast.call_args_list]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_synced_weight_is_announced(async_client: AsyncClient, db_session, printer_factory):
     """WU-9: other open tabs refresh only on inventory_changed."""
-    from unittest.mock import AsyncMock
 
     await _assigned_spool(db_session, printer_factory, locked=False)
 
@@ -178,11 +170,8 @@ async def test_a_synced_weight_is_announced(async_client: AsyncClient, db_sessio
     assert "inventory_changed" in _broadcast_types(ws)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_weighed_spool_is_announced(async_client: AsyncClient, db_session):
-    from unittest.mock import AsyncMock
-
     db_session.add(
         SpoolBuddyDevice(
             device_id="sb-1", hostname="spoolbuddy-1", ip_address="10.0.0.1", last_seen=datetime.now(timezone.utc)
@@ -201,7 +190,6 @@ async def test_a_weighed_spool_is_announced(async_client: AsyncClient, db_sessio
     assert "inventory_changed" in _broadcast_types(ws)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_print_whose_usage_is_being_booked_counts_as_printing(
     async_client: AsyncClient, db_session, printer_factory

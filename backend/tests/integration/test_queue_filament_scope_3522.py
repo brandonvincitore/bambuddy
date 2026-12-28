@@ -13,6 +13,7 @@ from sqlalchemy import update
 from backend.app.core.config import settings
 from backend.app.models.library import LibraryFile
 from backend.app.models.print_queue import PrintQueueItem
+from backend.tests.integration.test_printer_scope_1727 import _admin_token, _auth, _group, _user
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -26,13 +27,8 @@ QUEUE_PERMISSIONS = [
 ]
 
 
-def _auth(jwt: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {jwt}"}
-
-
 @pytest.fixture(autouse=True)
 def _base_dir(tmp_path, monkeypatch):
-    # Archives resolve under settings.base_dir, which is the repo root in tests.
     monkeypatch.setattr(settings, "base_dir", tmp_path)
 
 
@@ -52,32 +48,16 @@ def _write_3mf(rel: str, filaments: str) -> None:
         )
 
 
-async def _admin_token(async_client: AsyncClient) -> str:
-    await async_client.post(
-        "/api/v1/auth/setup",
-        json={"auth_enabled": True, "admin_username": "qadmin", "admin_password": "AdminPass1!"},
-    )
-    login = await async_client.post("/api/v1/auth/login", json={"username": "qadmin", "password": "AdminPass1!"})
-    return login.json()["access_token"]
-
-
 async def _friend(async_client: AsyncClient, admin: str, rules: list[dict], mode: str = "block") -> str:
-    perms = await async_client.post(
-        "/api/v1/groups/", headers=_auth(admin), json={"name": "perms", "permissions": QUEUE_PERMISSIONS}
-    )
+    perms = await _group(async_client, admin, "perms", permissions=QUEUE_PERMISSIONS)
     friends = await async_client.post(
         "/api/v1/groups/",
         headers=_auth(admin),
         json={"name": "friends", "restrict_filaments": True, "filament_rule_mode": mode, "filament_rules": rules},
     )
-    created = await async_client.post(
-        "/api/v1/users/",
-        headers=_auth(admin),
-        json={"username": "friend", "password": "UserPass1!", "group_ids": [perms.json()["id"], friends.json()["id"]]},
-    )
-    assert created.status_code in (200, 201), created.text
-    login = await async_client.post("/api/v1/auth/login", json={"username": "friend", "password": "UserPass1!"})
-    return login.json()["access_token"]
+    assert friends.status_code == 201, friends.text
+    token, _ = await _user(async_client, admin, "friend", [perms, friends.json()["id"]])
+    return token
 
 
 BLOCK_PETG_MATTE = [{"match": "filament_id", "value": "GFG03"}]
@@ -238,18 +218,9 @@ class TestDeletingALimitedUser:
         # with no rule on any of their groups, deleting them stages nothing.
         printer, archive = await _printer_and_archive(printer_factory, archive_factory, "kept", PLA)
         admin = await _admin_token(async_client)
-        perms = await async_client.post(
-            "/api/v1/groups/", headers=_auth(admin), json={"name": "perms", "permissions": QUEUE_PERMISSIONS}
-        )
-        created = await async_client.post(
-            "/api/v1/users/",
-            headers=_auth(admin),
-            json={"username": "leaver", "password": "UserPass1!", "group_ids": [perms.json()["id"]]},
-        )
-        assert created.status_code in (200, 201), created.text
-        leaver_id = created.json()["id"]
-        login = await async_client.post("/api/v1/auth/login", json={"username": "leaver", "password": "UserPass1!"})
-        queued = await _queue(async_client, login.json()["access_token"], archive_id=archive.id, printer_id=printer.id)
+        perms = await _group(async_client, admin, "perms", permissions=QUEUE_PERMISSIONS)
+        token, leaver_id = await _user(async_client, admin, "leaver", [perms])
+        queued = await _queue(async_client, token, archive_id=archive.id, printer_id=printer.id)
         assert queued.status_code == 200, queued.text
         await db_session.execute(
             update(PrintQueueItem).where(PrintQueueItem.id == queued.json()["id"]).values(manual_start=False)

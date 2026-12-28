@@ -6,14 +6,11 @@ send every fault a printer still lists again.
 """
 
 import asyncio
-import logging
 
 from sqlalchemy import delete, select
 
 from backend.app.core.database import async_session
 from backend.app.models.hms_notified_fault import HmsNotifiedFault
-
-logger = logging.getLogger(__name__)
 
 # One writer at a time per printer, so the last write is the latest set.
 _locks: dict[int, asyncio.Lock] = {}

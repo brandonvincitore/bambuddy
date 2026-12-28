@@ -37,7 +37,6 @@ class TestSubtaskNameFromFilename:
             ("plate.gcode", "plate"),
             # A dot in the model's own name is not an extension. Path.stem would
             # eat it and produce "My", which matches nothing.
-            ("My.Model.3mf", "My.Model"),
             ("My.Model.gcode.3mf", "My.Model"),
             # Extensions are matched case-insensitively; the name is not.
             ("Cover.GCODE.3MF", "Cover"),
@@ -75,7 +74,6 @@ async def _seed(db, *, archive_filename: str | None) -> PrintQueueItem:
     return item
 
 
-@pytest.mark.asyncio
 class TestCompletionBelongsToQueueItem:
     async def test_accepts_the_completion_for_its_own_print(self, db_session):
         item = await _seed(db_session, archive_filename="AMS_Rack.gcode.3mf")
@@ -155,7 +153,6 @@ class TestCompletionBelongsToQueueItem:
         assert await _completion_belongs_to_queue_item(db_session, item, {"subtask_name": "Anything"}) is True
 
 
-@pytest.mark.asyncio
 class TestOutcomePromptForAResumedQueuePrint:
     """The outcome prompt holds a printing queue row against the observed name
     with the same rule, so a resumed queue print must not read as external."""

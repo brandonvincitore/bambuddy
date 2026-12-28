@@ -164,11 +164,7 @@ class NotifyWidgetService(NotifyWorkerLifecycle):
                 self._capacity_devices.update(row.credential_key for row in rows if row.state == "capacity")
             for provider in providers:
                 config = json.loads(provider.config) if isinstance(provider.config, str) else provider.config
-                enabled = (
-                    provider.enabled
-                    and config.get("lock_screen_widgets") is True
-                    and not str(config.get("device_id", "")).strip().upper().startswith(("GRP", "WB", "MC"))
-                )
+                enabled = self._eligible(provider)
                 credential = _credential_key(config)
                 owned = [r for r in rows if r.provider_id == provider.id]
                 selected = {pid: name for pid, name in printers.items() if provider.printer_id in (None, pid)}
@@ -355,27 +351,26 @@ class NotifyWidgetService(NotifyWorkerLifecycle):
             return
         if row.failures and row.next_attempt_at and row.next_attempt_at > _now():
             return
-        if row.widget_id:
-            try:
-                await (await self._api()).delete_widget(row.widget_id, config.get("token", ""))
-            except NotifyError as error:
-                if error.status_code == 403:
-                    # The API deliberately conflates a removed WG and invalid
-                    # credentials. Only an authenticated device list can prove
-                    # our exact widget is gone; never create/adopt from that list.
-                    try:
-                        existing = await (await self._api()).list_widgets(
-                            config.get("device_id", ""), config.get("token", "")
-                        )
-                    except NotifyError as listing_error:
-                        await self._failure(row, listing_error)
-                        return
-                    if any(widget.get("widgetId") == row.widget_id for widget in existing.get("widgets", [])):
-                        await self._failure(row, error)
-                        return
-                elif error.status_code != 404:
+        try:
+            await (await self._api()).delete_widget(row.widget_id, config.get("token", ""))
+        except NotifyError as error:
+            if error.status_code == 403:
+                # The API deliberately conflates a removed WG and invalid
+                # credentials. Only an authenticated device list can prove
+                # our exact widget is gone; never create/adopt from that list.
+                try:
+                    existing = await (await self._api()).list_widgets(
+                        config.get("device_id", ""), config.get("token", "")
+                    )
+                except NotifyError as listing_error:
+                    await self._failure(row, listing_error)
+                    return
+                if any(widget.get("widgetId") == row.widget_id for widget in existing.get("widgets", [])):
                     await self._failure(row, error)
                     return
+            elif error.status_code != 404:
+                await self._failure(row, error)
+                return
         await self._remove(row)
 
     async def cleanup_provider(self, provider_id: int, old_config: dict, *, captured_rows=None):

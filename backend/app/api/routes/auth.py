@@ -2,7 +2,7 @@ import logging
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import jwt as _jwt
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, Response, status
@@ -78,6 +78,9 @@ from backend.app.services.email_service import (
     send_email,
 )
 from backend.app.services.finance_defaults import ensure_user_finance_defaults
+
+if TYPE_CHECKING:
+    from backend.app.services.ldap_service import LDAPConfig
 
 _logger = logging.getLogger(__name__)
 
@@ -212,6 +215,12 @@ def _get_client_ip(request: Request) -> str:
 router = APIRouter(prefix="/auth", tags=["authentication"])
 
 
+async def _db_local_login_enabled(db: AsyncSession) -> bool:
+    result = await db.execute(select(Settings).where(Settings.key == "local_login_enabled"))
+    row = result.scalar_one_or_none()
+    return row is None or row.value.lower() == "true"
+
+
 async def is_auth_enabled(db: AsyncSession) -> bool:
     """Check if authentication is enabled."""
     result = await db.execute(select(Settings).where(Settings.key == "auth_enabled"))
@@ -269,10 +278,6 @@ async def set_setup_completed(db: AsyncSession, completed: bool) -> None:
 @router.post("/setup", response_model=SetupResponse)
 async def setup_auth(request: SetupRequest, db: AsyncSession = Depends(get_db, scope="function")):
     """First-time setup: enable/disable authentication and create admin user."""
-    import logging
-
-    logger = logging.getLogger(__name__)
-
     try:
         # If auth is currently enabled, block unauthenticated setup changes.
         # Use the admin panel (/disable endpoint) to modify auth when it's already on.
@@ -282,20 +287,17 @@ async def setup_auth(request: SetupRequest, db: AsyncSession = Depends(get_db, s
                 detail="Authentication is already configured. Use the admin panel to modify auth settings.",
             )
 
-        admin_created = False
+        admin_user = None
 
         if request.auth_enabled:
-            # Check if admin users already exist
             admin_users_result = await db.execute(select(User).where(User.role == "admin"))
             existing_admin_users = list(admin_users_result.scalars().all())
             has_admin_users = len(existing_admin_users) > 0
 
             if has_admin_users:
-                # Admin users already exist, just enable auth (don't create new admin)
-                logger.info(
+                _logger.info(
                     f"Admin users already exist ({len(existing_admin_users)} found), enabling authentication without creating new admin"
                 )
-                admin_created = False
             else:
                 # No admin users exist, require admin credentials to create first admin
                 if not request.admin_username or not request.admin_password:
@@ -315,7 +317,6 @@ async def setup_auth(request: SetupRequest, db: AsyncSession = Depends(get_db, s
                         detail=str(exc),
                     )
 
-                # Check if username already exists (shouldn't happen if no admin users exist, but check anyway)
                 existing_user = await get_user_by_username(db, request.admin_username)
                 if existing_user:
                     raise HTTPException(
@@ -325,7 +326,7 @@ async def setup_auth(request: SetupRequest, db: AsyncSession = Depends(get_db, s
 
                 # Create admin user FIRST (before enabling auth)
                 try:
-                    logger.info("Creating admin user: %s", request.admin_username)
+                    _logger.info("Creating admin user: %s", request.admin_username)
                     admin_user = User(
                         username=request.admin_username,
                         password_hash=get_password_hash(request.admin_password),
@@ -333,19 +334,17 @@ async def setup_auth(request: SetupRequest, db: AsyncSession = Depends(get_db, s
                         is_active=True,
                     )
 
-                    # Try to add user to Administrators group if it exists
                     admin_group_result = await db.execute(select(Group).where(Group.name == "Administrators"))
                     admin_group = admin_group_result.scalar_one_or_none()
                     if admin_group:
                         admin_user.groups.append(admin_group)
-                        logger.info("Added new admin user to Administrators group")
+                        _logger.info("Added new admin user to Administrators group")
 
                     db.add(admin_user)
-                    logger.info("Admin user added to session: %s", request.admin_username)
-                    admin_created = True
+                    _logger.info("Admin user added to session: %s", request.admin_username)
                 except Exception as e:  # SEC-AUTH-EXC: rollback + raise 500 (fail-closed); no user is created on error
                     await db.rollback()
-                    logger.error("Failed to create admin user: %s", e, exc_info=True)
+                    _logger.error("Failed to create admin user: %s", e, exc_info=True)
                     raise HTTPException(
                         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                         detail="Failed to create admin user",
@@ -362,7 +361,7 @@ async def setup_auth(request: SetupRequest, db: AsyncSession = Depends(get_db, s
             from backend.app.api.routes.cloud import migrate_global_cloud_token_to_user
             from backend.app.services.bambu_cloud_credentials import get_stored_token
 
-            if admin_created:
+            if admin_user is not None:
                 cloud_owner = admin_user
             elif len(existing_admin_users) == 1:
                 cloud_owner = existing_admin_users[0]
@@ -371,17 +370,16 @@ async def setup_auth(request: SetupRequest, db: AsyncSession = Depends(get_db, s
 
             if cloud_owner is not None:
                 if await migrate_global_cloud_token_to_user(db, cloud_owner):
-                    logger.info("Migrated global Bambu Cloud credentials to admin '%s'", cloud_owner.username)
+                    _logger.info("Migrated global Bambu Cloud credentials to admin '%s'", cloud_owner.username)
             else:
                 global_token, _, _ = await get_stored_token(db, None)
                 if global_token:
-                    logger.warning(
+                    _logger.warning(
                         "A Bambu Cloud account is linked globally but %s admins exist; "
                         "leaving it unassigned. Re-link the account from Settings after login.",
                         len(existing_admin_users),
                     )
 
-        # Set auth enabled and mark setup as completed
         await set_auth_enabled(db, request.auth_enabled)
         await set_setup_completed(db, True)
         if request.auth_enabled:
@@ -402,16 +400,17 @@ async def setup_auth(request: SetupRequest, db: AsyncSession = Depends(get_db, s
 
             await ws_manager.close_anonymous()
 
-        if admin_created:
+        if admin_user is not None:
             await db.refresh(admin_user)
-            logger.info("Admin user created successfully: %s", admin_user.id)
+            _logger.info("Admin user created successfully: %s", admin_user.id)
 
-        logger.info("Setup completed: auth_enabled=%s, admin_created=%s", request.auth_enabled, admin_created)
+        admin_created = admin_user is not None
+        _logger.info("Setup completed: auth_enabled=%s, admin_created=%s", request.auth_enabled, admin_created)
         return SetupResponse(auth_enabled=request.auth_enabled, admin_created=admin_created)
     except HTTPException:
         raise
     except Exception as e:  # SEC-AUTH-EXC: rollback + raise 500 (fail-closed); setup state stays unchanged
-        logger.error("Setup error: %s", e, exc_info=True)
+        _logger.error("Setup error: %s", e, exc_info=True)
         await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -433,21 +432,20 @@ async def get_auth_status(request: Request, response: Response, db: AsyncSession
     return result
 
 
+async def _get_user_with_groups(db: AsyncSession, user_id: int) -> User:
+    result = await db.execute(select(User).where(User.id == user_id).options(selectinload(User.groups)))
+    return result.scalar_one()
+
+
 @router.post("/disable", response_model=dict)
 async def disable_auth(
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Disable authentication (admin only)."""
-    import logging
-
-    logger = logging.getLogger(__name__)
-
     # Reload user with groups for proper is_admin check
-    result = await db.execute(select(User).where(User.id == current_user.id).options(selectinload(User.groups)))
-    user = result.scalar_one()
+    user = await _get_user_with_groups(db, current_user.id)
 
-    # Only admins can disable authentication
     if not user.is_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -461,15 +459,15 @@ async def disable_auth(
         from backend.app.api.routes.cloud import migrate_user_cloud_token_to_global
 
         if await migrate_user_cloud_token_to_global(db, user):
-            logger.info("Migrated Bambu Cloud credentials from admin '%s' to global storage", user.username)
+            _logger.info("Migrated Bambu Cloud credentials from admin '%s' to global storage", user.username)
 
         await set_auth_enabled(db, False)
         await db.commit()
-        logger.info("Authentication disabled by admin user: %s", user.username)
+        _logger.info("Authentication disabled by admin user: %s", user.username)
         return {"message": "Authentication disabled successfully", "auth_enabled": False}
     except Exception as e:  # SEC-AUTH-EXC: rollback + raise 500 (fail-closed); auth_enabled stays at its prior value
         await db.rollback()
-        logger.error("Failed to disable authentication: %s", e, exc_info=True)
+        _logger.error("Failed to disable authentication: %s", e, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to disable authentication",
@@ -492,7 +490,6 @@ async def login(
     must then call ``POST /auth/2fa/verify`` (or first ``POST /auth/2fa/email/send``
     to trigger an email OTP) to obtain the real access token.
     """
-    # Check if auth is enabled
     auth_enabled = await is_auth_enabled(db)
     if not auth_enabled:
         raise HTTPException(
@@ -517,7 +514,6 @@ async def login(
     # unconditionally to bind `user`; #1589 made that path skippable, so the
     # init has to live here.
     user = None
-    # Check if LDAP is enabled
     ldap_user = None
     ldap_user_provisioned = False
     ldap_settings = await _get_ldap_settings(db)
@@ -532,7 +528,6 @@ async def login(
             if ldap_config:
                 ldap_user = authenticate_ldap_user(ldap_config, request.username, request.password)
                 if ldap_user:
-                    # LDAP auth succeeded — find or create local user
                     user = await get_user_by_username(db, ldap_user.username)
                     if user and user.auth_source != "ldap":
                         # Username exists as local user — don't override
@@ -551,15 +546,12 @@ async def login(
                             ldap_user_provisioned = True
 
                     if user and ldap_user and not ldap_user_provisioned:
-                        # Update email and group mappings on each login
                         await _sync_ldap_user(db, user, ldap_user, ldap_config)
                         # Keep finance defaults idempotently in sync for LDAP users
                         # (wallet + private cost center + self-membership).
                         await ensure_user_finance_defaults(db, user)
         except Exception as e:  # SEC-AUTH-EXC: LDAP failure sets ldap_user=None, downstream local-auth path runs with its own credential check (no implicit grant)
-            import logging
-
-            logging.getLogger(__name__).warning("LDAP authentication error, falling back to local: %s", e)
+            _logger.warning("LDAP authentication error, falling back to local: %s", e)
             ldap_user = None
 
     # #1589: local username/password gate. LDAP keeps its own switch
@@ -568,23 +560,13 @@ async def login(
     # The env-var BAMBUDDY_LOCAL_LOGIN=true bypasses this gate so a server
     # admin can recover an install whose SSO provider is unreachable
     # without editing the DB.
-    from backend.app.models.settings import Settings as _Settings_for_local_login
-
     local_login_allowed = ldap_user is not None or _local_login_env_bypass()
     if not local_login_allowed:
-        setting_row = await db.execute(
-            select(_Settings_for_local_login).where(_Settings_for_local_login.key == "local_login_enabled")
-        )
-        row = setting_row.scalar_one_or_none()
-        # Default True when the row is absent — matches AppSettings default
-        # so fresh installs and tests behave like every release before #1589.
-        local_login_allowed = row is None or row.value.lower() == "true"
+        local_login_allowed = await _db_local_login_enabled(db)
 
-    # Try username-based authentication (skip if already authenticated via LDAP)
     if not ldap_user and local_login_allowed:
         user = await authenticate_user(db, request.username, request.password)
 
-    # If username auth failed and advanced auth is enabled, try email-based authentication
     if not user and not ldap_user and local_login_allowed:
         advanced_auth = await is_advanced_auth_enabled(db)
         if advanced_auth:
@@ -605,8 +587,7 @@ async def login(
         )
 
     # Reload user with groups for proper permission calculation
-    result = await db.execute(select(User).where(User.id == user.id).options(selectinload(User.groups)))
-    user = result.scalar_one()
+    user = await _get_user_with_groups(db, user.id)
 
     # L-R6-A: Password was correct — reset login failure counters for both buckets
     from backend.app.api.routes.mfa import clear_failed_attempts
@@ -617,14 +598,13 @@ async def login(
     # --- 2FA check ---
     # Determine which 2FA methods are active for this user.
 
-    from backend.app.models.settings import Settings as _Settings
     from backend.app.models.user_totp import UserTOTP
 
     totp_result = await db.execute(select(UserTOTP).where(UserTOTP.user_id == user.id))
     user_totp = totp_result.scalar_one_or_none()
     totp_enabled = user_totp is not None and user_totp.is_enabled
 
-    email_2fa_result = await db.execute(select(_Settings).where(_Settings.key == f"user_{user.id}_email_2fa_enabled"))
+    email_2fa_result = await db.execute(select(Settings).where(Settings.key == f"user_{user.id}_email_2fa_enabled"))
     email_2fa_setting = email_2fa_result.scalar_one_or_none()
     email_otp_enabled = (
         email_2fa_setting is not None and email_2fa_setting.value.lower() == "true" and user.email is not None
@@ -728,6 +708,14 @@ async def mint_media_token(
     return {"token": await create_media_token(username)}
 
 
+def _invalid_credentials() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 @router.get("/me", response_model=UserResponse)
 async def get_current_user_info(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)] = None,
@@ -741,10 +729,6 @@ async def get_current_user_info(
     their owner's identity and the permissions the key can actually exercise
     -- see ``_api_key_to_user_response``.
     """
-    import jwt
-    from jwt.exceptions import PyJWTError as JWTError
-
-    # Check for API key via X-API-Key header
     if x_api_key:
         api_key = await _validate_api_key(db, x_api_key)
         if api_key:
@@ -753,7 +737,6 @@ async def get_current_user_info(
     # Check for Bearer token (could be JWT or API key)
     if credentials is not None:
         token = credentials.credentials
-        # Check if it's an API key (starts with bb_)
         if token.startswith("bb_"):
             api_key = await _validate_api_key(db, token)
             if api_key:
@@ -766,49 +749,25 @@ async def get_current_user_info(
 
         # Otherwise treat as JWT
         try:
-            payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+            payload = _jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
             username: str = payload.get("sub")
             if username is None:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Could not validate credentials",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
+                raise _invalid_credentials()
             jti: str | None = payload.get("jti")
             if not jti or await is_jti_revoked(jti, db):  # B1: logout bypass fix
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Could not validate credentials",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
+                raise _invalid_credentials()
             iat: int | float | None = payload.get("iat")
-        except JWTError:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Could not validate credentials",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+        except PyJWTError:
+            raise _invalid_credentials()
 
         user = await get_user_by_username(db, username)
         if user is None or not user.is_active:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Could not validate credentials",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        # Reload with groups for proper permission calculation
-        result = await db.execute(select(User).where(User.id == user.id).options(selectinload(User.groups)))
-        user = result.scalar_one()
+            raise _invalid_credentials()
         # L-R8-A: reject tokens issued before the last password change
         if not _is_token_fresh(iat, user):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Could not validate credentials",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+            raise _invalid_credentials()
         return _user_to_response(user)
 
-    # No credentials provided
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Authentication required",
@@ -875,11 +834,7 @@ async def test_smtp_connection(
     An empty password keeps the saved one, which only goes to the server it
     was entered for.
     """
-    import logging
-
     from backend.app.services.secret_fields import SMTP_DESTINATIONS, same_value
-
-    logger = logging.getLogger(__name__)
 
     try:
         stored = await get_smtp_settings(db)
@@ -895,7 +850,6 @@ async def test_smtp_connection(
                     )
                 smtp_settings = smtp_settings.model_copy(update={"smtp_password": stored.smtp_password})
 
-        # Send test email
         send_email(
             smtp_settings=smtp_settings,
             to_email=test_request.test_recipient,
@@ -904,10 +858,10 @@ async def test_smtp_connection(
             body_html="<p>This is a test email from <strong>BamBuddy</strong>.</p><p>If you received this, your SMTP settings are working correctly!</p>",
         )
 
-        logger.info(f"Test email sent successfully to {test_request.test_recipient}")
+        _logger.info(f"Test email sent successfully to {test_request.test_recipient}")
         return TestSMTPResponse(success=True, message="Test email sent successfully")
     except Exception as e:  # SEC-AUTH-EXC: SMTP test diagnostic returns success=False; no auth-relevant outcome (route is admin-gated by SETTINGS_UPDATE upstream)
-        logger.error("Failed to send test email: %s", e)
+        _logger.error("Failed to send test email: %s", e)
         return TestSMTPResponse(success=False, message="Failed to send test email")
 
 
@@ -937,11 +891,7 @@ async def save_smtp_config(
     was entered for: a changed host, port or security needs it entered again
     (without authentication, the stored password is dropped instead).
     """
-    import logging
-
     from backend.app.services.secret_fields import SMTP_DESTINATIONS, same_value
-
-    logger = logging.getLogger(__name__)
 
     drop_password = False
     stored = await get_smtp_settings(db)
@@ -958,15 +908,14 @@ async def save_smtp_config(
         await save_smtp_settings(db, smtp_settings)
         if drop_password:
             from backend.app.core.db_dialect import upsert_setting
-            from backend.app.models.settings import Settings
 
             await upsert_setting(db, Settings, "smtp_password", "")
         await db.commit()
-        logger.info(f"SMTP settings updated by admin user: {current_user.username if current_user else 'anonymous'}")
+        _logger.info(f"SMTP settings updated by admin user: {current_user.username if current_user else 'anonymous'}")
         return {"message": "SMTP settings saved successfully"}
     except Exception as e:  # SEC-AUTH-EXC: rollback + raise 500 (fail-closed); SMTP settings unchanged on error
         await db.rollback()
-        logger.error("Failed to save SMTP settings: %s", e)
+        _logger.error("Failed to save SMTP settings: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to save SMTP settings",
@@ -982,13 +931,8 @@ async def enable_advanced_auth(
 
     Requires SMTP settings to be configured and tested first.
     """
-    import logging
-
-    logger = logging.getLogger(__name__)
-
     # Reload user with groups for proper is_admin check
-    result = await db.execute(select(User).where(User.id == current_user.id).options(selectinload(User.groups)))
-    user = result.scalar_one()
+    user = await _get_user_with_groups(db, current_user.id)
 
     if not user.is_admin:
         raise HTTPException(
@@ -996,7 +940,6 @@ async def enable_advanced_auth(
             detail="Only admins can enable advanced authentication",
         )
 
-    # Verify SMTP settings are configured
     smtp_settings = await get_smtp_settings(db)
     if not smtp_settings:
         raise HTTPException(
@@ -1007,11 +950,11 @@ async def enable_advanced_auth(
     try:
         await set_advanced_auth_enabled(db, True)
         await db.commit()
-        logger.info(f"Advanced authentication enabled by admin user: {user.username}")
+        _logger.info(f"Advanced authentication enabled by admin user: {user.username}")
         return {"message": "Advanced authentication enabled successfully", "advanced_auth_enabled": True}
     except Exception as e:  # SEC-AUTH-EXC: rollback + raise 500 (fail-closed); advanced-auth setting unchanged on error
         await db.rollback()
-        logger.error("Failed to enable advanced authentication: %s", e)
+        _logger.error("Failed to enable advanced authentication: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to enable advanced authentication",
@@ -1024,13 +967,8 @@ async def disable_advanced_auth(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Disable advanced authentication (admin only)."""
-    import logging
-
-    logger = logging.getLogger(__name__)
-
     # Reload user with groups for proper is_admin check
-    result = await db.execute(select(User).where(User.id == current_user.id).options(selectinload(User.groups)))
-    user = result.scalar_one()
+    user = await _get_user_with_groups(db, current_user.id)
 
     if not user.is_admin:
         raise HTTPException(
@@ -1041,11 +979,11 @@ async def disable_advanced_auth(
     try:
         await set_advanced_auth_enabled(db, False)
         await db.commit()
-        logger.info(f"Advanced authentication disabled by admin user: {user.username}")
+        _logger.info(f"Advanced authentication disabled by admin user: {user.username}")
         return {"message": "Advanced authentication disabled successfully", "advanced_auth_enabled": False}
     except Exception as e:  # SEC-AUTH-EXC: rollback + raise 500 (fail-closed); advanced-auth setting unchanged on error
         await db.rollback()
-        logger.error("Failed to disable advanced authentication: %s", e)
+        _logger.error("Failed to disable advanced authentication: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to disable advanced authentication",
@@ -1063,16 +1001,11 @@ async def get_advanced_auth_status(db: AsyncSession = Depends(get_db, scope="fun
     reported value back to True so the recovery path is visible.
     """
     from backend.app.models.oidc_provider import OIDCProvider
-    from backend.app.models.settings import Settings as _Settings_for_local_login
 
     advanced_auth_enabled = await is_advanced_auth_enabled(db)
     smtp_configured = await get_smtp_settings(db) is not None
 
-    setting_row = await db.execute(
-        select(_Settings_for_local_login).where(_Settings_for_local_login.key == "local_login_enabled")
-    )
-    row = setting_row.scalar_one_or_none()
-    db_local_enabled = row is None or row.value.lower() == "true"
+    db_local_enabled = await _db_local_login_enabled(db)
     local_login_enabled = db_local_enabled or _local_login_env_bypass()
 
     # Autologin provider must be both flagged AND enabled — disabling a
@@ -1140,6 +1073,88 @@ async def _send_reset_email_or_delete_token(
             _logger.error("Failed to delete reset token after send failure: %s", db_exc)
 
 
+async def _require_advanced_auth(db: AsyncSession) -> None:
+    advanced_auth = await is_advanced_auth_enabled(db)
+    if not advanced_auth:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Advanced authentication is not enabled",
+        )
+
+
+async def _require_smtp_settings(db: AsyncSession) -> SMTPSettings:
+    smtp_settings = await get_smtp_settings(db)
+    if not smtp_settings:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Email service is not configured",
+        )
+    return smtp_settings
+
+
+async def _check_password_reset_rate(
+    db: AsyncSession, identifier: str, event_type: EventType, cutoff: datetime, limit: int
+) -> None:
+    rate_result = await db.execute(
+        select(AuthRateLimitEvent).where(
+            AuthRateLimitEvent.username == identifier,
+            AuthRateLimitEvent.event_type == event_type,
+            AuthRateLimitEvent.occurred_at > cutoff,
+        )
+    )
+    if len(rate_result.scalars().all()) >= limit:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many password reset requests. Please wait {_PWD_RESET_SEND_WINDOW.seconds // 60} minutes.",
+        )
+
+
+async def _queue_password_reset(
+    db: AsyncSession, background_tasks: BackgroundTasks, smtp_settings: SMTPSettings, user: User, *, log_label: str
+) -> None:
+    email = user.email
+    if not email:
+        return
+    now = datetime.now(timezone.utc)
+    # Prune any outstanding reset tokens for this user before issuing a new one.
+    await db.execute(
+        delete(AuthEphemeralToken).where(
+            AuthEphemeralToken.token_type == TokenType.PASSWORD_RESET,
+            AuthEphemeralToken.username == user.username,
+        )
+    )
+    reset_token = secrets.token_urlsafe(32)
+    db.add(
+        AuthEphemeralToken(
+            token=reset_token,
+            token_type=TokenType.PASSWORD_RESET,
+            username=user.username,
+            expires_at=now + _RESET_TOKEN_TTL,
+        )
+    )
+    await db.commit()
+
+    login_url = await get_external_login_url(db)
+    # M-B: Deliver token in the URL fragment so it never reaches the server
+    # in access-logs or Referer headers (mirrors H-4 for the OIDC token).
+    reset_url = f"{login_url}#reset_token={reset_token}"
+
+    subject, text_body, html_body = await create_password_reset_link_email_from_template(db, user.username, reset_url)
+    # L-R9-B: send asynchronously so response time is independent of
+    # whether the user exists (prevents email-existence timing oracle).
+    # C1: wrapper deletes the token if SMTP fails so the user can re-request.
+    background_tasks.add_task(
+        _send_reset_email_or_delete_token,
+        reset_token,
+        smtp_settings,
+        email,
+        subject,
+        text_body,
+        html_body,
+        log_label,
+    )
+
+
 @router.post("/forgot-password", response_model=ForgotPasswordResponse)
 async def forgot_password(
     request: ForgotPasswordRequest,
@@ -1156,59 +1171,24 @@ async def forgot_password(
     # #1589: forgot-password is a local-credentials flow — useless when local
     # login is disabled (the reset wouldn't grant access anyway). Same gate as
     # /auth/login, with the same env-var bypass for SSO-broken recovery.
-    if not _local_login_env_bypass():
-        from backend.app.models.settings import Settings as _Settings_for_local_login
-
-        setting_row = await db.execute(
-            select(_Settings_for_local_login).where(_Settings_for_local_login.key == "local_login_enabled")
-        )
-        row = setting_row.scalar_one_or_none()
-        if row is not None and row.value.lower() != "true":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Local login is disabled — use SSO instead.",
-            )
-    # Check if advanced auth is enabled
-    advanced_auth = await is_advanced_auth_enabled(db)
-    if not advanced_auth:
+    if not _local_login_env_bypass() and not await _db_local_login_enabled(db):
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Advanced authentication is not enabled",
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Local login is disabled — use SSO instead.",
         )
+    await _require_advanced_auth(db)
 
     # M-A: Rate-limit by normalised email to prevent reset-email flooding.
     # Apply unconditionally (before the user lookup) so unknown emails are also
     # throttled — this prevents both flooding and timing-based enumeration.
     identifier = request.email.lower()
     cutoff = datetime.now(timezone.utc) - _PWD_RESET_SEND_WINDOW
-    rate_result = await db.execute(
-        select(AuthRateLimitEvent).where(
-            AuthRateLimitEvent.username == identifier,
-            AuthRateLimitEvent.event_type == EventType.PASSWORD_RESET_SEND,
-            AuthRateLimitEvent.occurred_at > cutoff,
-        )
-    )
-    if len(rate_result.scalars().all()) >= _MAX_PWD_RESET_SENDS:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Too many password reset requests. Please wait {_PWD_RESET_SEND_WINDOW.seconds // 60} minutes.",
-        )
+    await _check_password_reset_rate(db, identifier, EventType.PASSWORD_RESET_SEND, cutoff, _MAX_PWD_RESET_SENDS)
 
     # L-NEW-6: per-IP rate limit — prevents mass-reset flooding across many
     # different email addresses from a single source IP.
     client_ip = _get_client_ip(raw_request)
-    ip_rate_result = await db.execute(
-        select(AuthRateLimitEvent).where(
-            AuthRateLimitEvent.username == client_ip,
-            AuthRateLimitEvent.event_type == EventType.PASSWORD_RESET_IP,
-            AuthRateLimitEvent.occurred_at > cutoff,
-        )
-    )
-    if len(ip_rate_result.scalars().all()) >= _MAX_PWD_RESET_SENDS_PER_IP:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Too many password reset requests. Please wait {_PWD_RESET_SEND_WINDOW.seconds // 60} minutes.",
-        )
+    await _check_password_reset_rate(db, client_ip, EventType.PASSWORD_RESET_IP, cutoff, _MAX_PWD_RESET_SENDS_PER_IP)
 
     # Nit7: Always record the IP-level event (prevents spray attacks across many
     # different email addresses from one IP).  The email-level event is only
@@ -1217,13 +1197,7 @@ async def forgot_password(
     db.add(AuthRateLimitEvent(username=client_ip, event_type=EventType.PASSWORD_RESET_IP))
     await db.commit()
 
-    # Get SMTP settings
-    smtp_settings = await get_smtp_settings(db)
-    if not smtp_settings:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Email service is not configured",
-        )
+    smtp_settings = await _require_smtp_settings(db)
 
     # Find user by email — always return success to prevent email enumeration.
     user = await get_user_by_email(db, request.email)
@@ -1235,46 +1209,7 @@ async def forgot_password(
             # the reset email (Nit7: don't waste the user's quota for LDAP/OIDC no-ops).
             db.add(AuthRateLimitEvent(username=identifier, event_type=EventType.PASSWORD_RESET_SEND))
 
-            now = datetime.now(timezone.utc)
-            # Prune any outstanding reset tokens for this user before issuing a new one.
-            await db.execute(
-                delete(AuthEphemeralToken).where(
-                    AuthEphemeralToken.token_type == TokenType.PASSWORD_RESET,
-                    AuthEphemeralToken.username == user.username,
-                )
-            )
-            reset_token = secrets.token_urlsafe(32)
-            db.add(
-                AuthEphemeralToken(
-                    token=reset_token,
-                    token_type=TokenType.PASSWORD_RESET,
-                    username=user.username,
-                    expires_at=now + _RESET_TOKEN_TTL,
-                )
-            )
-            await db.commit()
-
-            login_url = await get_external_login_url(db)
-            # M-B: Deliver token in the URL fragment so it never reaches the server
-            # in access-logs or Referer headers (mirrors H-4 for the OIDC token).
-            reset_url = f"{login_url}#reset_token={reset_token}"
-
-            subject, text_body, html_body = await create_password_reset_link_email_from_template(
-                db, user.username, reset_url
-            )
-            # L-R9-B: send asynchronously so response time is independent of
-            # whether the user exists (prevents email-existence timing oracle).
-            # C1: wrapper deletes the token if SMTP fails so the user can re-request.
-            background_tasks.add_task(
-                _send_reset_email_or_delete_token,
-                reset_token,
-                smtp_settings,
-                user.email,
-                subject,
-                text_body,
-                html_body,
-                "forgot_password",
-            )
+            await _queue_password_reset(db, background_tasks, smtp_settings, user, log_label="forgot_password")
             _logger.info("Password reset email queued for %s", user.email)
         except Exception as e:  # SEC-AUTH-EXC: forgot-password response is intentionally generic regardless of outcome (user-enumeration defence); email failure does not grant access
             _logger.error("Failed to send password reset email: %s", e)
@@ -1350,8 +1285,7 @@ async def reset_user_password(
 ):
     """Reset a user's password and send them an email (admin only, advanced auth only)."""
     # Reload user with groups for proper is_admin check
-    result = await db.execute(select(User).where(User.id == current_user.id).options(selectinload(User.groups)))
-    admin_user = result.scalar_one()
+    admin_user = await _get_user_with_groups(db, current_user.id)
 
     if not admin_user.is_admin:
         raise HTTPException(
@@ -1359,23 +1293,10 @@ async def reset_user_password(
             detail="Only admins can reset user passwords",
         )
 
-    # Check if advanced auth is enabled
-    advanced_auth = await is_advanced_auth_enabled(db)
-    if not advanced_auth:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Advanced authentication is not enabled",
-        )
+    await _require_advanced_auth(db)
 
-    # Get SMTP settings
-    smtp_settings = await get_smtp_settings(db)
-    if not smtp_settings:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Email service is not configured",
-        )
+    smtp_settings = await _require_smtp_settings(db)
 
-    # Find user to reset
     result = await db.execute(select(User).where(User.id == request.user_id))
     user = result.scalar_one_or_none()
     if not user:
@@ -1400,40 +1321,7 @@ async def reset_user_password(
     try:
         # H-B: Issue a single-use reset link instead of generating a plaintext password.
         # The admin never sees the credential — the user sets their own password.
-        now = datetime.now(timezone.utc)
-        await db.execute(
-            delete(AuthEphemeralToken).where(
-                AuthEphemeralToken.token_type == TokenType.PASSWORD_RESET,
-                AuthEphemeralToken.username == user.username,
-            )
-        )
-        reset_token = secrets.token_urlsafe(32)
-        db.add(
-            AuthEphemeralToken(
-                token=reset_token,
-                token_type=TokenType.PASSWORD_RESET,
-                username=user.username,
-                expires_at=now + _RESET_TOKEN_TTL,
-            )
-        )
-        await db.commit()
-
-        login_url = await get_external_login_url(db)
-        reset_url = f"{login_url}#reset_token={reset_token}"
-
-        subject, text_body, html_body = await create_password_reset_link_email_from_template(
-            db, user.username, reset_url
-        )
-        background_tasks.add_task(
-            _send_reset_email_or_delete_token,
-            reset_token,
-            smtp_settings,
-            user.email,
-            subject,
-            text_body,
-            html_body,
-            "admin_reset",
-        )
+        await _queue_password_reset(db, background_tasks, smtp_settings, user, log_label="admin_reset")
 
         _logger.info("Admin password reset link queued for user '%s' by admin '%s'", user.username, admin_user.username)
         return ResetPasswordResponse(message=f"Password reset link sent to {user.email}")
@@ -1473,14 +1361,27 @@ async def _get_ldap_settings(db: AsyncSession) -> dict[str, str] | None:
     return settings
 
 
-async def _provision_ldap_user(db: AsyncSession, ldap_user, ldap_config) -> User:
-    """Create a new local user from LDAP authentication."""
-    import logging
-
+async def _resolve_ldap_groups(
+    db: AsyncSession, ldap_user, ldap_config, username: str
+) -> tuple[list[str], list[Group]]:
     from backend.app.services.ldap_service import resolve_group_mapping
 
-    logger = logging.getLogger(__name__)
+    mapped_group_names = resolve_group_mapping(ldap_user.groups, ldap_config.group_mapping)
+    if not mapped_group_names and ldap_config.default_group:
+        mapped_group_names = [ldap_config.default_group]
+        _logger.warning(
+            "LDAP user %s has no mapped groups — assigning configured default group '%s'",
+            username,
+            ldap_config.default_group,
+        )
+    if mapped_group_names:
+        groups_result = await db.execute(select(Group).where(Group.name.in_(mapped_group_names)))
+        return mapped_group_names, list(groups_result.scalars().all())
+    return mapped_group_names, []
 
+
+async def _provision_ldap_user(db: AsyncSession, ldap_user, ldap_config) -> User:
+    """Create a new local user from LDAP authentication."""
     new_user = User(
         username=ldap_user.username,
         email=ldap_user.email,
@@ -1492,17 +1393,9 @@ async def _provision_ldap_user(db: AsyncSession, ldap_user, ldap_config) -> User
 
     # Map LDAP groups to BamBuddy groups, falling back to the configured default group
     # when the user is authenticated but has no matching group mapping (#921-follow-up).
-    mapped_group_names = resolve_group_mapping(ldap_user.groups, ldap_config.group_mapping)
-    if not mapped_group_names and ldap_config.default_group:
-        mapped_group_names = [ldap_config.default_group]
-        logger.warning(
-            "LDAP user %s has no mapped groups — assigning configured default group '%s'",
-            ldap_user.username,
-            ldap_config.default_group,
-        )
+    mapped_group_names, groups = await _resolve_ldap_groups(db, ldap_user, ldap_config, ldap_user.username)
     if mapped_group_names:
-        groups_result = await db.execute(select(Group).where(Group.name.in_(mapped_group_names)))
-        new_user.groups = list(groups_result.scalars().all())
+        new_user.groups = groups
     new_user.sync_role_to_groups()
 
     db.add(new_user)
@@ -1510,7 +1403,7 @@ async def _provision_ldap_user(db: AsyncSession, ldap_user, ldap_config) -> User
     await ensure_user_finance_defaults(db, new_user)
     await db.commit()
     await db.refresh(new_user)
-    logger.info("Auto-provisioned LDAP user: %s (groups: %s)", new_user.username, mapped_group_names)
+    _logger.info("Auto-provisioned LDAP user: %s (groups: %s)", new_user.username, mapped_group_names)
     return new_user
 
 
@@ -1524,15 +1417,8 @@ async def _sync_ldap_user(db: AsyncSession, user: User, ldap_user, ldap_config) 
     that IS LDAP-managed are still overridden by LDAP truth, because revoking
     access in LDAP must propagate to BamBuddy on next login.
     """
-    import logging
-
-    from backend.app.services.ldap_service import resolve_group_mapping
-
-    logger = logging.getLogger(__name__)
-
     changed = False
 
-    # Update email if changed
     if ldap_user.email and ldap_user.email != user.email:
         user.email = ldap_user.email
         changed = True
@@ -1543,21 +1429,7 @@ async def _sync_ldap_user(db: AsyncSession, user: User, ldap_user, ldap_config) 
     if ldap_config.default_group:
         ldap_managed_names.add(ldap_config.default_group)
 
-    # Resolve what LDAP says the user should currently be in.
-    mapped_group_names = resolve_group_mapping(ldap_user.groups, ldap_config.group_mapping)
-    if not mapped_group_names and ldap_config.default_group:
-        mapped_group_names = [ldap_config.default_group]
-        logger.warning(
-            "LDAP user %s has no mapped groups — assigning configured default group '%s'",
-            user.username,
-            ldap_config.default_group,
-        )
-
-    if mapped_group_names:
-        groups_result = await db.execute(select(Group).where(Group.name.in_(mapped_group_names)))
-        new_ldap_groups = list(groups_result.scalars().all())
-    else:
-        new_ldap_groups = []
+    _, new_ldap_groups = await _resolve_ldap_groups(db, ldap_user, ldap_config, user.username)
 
     # Preserve manual assignments to non-LDAP-managed groups; replace only
     # the LDAP-managed slice with the resolved set.
@@ -1574,7 +1446,7 @@ async def _sync_ldap_user(db: AsyncSession, user: User, ldap_user, ldap_config) 
 
     if changed:
         await db.commit()
-        logger.info("Synced LDAP user attributes: %s", user.username)
+        _logger.info("Synced LDAP user attributes: %s", user.username)
         if groups_changed:
             # The user's open dashboards may now see other printers (#1727)
             from backend.app.core.websocket import ws_manager
@@ -1594,12 +1466,8 @@ async def test_ldap(
     Works while LDAP is still off. An empty bind password keeps the saved one,
     which only goes to the server it was entered for.
     """
-    import logging
-
     from backend.app.services.ldap_service import parse_ldap_config, test_ldap_connection
     from backend.app.services.secret_fields import SETTINGS_SECRETS, SecretConfigError, merge_partial
-
-    logger = logging.getLogger(__name__)
 
     result = await db.execute(select(Settings).where(Settings.key.in_(LDAP_SETTING_KEYS)))
     # Unset security is StartTLS, as when saving.
@@ -1618,9 +1486,9 @@ async def test_ldap(
 
     success, message = test_ldap_connection(config)
     if success:
-        logger.info("LDAP connection test successful")
+        _logger.info("LDAP connection test successful")
     else:
-        logger.warning("LDAP connection test failed: %s", message)
+        _logger.warning("LDAP connection test failed: %s", message)
     return {"success": success, "message": message}
 
 
@@ -1645,6 +1513,25 @@ async def get_ldap_status(db: AsyncSession = Depends(get_db, scope="function")):
 # the new "LDAP" tab in the user-create modal.
 
 
+async def _require_ldap_directory_config(db: AsyncSession) -> "LDAPConfig":
+    from backend.app.services.ldap_service import parse_ldap_config
+
+    ldap_settings = await _get_ldap_settings(db)
+    if not ldap_settings:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="LDAP is not enabled",
+        )
+
+    config = parse_ldap_config(ldap_settings)
+    if not config:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="LDAP server URL is not configured",
+        )
+    return config
+
+
 @router.get("/ldap/search", response_model=list[LDAPSearchResultResponse])
 async def search_ldap_directory(
     q: str,
@@ -1664,7 +1551,7 @@ async def search_ldap_directory(
     """
     from sqlalchemy import func as sa_func
 
-    from backend.app.services.ldap_service import parse_ldap_config, search_ldap_users
+    from backend.app.services.ldap_service import search_ldap_users
 
     query = q.strip()
     if len(query) < 2:
@@ -1673,19 +1560,7 @@ async def search_ldap_directory(
             detail="Query must be at least 2 characters",
         )
 
-    ldap_settings = await _get_ldap_settings(db)
-    if not ldap_settings:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="LDAP is not enabled",
-        )
-
-    config = parse_ldap_config(ldap_settings)
-    if not config:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="LDAP server URL is not configured",
-        )
+    config = await _require_ldap_directory_config(db)
 
     try:
         results = search_ldap_users(config, query, limit=25)
@@ -1738,7 +1613,7 @@ async def provision_ldap_user(
     """
     from sqlalchemy import func as sa_func
 
-    from backend.app.services.ldap_service import lookup_ldap_user, parse_ldap_config
+    from backend.app.services.ldap_service import lookup_ldap_user
 
     username = payload.username.strip()
     if not username:
@@ -1747,19 +1622,7 @@ async def provision_ldap_user(
             detail="Username is required",
         )
 
-    ldap_settings = await _get_ldap_settings(db)
-    if not ldap_settings:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="LDAP is not enabled",
-        )
-
-    config = parse_ldap_config(ldap_settings)
-    if not config:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="LDAP server URL is not configured",
-        )
+    config = await _require_ldap_directory_config(db)
 
     # Look up via service bind. Service-bind failures bubble up as 503; missing
     # entries surface as 404 to distinguish "directory unreachable" from
@@ -1794,8 +1657,7 @@ async def provision_ldap_user(
 
     # Reload with groups eagerly loaded so _user_to_response can serialize them
     # without lazy-load warnings (matches create_user / list_users pattern).
-    result = await db.execute(select(User).where(User.id == new_user.id).options(selectinload(User.groups)))
-    new_user = result.scalar_one()
+    new_user = await _get_user_with_groups(db, new_user.id)
     _logger.info("Manually provisioned LDAP user %s (id=%d)", new_user.username, new_user.id)
     return _user_to_response(new_user)
 
@@ -1850,7 +1712,6 @@ async def create_long_lived_camera_token(
     explicitly rejected.
     """
     from backend.app.services.long_lived_tokens import (
-        ALLOWED_SCOPES,
         MAX_TOKEN_LIFETIME_DAYS,
         create_token,
     )
@@ -1875,8 +1736,6 @@ async def create_long_lived_camera_token(
             ),
         )
     scope = payload.get("scope", "camera_stream")
-    if scope not in ALLOWED_SCOPES:
-        raise HTTPException(status_code=400, detail=f"unsupported scope: {scope!r}")
 
     try:
         created = await create_token(
@@ -1922,9 +1781,7 @@ async def list_long_lived_tokens(
         )
 
     # Reload with groups so is_admin reflects group membership reliably.
-    user_with_groups = (
-        await db.execute(select(User).where(User.id == current_user.id).options(selectinload(User.groups)))
-    ).scalar_one()
+    user_with_groups = await _get_user_with_groups(db, current_user.id)
 
     if user_id is None or user_id == current_user.id:
         records = await list_user_tokens(db, current_user.id)
@@ -1950,9 +1807,7 @@ async def list_all_long_lived_tokens(
 
     if current_user is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Auth required")
-    user_with_groups = (
-        await db.execute(select(User).where(User.id == current_user.id).options(selectinload(User.groups)))
-    ).scalar_one()
+    user_with_groups = await _get_user_with_groups(db, current_user.id)
     if not user_with_groups.is_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1981,9 +1836,7 @@ async def revoke_long_lived_token(
 
     if record.user_id != current_user.id:
         # Reload for is_admin so admins can revoke any user's token (leak response).
-        user_with_groups = (
-            await db.execute(select(User).where(User.id == current_user.id).options(selectinload(User.groups)))
-        ).scalar_one()
+        user_with_groups = await _get_user_with_groups(db, current_user.id)
         if not user_with_groups.is_admin:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

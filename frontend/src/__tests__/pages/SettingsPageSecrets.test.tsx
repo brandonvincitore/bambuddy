@@ -57,8 +57,6 @@ describe('SettingsPage saved secrets', () => {
       http.get('/api/v1/smart-plugs/', () => HttpResponse.json([])),
       http.get('/api/v1/notifications/', () => HttpResponse.json([])),
       http.get('/api/v1/api-keys/', () => HttpResponse.json([])),
-      http.get('/api/v1/mqtt/status', () => HttpResponse.json({ enabled: true })),
-      http.get('/api/v1/virtual-printer/status', () => HttpResponse.json({ running: false })),
       http.get('/api/v1/auth/status', () => HttpResponse.json({ auth_enabled: false, requires_setup: false })),
       http.get('/api/v1/external-links/', () => HttpResponse.json([])),
     );
@@ -81,11 +79,7 @@ describe('SettingsPage saved secrets', () => {
         HttpResponse.json({ ...settings, ha_enabled: true, ha_url: 'http://ha.example:8123', ha_token: M, ha_token_from_env: true }),
       ),
     );
-    const user = userEvent.setup();
-    render(<SettingsPage />);
-    await screen.findByText('Date Format');
-    await user.click(screen.getByText('Network'));
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    const user = await openNetwork();
 
     const url = await screen.findByDisplayValue('http://ha.example:8123');
     await user.clear(url);

@@ -83,7 +83,6 @@ class TestCapability:
 
 
 class TestPrintCycle:
-    @pytest.mark.asyncio
     async def test_print_start_does_not_switch_on_an_mqtt_plug(self):
         manager = SmartPlugManager()
         mqtt, tasmota = _plug(1, "mqtt"), _plug(2)
@@ -96,7 +95,6 @@ class TestPrintCycle:
 
         service.turn_on.assert_awaited_once_with(tasmota)
 
-    @pytest.mark.asyncio
     async def test_print_start_still_runs_a_linked_script(self):
         """Turning on is narrower than switching: a script is run on purpose."""
         manager = SmartPlugManager()
@@ -111,38 +109,30 @@ class TestPrintCycle:
 
         service.turn_on.assert_awaited_once_with(script)
 
-    @pytest.mark.asyncio
-    async def test_print_end_schedules_no_off_for_an_mqtt_plug(self):
+    @pytest.fixture
+    def monitor_and_switch(self):
         manager = SmartPlugManager()
         mqtt, tasmota = _plug(1, "mqtt"), _plug(2)
-        with (
-            patch.object(manager, "_get_plugs_for_printer", AsyncMock(return_value=[mqtt, tasmota])),
-            patch.object(manager, "_schedule_delayed_off") as schedule,
-        ):
+        with patch.object(manager, "_get_plugs_for_printer", AsyncMock(return_value=[mqtt, tasmota])):
+            yield manager, tasmota
+
+    async def test_print_end_schedules_no_off_for_an_mqtt_plug(self, monitor_and_switch):
+        manager, tasmota = monitor_and_switch
+        with patch.object(manager, "_schedule_delayed_off") as schedule:
             await manager.on_print_complete(printer_id=1, status="completed", db=AsyncMock())
 
         assert [c.args[0] for c in schedule.call_args_list] == [tasmota]
 
-    @pytest.mark.asyncio
-    async def test_auto_off_after_a_queue_job_skips_an_mqtt_plug(self):
-        manager = SmartPlugManager()
-        mqtt, tasmota = _plug(1, "mqtt"), _plug(2)
-        with (
-            patch.object(manager, "_get_plugs_for_printer", AsyncMock(return_value=[mqtt, tasmota])),
-            patch.object(manager, "_schedule_off_per_mode") as schedule,
-        ):
+    async def test_auto_off_after_a_queue_job_skips_an_mqtt_plug(self, monitor_and_switch):
+        manager, tasmota = monitor_and_switch
+        with patch.object(manager, "_schedule_off_per_mode") as schedule:
             await manager.schedule_off_after_queue_job(printer_id=1, db=AsyncMock())
 
         assert [c.args[0] for c in schedule.call_args_list] == [tasmota]
 
-    @pytest.mark.asyncio
-    async def test_drying_auto_off_skips_an_mqtt_plug(self):
-        manager = SmartPlugManager()
-        mqtt, tasmota = _plug(1, "mqtt"), _plug(2)
-        with (
-            patch.object(manager, "_get_plugs_for_printer", AsyncMock(return_value=[mqtt, tasmota])),
-            patch.object(manager, "_schedule_delayed_off") as schedule,
-        ):
+    async def test_drying_auto_off_skips_an_mqtt_plug(self, monitor_and_switch):
+        manager, tasmota = monitor_and_switch
+        with patch.object(manager, "_schedule_delayed_off") as schedule:
             await manager.on_drying_complete(printer_id=1, db=AsyncMock())
 
         assert [c.args[0] for c in schedule.call_args_list] == [tasmota]
@@ -160,7 +150,6 @@ def _session_returning(plugs):
 
 
 class TestSchedulesAndRestart:
-    @pytest.mark.asyncio
     async def test_a_schedule_does_not_switch_an_mqtt_plug(self):
         manager = SmartPlugManager()
         mqtt = _plug(1, "mqtt")
@@ -173,13 +162,11 @@ class TestSchedulesAndRestart:
             patch("backend.app.services.smart_plug_manager.tasmota_service") as service,
         ):
             clock.now.return_value = now
-            clock.utcnow.return_value = datetime.now(timezone.utc)
             service.turn_on = AsyncMock(return_value=True)
             await manager._check_schedules()
 
         service.turn_on.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_pending_off_left_on_an_mqtt_plug_is_cleared(self):
         manager = SmartPlugManager()
         mqtt = _plug(1, "mqtt", auto_off_pending=True, auto_off_pending_since=datetime.now(timezone.utc))
@@ -201,7 +188,6 @@ class TestSchedulesAndRestart:
 
 
 class TestObicoPowerOff:
-    @pytest.mark.asyncio
     async def test_failure_power_off_skips_an_mqtt_plug(self):
         from backend.app.services import obico_actions
 
@@ -250,7 +236,6 @@ def _powered_plug_types(power_on):
 
 
 class TestQueuePowerOn:
-    @pytest.mark.asyncio
     async def test_a_job_on_a_printer_powers_on_with_the_plug_that_can_switch(self, queue_db):
         """The bug: the MQTT plug came first and was picked, and the job held."""
         await _add_typed_plug(queue_db, 1, "mqtt")
@@ -261,7 +246,6 @@ class TestQueuePowerOn:
 
         assert _powered_plug_types(power_on) == ["rest"]
 
-    @pytest.mark.asyncio
     async def test_an_any_model_job_wakes_with_the_plug_that_can_switch(self, queue_db):
         await _add_typed_plug(queue_db, 1, "mqtt")
         await _add_typed_plug(queue_db, 1, "rest")
@@ -271,7 +255,6 @@ class TestQueuePowerOn:
 
         assert _powered_plug_types(power_on) == ["rest"]
 
-    @pytest.mark.asyncio
     async def test_a_printer_with_only_an_mqtt_plug_is_not_woken(self, queue_db):
         """And says why: it has no plug that can switch it on."""
         await _add_typed_plug(queue_db, 1, "mqtt")

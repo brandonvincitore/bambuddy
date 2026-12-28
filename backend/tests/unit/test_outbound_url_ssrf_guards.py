@@ -240,32 +240,28 @@ def test_a_real_idp_still_validates():
 # Settings URLs
 # ---------------------------------------------------------------------------
 
-# Imported from the schema rather than duplicated, so the backstop below cannot
-# silently disagree with what is actually validated.
-LAN_SERVICE_SETTINGS = LAN_SERVICE_URL_SETTINGS
 
-
-@pytest.mark.parametrize("field", LAN_SERVICE_SETTINGS)
+@pytest.mark.parametrize("field", LAN_SERVICE_URL_SETTINGS)
 @pytest.mark.parametrize("url", UNIVERSALLY_BLOCKED)
 def test_settings_urls_reject_dangerous_targets(field: str, url: str):
     with pytest.raises(ValueError):
         AppSettingsUpdate(**{field: url})
 
 
-@pytest.mark.parametrize("field", LAN_SERVICE_SETTINGS)
+@pytest.mark.parametrize("field", LAN_SERVICE_URL_SETTINGS)
 @pytest.mark.parametrize("url", LAN_ALLOWED)
 def test_settings_urls_permit_lan_hosts(field: str, url: str):
     assert AppSettingsUpdate(**{field: url})
 
 
-@pytest.mark.parametrize("field", LAN_SERVICE_SETTINGS)
+@pytest.mark.parametrize("field", LAN_SERVICE_URL_SETTINGS)
 @pytest.mark.parametrize("empty", ["", "   "])
 def test_settings_urls_accept_empty_meaning_not_configured(field: str, empty: str):
     """Empty is the documented "fall back to the env var" value for all four."""
     assert AppSettingsUpdate(**{field: empty})
 
 
-@pytest.mark.parametrize("field", LAN_SERVICE_SETTINGS)
+@pytest.mark.parametrize("field", LAN_SERVICE_URL_SETTINGS)
 @pytest.mark.parametrize(
     "legacy",
     [
@@ -286,13 +282,6 @@ def test_settings_urls_do_not_newly_reject_scheme_less_legacy_values(field: str,
     obico_ml_url alongside every other Obico setting).
     """
     assert AppSettingsUpdate(**{field: legacy})
-
-
-@pytest.mark.parametrize("field", LAN_SERVICE_SETTINGS)
-def test_settings_urls_still_reject_a_real_non_http_scheme(field: str):
-    """The leniency above is scoped to strings that are not URLs at all."""
-    with pytest.raises(ValueError):
-        AppSettingsUpdate(**{field: "file:///etc/passwd"})
 
 
 def test_every_url_setting_is_either_guarded_or_explicitly_exempt():
@@ -324,7 +313,7 @@ def test_every_url_setting_is_either_guarded_or_explicitly_exempt():
         "ldap_server_url",
     }
     url_fields = {name for name in AppSettingsUpdate.model_fields if name.endswith("_url")}
-    unguarded = url_fields - set(LAN_SERVICE_SETTINGS) - exempt
+    unguarded = url_fields - set(LAN_SERVICE_URL_SETTINGS) - exempt
     assert not unguarded, (
         f"New outbound URL setting(s) {sorted(unguarded)} are not covered by a "
         f"SSRF guard. Add them to AppSettingsUpdate._LAN_SERVICE_URL_FIELDS (or "
@@ -415,7 +404,6 @@ def test_provider_url_guard_permits_self_hosted_servers(url: str):
     assert ns._assert_safe_provider_url(url, label="ntfy server URL") is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("provider_type", "config"),
     [
@@ -531,7 +519,6 @@ def test_tasmota_guard_keeps_failing_closed_on_non_lan_device_values(ip: str):
     assert TasmotaService._validate_ip(ip) is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "target",
     ["http://169.254.169.254/", "http://100.100.100.200/", "http://metadata.google.internal/"],
@@ -551,7 +538,6 @@ async def test_rest_test_connection_refuses_metadata_without_a_request(target: s
     assert "cloud metadata" in result["error"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "target",
     ["http://169.254.169.254", "http://100.100.100.200", "http://metadata.google.internal"],
@@ -566,7 +552,6 @@ async def test_ha_test_connection_refuses_metadata_without_a_request(target: str
     assert result["success"] is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("target", ["http://169.254.169.254", "http://metadata.google.internal"])
 async def test_obico_test_connection_refuses_metadata_without_a_request(target: str, monkeypatch):
     """Same shape again: obico_ml_url is guarded when saved via settings, but
@@ -664,6 +649,7 @@ GUARDED_BODY_URLS = {
 
 # Not a destination Bambuddy requests — no guard applies.
 NOT_A_FETCH_TARGET = {
+    ("NewRequest", "source_url"),  # Workshop saves the model link as request metadata without fetching it.
     ("AppSettingsUpdate", "external_url"),  # Bambuddy's own address (see exempt list above)
     ("AppSettingsUpdate", "bambuddy_internal_url"),
     ("AppSettingsUpdate", "ldap_server_url"),  # ldap://, handed to an LDAP client

@@ -89,8 +89,6 @@ def _command_label(payload: dict) -> str:
     where channel is ``print``/``pushing``/``info``/``system``/``xcam``/etc.
     Returns ``"<channel>.<command>"`` when we can find it, ``"?"`` otherwise.
     """
-    if not isinstance(payload, dict):
-        return "?"
     for channel, body in payload.items():
         if isinstance(body, dict):
             cmd = body.get("command")
@@ -120,11 +118,8 @@ def append_event(vp_name: str, direction: str, topic: str, payload: dict | bytes
         path = target_dir / f"{_sanitize(vp_name)}_cmd.jsonl"
 
         if isinstance(payload, bytes):
-            try:
-                parsed: dict | str = json.loads(payload.decode("utf-8", errors="replace").rstrip("\x00 \r\n\t"))
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                parsed = {"raw": payload.decode("utf-8", errors="replace")}
-        elif isinstance(payload, str):
+            payload = payload.decode("utf-8", errors="replace")
+        if isinstance(payload, str):
             try:
                 parsed = json.loads(payload.rstrip("\x00 \r\n\t"))
             except json.JSONDecodeError:

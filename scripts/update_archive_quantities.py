@@ -24,7 +24,6 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-# Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from sqlalchemy import select
@@ -52,7 +51,6 @@ def extract_object_count_from_3mf(file_path: Path) -> int | None:
             if plate is None:
                 return None
 
-            # Count non-skipped objects
             count = 0
             for obj in plate.findall("object"):
                 skipped = obj.get("skipped", "false")
@@ -79,7 +77,6 @@ async def update_archive_quantities(dry_run: bool = False):
         print()
 
     async with async_session() as db:
-        # Get all archives with quantity=1 (the default)
         result = await db.execute(select(PrintArchive).where(PrintArchive.quantity == 1))
         archives = result.scalars().all()
 
@@ -91,39 +88,28 @@ async def update_archive_quantities(dry_run: bool = False):
         errors = 0
 
         for archive in archives:
-            # Skip if no file path
             if not archive.file_path:
                 skipped += 1
                 continue
 
             file_path = settings.base_dir / archive.file_path
 
-            # Skip if file doesn't exist
             if not file_path.exists():
                 print(f"  [{archive.id}] File not found: {archive.file_path}")
                 skipped += 1
                 continue
 
-            # Extract object count
             object_count = extract_object_count_from_3mf(file_path)
 
-            if object_count is None:
+            if object_count is None or object_count == 1:
                 skipped += 1
                 continue
 
-            if object_count == 1:
-                # No change needed
-                skipped += 1
-                continue
-
-            # Update the archive
             print(f"  [{archive.id}] {archive.print_name}: 1 -> {object_count} parts")
 
             if not dry_run:
                 archive.quantity = object_count
-                updated += 1
-            else:
-                updated += 1
+            updated += 1
 
         if not dry_run:
             await db.commit()

@@ -13,12 +13,7 @@ from backend.app.core.auth import ApiKeyActor
 
 
 def _key_actor(name: str, owner: SimpleNamespace | None) -> ApiKeyActor:
-    actor = ApiKeyActor.__new__(ApiKeyActor)
-    actor.api_key = SimpleNamespace(name=name)
-    actor.owner = owner
-    actor.id = owner.id if owner else None
-    actor.username = owner.username if owner else None
-    return actor
+    return ApiKeyActor(SimpleNamespace(name=name), owner)
 
 
 def test_auth_off_logs_nobody():
@@ -30,7 +25,7 @@ def test_a_user_is_logged_by_id_and_name():
 
 
 def test_a_key_is_logged_as_its_owner():
-    owner = SimpleNamespace(id=3, username="farm-admin")
+    owner = SimpleNamespace(id=3, username="farm-admin", is_admin=False)
 
     assert _actor_identity(_key_actor("Home Assistant", owner)) == (3, "farm-admin")
 

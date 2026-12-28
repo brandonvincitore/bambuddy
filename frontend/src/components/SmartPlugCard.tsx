@@ -37,14 +37,12 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
   const [showPowerOffConfirm, setShowPowerOffConfirm] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
 
-  // Fetch current status
   const { data: status, isLoading: statusLoading } = useQuery({
     queryKey: ['smart-plug-status', plug.id],
     queryFn: () => api.getSmartPlugStatus(plug.id),
     refetchInterval: 30000, // Refresh every 30 seconds
   });
 
-  // Fetch printers for linking
   const { data: printers } = useQuery({
     queryKey: ['printers'],
     queryFn: api.getPrinters,
@@ -58,13 +56,10 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
   const controlMutation = useMutation({
     mutationFn: (action: 'on' | 'off' | 'toggle') => api.controlSmartPlug(plug.id, action),
     onMutate: async (action) => {
-      // Cancel any outgoing refetches
       await queryClient.cancelQueries({ queryKey: ['smart-plug-status', plug.id] });
 
-      // Snapshot the previous value
       const previousStatus = queryClient.getQueryData(['smart-plug-status', plug.id]);
 
-      // Optimistically update to the new value
       const newState = action === 'on' ? 'ON' : action === 'off' ? 'OFF' : (status?.state === 'ON' ? 'OFF' : 'ON');
       queryClient.setQueryData(['smart-plug-status', plug.id], (old: typeof status) => ({
         ...old,
@@ -74,7 +69,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
       return { previousStatus };
     },
     onError: (_err, action, context) => {
-      // Rollback on error
       if (context?.previousStatus) {
         queryClient.setQueryData(['smart-plug-status', plug.id], context.previousStatus);
       }
@@ -89,7 +83,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
     },
   });
 
-  // Update mutation
   const updateMutation = useMutation({
     mutationFn: (data: SmartPlugUpdate) => api.updateSmartPlug(plug.id, data),
     onSuccess: () => {
@@ -102,7 +95,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
     },
   });
 
-  // Delete mutation
   const deleteMutation = useMutation({
     mutationFn: () => api.deleteSmartPlug(plug.id),
     onSuccess: () => {
@@ -137,7 +129,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
     <>
       <Card className="relative">
         <CardContent className="p-4">
-          {/* Header Row */}
           <div className="flex items-start justify-between gap-2 mb-3">
             <div className="flex items-center gap-3 min-w-0 flex-1">
               <div className={`p-2 rounded-lg flex-shrink-0 ${
@@ -166,7 +157,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
               </div>
             </div>
 
-            {/* Status indicator */}
             <div className="flex flex-col items-end gap-1 flex-shrink-0">
               {statusLoading ? (
                 <Loader2 className="w-4 h-4 text-bambu-gray animate-spin" />
@@ -217,7 +207,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
             </div>
           </div>
 
-          {/* Linked Printer */}
           {linkedPrinter && (
             <div className="mb-3 px-2 py-1.5 bg-bambu-dark rounded-lg">
               <span className="text-xs text-bambu-gray">{t('smartPlugs.linkedTo')} </span>
@@ -226,7 +215,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
           )}
 
 
-          {/* Feature Badges */}
           {(plug.power_alert_enabled || plug.schedule_enabled || plug.plug_type === 'mqtt') && (
             <div className="flex flex-wrap gap-1.5 mb-3">
               {plug.plug_type === 'mqtt' && (
@@ -282,7 +270,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
             </div>
           )}
 
-          {/* Energy display for MQTT plugs */}
           {plug.plug_type === 'mqtt' && status?.energy && (
             <div className="flex gap-2 mb-3 px-3 py-2 bg-bambu-dark rounded-lg">
               {status.energy.power !== null && status.energy.power !== undefined && (
@@ -300,7 +287,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
             </div>
           )}
 
-          {/* Toggle Settings Panel */}
           <button
             onClick={() => setIsExpanded(!isExpanded)}
             className="w-full flex items-center justify-between py-2 text-sm text-bambu-gray hover:text-white transition-colors"
@@ -312,7 +298,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
             <span>{isExpanded ? '-' : '+'}</span>
           </button>
 
-          {/* Expanded Settings */}
           {isExpanded && (
             <div className="pt-3 border-t border-bambu-dark-tertiary space-y-4">
               {!canUpdate && (
@@ -327,7 +312,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
                 title={canUpdate ? undefined : t('smartPlugs.permission.noUpdate')}
                 className="space-y-4 min-w-0 disabled:opacity-50"
               >
-              {/* Show in Switchbar Toggle */}
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <LayoutGrid className="w-4 h-4 text-bambu-green" />
@@ -373,7 +357,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
               {/* Automation controls - only for controllable plugs (not MQTT) */}
               {plug.plug_type !== 'mqtt' && (
                 <>
-                  {/* Enabled Toggle */}
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-sm text-white">{t('smartPlugs.enabled')}</p>
@@ -390,7 +373,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
                     </label>
                   </div>
 
-                  {/* Auto On */}
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-sm text-white">{t('smartPlugs.autoOn')}</p>
@@ -407,7 +389,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
                     </label>
                   </div>
 
-                  {/* Auto Off */}
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-sm text-white">{t('smartPlugs.autoOff')}</p>
@@ -424,7 +405,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
                 </label>
               </div>
 
-              {/* Auto Off Persistent */}
               {plug.auto_off && (
                 <div className="flex items-center justify-between pl-4 border-l-2 border-bambu-dark-tertiary">
                   <div>
@@ -443,7 +423,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
                 </div>
               )}
 
-              {/* Delay Mode */}
               {plug.auto_off && (
                 <div className="space-y-3 pl-4 border-l-2 border-bambu-dark-tertiary">
                   <div>
@@ -582,7 +561,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
               )}
               </fieldset>
 
-              {/* Action Buttons */}
               <div className="flex gap-2 pt-2">
                 <Button
                   size="sm"
@@ -612,7 +590,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
         </CardContent>
       </Card>
 
-      {/* Delete Confirmation */}
       {showDeleteConfirm && (
         <ConfirmModal
           title={t('smartPlugs.deleteSmartPlug')}
@@ -627,7 +604,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
         />
       )}
 
-      {/* Power On Confirmation */}
       {showPowerOnConfirm && (
         <ConfirmModal
           title={t('smartPlugs.turnOnSmartPlug')}
@@ -642,7 +618,6 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
         />
       )}
 
-      {/* Power Off Confirmation */}
       {showPowerOffConfirm && (
         <ConfirmModal
           title={t('smartPlugs.turnOffSmartPlug')}

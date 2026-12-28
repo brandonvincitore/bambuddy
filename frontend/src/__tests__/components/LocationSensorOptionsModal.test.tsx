@@ -31,6 +31,20 @@ const updateSensor = vi.mocked(api.updateLocationHASensor);
 const getSettings = vi.mocked(api.getSettings);
 const updateSettings = vi.mocked(api.updateSettings);
 
+async function editBeforeSettingsLoad() {
+  let resolveSettings: (value: unknown) => void = () => {};
+  getSettings.mockReturnValue(new Promise((resolve) => {
+    resolveSettings = resolve;
+  }) as never);
+
+  const user = userEvent.setup();
+  render(<LocationSensorOptionsModal onClose={() => {}} />);
+  const [threshold] = screen.getAllByRole('spinbutton');
+  await user.clear(threshold);
+  await user.type(threshold, '35');
+  return { user, resolveSettings };
+}
+
 describe('LocationSensorOptionsModal', () => {
   beforeEach(() => {
     vi.mocked(window.localStorage.getItem).mockReset();
@@ -173,20 +187,7 @@ describe('LocationSensorOptionsModal', () => {
   // overwrite the edit — a cleared-and-retyped threshold came out as "3035".
   // Covers the interval too, which had the same shape before this guard.
   it('does not overwrite an in-progress edit when the settings response lands late', async () => {
-    let resolveSettings: (value: unknown) => void = () => {};
-    getSettings.mockReturnValue(
-      new Promise((resolve) => {
-        resolveSettings = resolve;
-      }) as never
-    );
-
-    const user = userEvent.setup();
-    render(<LocationSensorOptionsModal onClose={() => {}} />);
-
-    // Form is up on the built-ins; edit before the server has answered.
-    const inputs = screen.getAllByRole('spinbutton');
-    await user.clear(inputs[0]);
-    await user.type(inputs[0], '35');
+    const { resolveSettings } = await editBeforeSettingsLoad();
 
     // Resolve and let the query actually propagate before asserting. A bare
     // waitFor would pass on its first tick — before the response reaches the
@@ -211,19 +212,7 @@ describe('LocationSensorOptionsModal', () => {
     // built-ins, and Save would then write those over the server's values for
     // fields the user never saw. "Seeded" and "touched" are tracked apart so
     // the seed still lands everywhere the user has not typed.
-    let resolveSettings: (value: unknown) => void = () => {};
-    getSettings.mockReturnValue(
-      new Promise((resolve) => {
-        resolveSettings = resolve;
-      }) as never
-    );
-
-    const user = userEvent.setup();
-    render(<LocationSensorOptionsModal onClose={() => {}} />);
-
-    const inputs = screen.getAllByRole('spinbutton');
-    await user.clear(inputs[0]);
-    await user.type(inputs[0], '35');
+    const { user, resolveSettings } = await editBeforeSettingsLoad();
 
     await act(async () => {
       resolveSettings({

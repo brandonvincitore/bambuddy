@@ -34,9 +34,6 @@ from httpx import AsyncClient
 # only guard against one being added later without the other.
 HTML_ROUTES = [
     pytest.param("/", id="root"),
-    # Catch-all routes a path like /spoolbuddy/ to index.html. The trailing
-    # slash matters — without it FastAPI redirects, which would skip the
-    # cache-control middleware. Tested as a real-world client URL.
     pytest.param("/spoolbuddy/", id="spa-catchall-spoolbuddy"),
     pytest.param("/printers", id="spa-catchall-printers"),
 ]
@@ -57,21 +54,14 @@ def fake_static_index(monkeypatch, tmp_path):
     a real ``index.html`` on disk.
     """
     from backend.app import main as main_mod
-    from backend.app.core import config as config_mod
 
     static_dir = tmp_path / "static"
     static_dir.mkdir()
     (static_dir / "index.html").write_text("<!doctype html><title>stub</title>")
 
-    monkeypatch.setattr(config_mod.settings, "static_dir", static_dir)
-    # main.py imports `settings as app_settings`, so the route handlers
-    # resolve `app_settings.static_dir` per request. Patch the import-site
-    # binding too in case future refactors stop sharing the singleton.
     monkeypatch.setattr(main_mod.app_settings, "static_dir", static_dir)
-    return static_dir
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("path",), HTML_ROUTES)
 async def test_index_html_emits_no_cache_directive(async_client: AsyncClient, fake_static_index, path: str):
     """Every index.html serve must emit ``Cache-Control: no-cache,
@@ -79,13 +69,11 @@ async def test_index_html_emits_no_cache_directive(async_client: AsyncClient, fa
     operator intervention."""
     response = await async_client.get(path)
 
-    # Both serve routes should return 200 with HTML content type.
     assert response.status_code == 200, f"Expected 200 for {path}, got {response.status_code}: {response.text[:200]}"
     assert response.headers.get("content-type", "").startswith("text/html"), (
         f"{path} returned non-HTML content-type: {response.headers.get('content-type')}"
     )
 
-    # The Cache-Control header is the actual contract under test.
     cache_control = response.headers.get("cache-control", "")
     assert "no-cache" in cache_control, (
         f"{path} missing 'no-cache' in Cache-Control header (got: {cache_control!r}). "
@@ -99,7 +87,6 @@ async def test_index_html_emits_no_cache_directive(async_client: AsyncClient, fa
     )
 
 
-@pytest.mark.asyncio
 async def test_api_routes_unaffected_by_html_cache_headers(async_client: AsyncClient):
     """Defensive: the cache-control directive must NOT leak onto API
     responses. API responses set their own headers (or none at all) per

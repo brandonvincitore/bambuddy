@@ -97,7 +97,6 @@ async def _rest_status(async_client: AsyncClient, printer_factory) -> dict:
     return response.json()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_rest_reports_the_drying_status(async_client: AsyncClient, printer_factory):
     ams = (await _rest_status(async_client, printer_factory))["ams"]
@@ -107,7 +106,6 @@ async def test_rest_reports_the_drying_status(async_client: AsyncClient, printer
     assert ams[1]["dry_sub_status"] == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_rest_and_websocket_ams_units_match(async_client: AsyncClient, printer_factory):
     rest = (await _rest_status(async_client, printer_factory))["ams"]
@@ -116,7 +114,6 @@ async def test_rest_and_websocket_ams_units_match(async_client: AsyncClient, pri
     assert _without_nulls(rest) == _without_nulls(ws)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_rest_and_websocket_external_spools_match(async_client: AsyncClient, printer_factory):
     rest = (await _rest_status(async_client, printer_factory))["vt_tray"]
@@ -135,7 +132,6 @@ def test_ams_temperature_is_a_finite_number_or_nothing(raw, expected):
     assert _ams_temp(raw) == expected
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_rest_survives_the_shapes_websocket_already_tolerated(async_client: AsyncClient, printer_factory):
     """A non-dict AMS entry and a dict-shaped vt_tray used to 500 the REST route."""

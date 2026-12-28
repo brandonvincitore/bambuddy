@@ -21,7 +21,10 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.models.local_preset import LocalPreset
+from backend.app.models.printer import Printer
 from backend.app.models.spool import Spool
+from backend.tests.integration.test_ams_slot_cols_3767 import spoolman_on  # noqa: F401 - fixture
 
 
 def _mqtt_mock():
@@ -76,8 +79,6 @@ def _spoolman_client(spool):
 
 class TestInternalInventoryAssign:
     async def _assign(self, async_client, db_session, material, **spool_kwargs):
-        from backend.app.models.printer import Printer
-
         printer = Printer(
             name="P1S",
             serial_number=f"MAT2902{material[:4]}",
@@ -111,7 +112,6 @@ class TestInternalInventoryAssign:
         client.ams_set_filament_setting.assert_called_once()
         return client.ams_set_filament_setting.call_args.kwargs
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_pla_plus_spool_configures_the_slot_as_pla(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -125,19 +125,9 @@ class TestInternalInventoryAssign:
         assert sent["tray_info_idx"] == "GFL99"
         assert sent["setting_id"] == "GFSL99"
         assert (sent["nozzle_temp_min"], sent["nozzle_temp_max"]) == (190, 230)
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_the_product_name_is_not_lost_it_moves_to_the_sub_brand(
-        self, async_client: AsyncClient, db_session: AsyncSession
-    ):
-        """Which is where Bambu itself puts it -- their own catalogue has a
-        preset named "eSUN PLA+" (GFL03) whose type is PLA."""
-        sent = await self._assign(async_client, db_session, "PLA+")
-
+        # Bambu’s eSUN PLA+ preset (GFL03) likewise reports its type as PLA.
         assert "PLA+" in sent["tray_sub_brands"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_material_that_already_resolved_keeps_its_own_preset(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -151,7 +141,6 @@ class TestInternalInventoryAssign:
         assert sent["tray_info_idx"] == "GFG96"
         assert sent["tray_type"] == "PETG"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_it_can_now_reuse_the_calibrated_preset_already_in_the_slot(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -161,7 +150,6 @@ class TestInternalInventoryAssign:
         context survives an assignment. The comparison is against the slot's
         reported type, so a PLA+ spool could never match a PLA slot and the
         reuse branch was dead for every spool this issue is about."""
-        from backend.app.models.printer import Printer
 
         printer = Printer(
             name="Reuse P1S",
@@ -190,7 +178,6 @@ class TestInternalInventoryAssign:
         sent = client.ams_set_filament_setting.call_args.kwargs
         assert sent["tray_info_idx"] == "P4d64437"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_but_it_does_not_reuse_a_product_name_a_previous_version_left_there(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -201,7 +188,6 @@ class TestInternalInventoryAssign:
         says type PLA, id "PLA+". Reuse has always refused a bare material name
         in that field; refusing a product line too is what stops the bad id
         being carried forward on every assignment instead of replaced."""
-        from backend.app.models.printer import Printer
 
         printer = Printer(
             name="Stale P1S",
@@ -231,7 +217,6 @@ class TestInternalInventoryAssign:
         assert sent["tray_info_idx"] == "GFL99"
         assert sent["tray_type"] == "PLA"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_material_nothing_can_be_made_of_is_sent_unchanged(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -244,7 +229,6 @@ class TestInternalInventoryAssign:
         assert sent["tray_type"] == "CPE HG100"
         assert sent["tray_info_idx"] == ""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_free_text_slicer_filament_naming_a_product_is_not_a_filament_id(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -260,27 +244,14 @@ class TestInternalInventoryAssign:
 
 class TestSpoolmanInventoryAssign:
     @pytest.fixture
-    async def settings(self, db_session):
-        from backend.app.models.settings import Settings
-
-        db_session.add(Settings(key="spoolman_enabled", value="true"))
-        db_session.add(Settings(key="spoolman_url", value="http://localhost:7912"))
-        await db_session.commit()
-
-    @pytest.fixture
-    async def printer(self, db_session):
-        from backend.app.models.printer import Printer
-
-        p = Printer(
+    async def printer(self, printer_factory):
+        return await printer_factory(
             name="Spoolman P1S",
             serial_number="MAT2902SM",
             ip_address="192.168.1.78",
             access_code="12345678",
+            model=None,
         )
-        db_session.add(p)
-        await db_session.commit()
-        await db_session.refresh(p)
-        return p
 
     async def _assign(self, async_client, printer, material, slicer_filament=None):
         mqtt = _mqtt_mock()
@@ -301,10 +272,9 @@ class TestSpoolmanInventoryAssign:
         assert response.status_code == 200
         return mqtt.ams_set_filament_setting.call_args.kwargs
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spoolmans_free_text_material_is_reduced_the_same_way(
-        self, async_client: AsyncClient, settings, printer
+        self, async_client: AsyncClient, spoolman_on, printer
     ):
         """Spoolman's material field is free text too, so the same product names
         arrive by this route -- and it is the route the reporter used."""
@@ -317,26 +287,23 @@ class TestSpoolmanInventoryAssign:
         # part of the sub-brand.
         assert sent["tray_sub_brands"] == "eSUN PLA+"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_it_keeps_this_routes_own_preset_for_a_material_that_had_one(
-        self, async_client: AsyncClient, settings, printer
+        self, async_client: AsyncClient, spoolman_on, printer
     ):
         sent = await self._assign(async_client, printer, "PETG HF")
 
         assert sent["tray_info_idx"] == "GFG96"
         assert sent["tray_type"] == "PETG"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_resolver_is_handed_the_spools_own_wording_not_the_type(
-        self, async_client: AsyncClient, settings, printer, db_session
+        self, async_client: AsyncClient, spoolman_on, printer, db_session
     ):
         """This route also passes the material down to the slicer-filament
         resolver. Handing that the reduced type instead would look harmless and
         quietly downgrade GFG96 to GFG99 whenever the spool points at a local
         preset with no filament_id of its own."""
-        from backend.app.models.local_preset import LocalPreset
 
         lp = LocalPreset(name="Generic PETG HF", preset_type="filament", source="orcaslicer", setting="{}")
         db_session.add(lp)
@@ -349,7 +316,6 @@ class TestSpoolmanInventoryAssign:
 
 
 class TestConfigureSlotModal:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_product_line_typed_into_the_modal_is_reduced_too(self, async_client: AsyncClient, printer_factory):
         """The Configure Slot modal derives tray_type from a preset name or the
@@ -387,27 +353,14 @@ class TestSpoolmanLink:
     slot's tag auto-configures it too, from the same free-text material."""
 
     @pytest.fixture
-    async def settings(self, db_session):
-        from backend.app.models.settings import Settings
-
-        db_session.add(Settings(key="spoolman_enabled", value="true"))
-        db_session.add(Settings(key="spoolman_url", value="http://localhost:7912"))
-        await db_session.commit()
-
-    @pytest.fixture
-    async def printer(self, db_session):
-        from backend.app.models.printer import Printer
-
-        p = Printer(
+    async def printer(self, printer_factory):
+        return await printer_factory(
             name="Link P1S",
             serial_number="MAT2902LK",
             ip_address="192.168.1.79",
             access_code="12345678",
+            model=None,
         )
-        db_session.add(p)
-        await db_session.commit()
-        await db_session.refresh(p)
-        return p
 
     async def _link(self, async_client, printer, material):
         client = _spoolman_client(_spoolman_spool(material, spool_id=12))
@@ -431,10 +384,9 @@ class TestSpoolmanLink:
         assert response.status_code == 200
         return mqtt.ams_set_filament_setting.call_args.kwargs
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_linking_a_pla_plus_spool_configures_the_slot_as_pla(
-        self, async_client: AsyncClient, settings, printer
+        self, async_client: AsyncClient, spoolman_on, printer
     ):
         sent = await self._link(async_client, printer, "PLA+")
 
@@ -443,10 +395,9 @@ class TestSpoolmanLink:
         assert sent["tray_sub_brands"] == "eSUN PLA+"  # "Cool White" is the colour (#3561)
         assert (sent["nozzle_temp_min"], sent["nozzle_temp_max"]) == (190, 230)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_it_keeps_this_routes_own_preset_for_a_material_that_had_one(
-        self, async_client: AsyncClient, settings, printer
+        self, async_client: AsyncClient, spoolman_on, printer
     ):
         sent = await self._link(async_client, printer, "PETG HF")
 
@@ -463,8 +414,6 @@ class TestALocalPresetThatNamesNoFilamentId:
 
     @pytest.fixture
     async def preset(self, db_session):
-        from backend.app.models.local_preset import LocalPreset
-
         lp = LocalPreset(
             name="eSUN PLA+ @BBL P1S",
             preset_type="filament",
@@ -478,19 +427,14 @@ class TestALocalPresetThatNamesNoFilamentId:
         return lp
 
     @pytest.fixture
-    async def printer(self, db_session):
-        from backend.app.models.printer import Printer
-
-        p = Printer(
+    async def printer(self, printer_factory):
+        return await printer_factory(
             name="LP P1S",
             serial_number="MAT2902LP",
             ip_address="192.168.1.80",
             access_code="12345678",
+            model=None,
         )
-        db_session.add(p)
-        await db_session.commit()
-        await db_session.refresh(p)
-        return p
 
     async def _assign(self, async_client, db_session, printer, preset, material):
         spool = Spool(
@@ -516,7 +460,6 @@ class TestALocalPresetThatNamesNoFilamentId:
         assert response.status_code == 200
         return client.ams_set_filament_setting.call_args.kwargs
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_resolver_places_a_product_line_too(
         self, async_client: AsyncClient, db_session: AsyncSession, printer, preset
@@ -525,7 +468,6 @@ class TestALocalPresetThatNamesNoFilamentId:
 
         assert sent["tray_info_idx"] == "GFL99"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_and_still_prefers_a_material_that_has_its_own_preset(
         self, async_client: AsyncClient, db_session: AsyncSession, printer, preset
@@ -557,8 +499,6 @@ class TestTheAssignmentSurvivesTheSlotItJustConfigured:
         fingerprint_type="PETG",
         **spool_kwargs,
     ):
-        from unittest.mock import AsyncMock
-
         from backend.app.main import on_ams_change
         from backend.app.models.spool_assignment import SpoolAssignment
 
@@ -609,7 +549,6 @@ class TestTheAssignmentSurvivesTheSlotItJustConfigured:
         db_session.expunge_all()
         return await db_session.get(SpoolAssignment, assignment_id)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_pla_plus_spool_is_not_unlinked_from_the_slot_now_reporting_pla(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory
@@ -618,7 +557,6 @@ class TestTheAssignmentSurvivesTheSlotItJustConfigured:
 
         assert surviving is not None, "the slot reports what we wrote to it -- that is a match, not a swap"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_nor_is_one_in_a_slot_an_older_version_configured(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory
@@ -630,7 +568,6 @@ class TestTheAssignmentSurvivesTheSlotItJustConfigured:
 
         assert surviving is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_nor_is_one_whose_slot_took_its_presets_type_rather_than_its_material(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory
@@ -649,14 +586,12 @@ class TestTheAssignmentSurvivesTheSlotItJustConfigured:
 
         assert surviving is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_even_when_the_preset_name_was_never_stored(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory
     ):
         """slicer_filament_name is optional. An imported local preset carries
         its type outright, which is the value the assign path actually used."""
-        from backend.app.models.local_preset import LocalPreset
 
         lp = LocalPreset(
             name="Bambu PLA Aero @BBL H2D",
@@ -679,7 +614,6 @@ class TestTheAssignmentSurvivesTheSlotItJustConfigured:
 
         assert surviving is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_genuinely_different_filament_still_unlinks(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory
@@ -691,7 +625,6 @@ class TestTheAssignmentSurvivesTheSlotItJustConfigured:
 
         assert surviving is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_and_a_preset_name_does_not_excuse_an_unrelated_slot(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory
@@ -709,6 +642,31 @@ class TestTheAssignmentSurvivesTheSlotItJustConfigured:
         assert surviving is None
 
 
+async def _assign_inventory_spool(async_client, db_session, printer, material, tray_id, *, preset=None):
+    spool = Spool(
+        material=material,
+        brand="Bambu Lab",
+        rgba="E1E9E9FF",
+        label_weight=1000,
+        weight_used=0,
+        slicer_filament=str(preset.id) if preset else None,
+    )
+    db_session.add(spool)
+    await db_session.commit()
+    await db_session.refresh(spool)
+
+    client = _mqtt_mock()
+    with patch("backend.app.services.printer_manager.printer_manager") as pm:
+        pm.get_client.return_value = client
+        pm.get_status.return_value = _status()
+        response = await async_client.post(
+            "/api/v1/inventory/assignments",
+            json={"spool_id": spool.id, "printer_id": printer.id, "ams_id": 0, "tray_id": tray_id},
+        )
+    assert response.status_code == 200
+    return client.ams_set_filament_setting.call_args.kwargs
+
+
 class TestAFilledOrFoamedVariantIsATypeOfItsOwn:
     """The first cut of this fix reduced PLA-AERO, PLA-GF, ASA-GF and PPS-GF
     onto their base material, because the reduction table was assembled from
@@ -722,45 +680,15 @@ class TestAFilledOrFoamedVariantIsATypeOfItsOwn:
     """
 
     @pytest.fixture
-    async def printer(self, db_session):
-        from backend.app.models.printer import Printer
-
-        p = Printer(
+    async def printer(self, printer_factory):
+        return await printer_factory(
             name="Aero P1S",
             serial_number="MAT2902AERO",
             ip_address="192.168.1.81",
             access_code="12345678",
+            model=None,
         )
-        db_session.add(p)
-        await db_session.commit()
-        await db_session.refresh(p)
-        return p
 
-    async def _assign(self, async_client, db_session, printer, material, tray_id, **spool_kwargs):
-        spool = Spool(
-            material=material,
-            brand="Bambu Lab",
-            rgba="E1E9E9FF",
-            label_weight=1000,
-            weight_used=0,
-            **spool_kwargs,
-        )
-        db_session.add(spool)
-        await db_session.commit()
-        await db_session.refresh(spool)
-
-        client = _mqtt_mock()
-        with patch("backend.app.services.printer_manager.printer_manager") as pm:
-            pm.get_client.return_value = client
-            pm.get_status.return_value = _status()
-            response = await async_client.post(
-                "/api/v1/inventory/assignments",
-                json={"spool_id": spool.id, "printer_id": printer.id, "ams_id": 0, "tray_id": tray_id},
-            )
-        assert response.status_code == 200
-        return client.ams_set_filament_setting.call_args.kwargs
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         ("material", "tray_id"),
@@ -769,18 +697,17 @@ class TestAFilledOrFoamedVariantIsATypeOfItsOwn:
     async def test_it_reaches_the_slot_intact(
         self, async_client: AsyncClient, db_session: AsyncSession, printer, material, tray_id
     ):
-        sent = await self._assign(async_client, db_session, printer, material, tray_id)
+        sent = await _assign_inventory_spool(async_client, db_session, printer, material, tray_id)
 
         assert sent["tray_type"] == material
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_written_with_a_space_it_still_reaches_the_slot_intact(
         self, async_client: AsyncClient, db_session: AsyncSession, printer
     ):
         """The table hyphenates because the slicers do; a spool says "PLA Aero"
         and so does every Bambu preset name."""
-        sent = await self._assign(async_client, db_session, printer, "PLA Aero", 0)
+        sent = await _assign_inventory_spool(async_client, db_session, printer, "PLA Aero", 0)
 
         assert sent["tray_type"] == "PLA-AERO"
 
@@ -796,23 +723,16 @@ class TestThePresetOutranksTheMaterialColumn:
     """
 
     @pytest.fixture
-    async def printer(self, db_session):
-        from backend.app.models.printer import Printer
-
-        p = Printer(
+    async def printer(self, printer_factory):
+        return await printer_factory(
             name="Preset P1S",
             serial_number="MAT2902PRE",
             ip_address="192.168.1.82",
             access_code="12345678",
+            model=None,
         )
-        db_session.add(p)
-        await db_session.commit()
-        await db_session.refresh(p)
-        return p
 
     async def _preset(self, db_session, name, filament_type):
-        from backend.app.models.local_preset import LocalPreset
-
         lp = LocalPreset(
             name=name,
             preset_type="filament",
@@ -825,31 +745,6 @@ class TestThePresetOutranksTheMaterialColumn:
         await db_session.refresh(lp)
         return lp
 
-    async def _assign(self, async_client, db_session, printer, material, preset, tray_id):
-        spool = Spool(
-            material=material,
-            brand="Bambu Lab",
-            rgba="E1E9E9FF",
-            label_weight=1000,
-            weight_used=0,
-            slicer_filament=str(preset.id) if preset else None,
-        )
-        db_session.add(spool)
-        await db_session.commit()
-        await db_session.refresh(spool)
-
-        client = _mqtt_mock()
-        with patch("backend.app.services.printer_manager.printer_manager") as pm:
-            pm.get_client.return_value = client
-            pm.get_status.return_value = _status()
-            response = await async_client.post(
-                "/api/v1/inventory/assignments",
-                json={"spool_id": spool.id, "printer_id": printer.id, "ams_id": 0, "tray_id": tray_id},
-            )
-        assert response.status_code == 200
-        return client.ams_set_filament_setting.call_args.kwargs
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_slot_gets_the_presets_type_not_one_read_from_the_material(
         self, async_client: AsyncClient, db_session: AsyncSession, printer
@@ -857,30 +752,27 @@ class TestThePresetOutranksTheMaterialColumn:
         """The material column says "PLA", which the reduction would happily
         accept. The preset says the spool is foaming PLA, and it is right."""
         preset = await self._preset(db_session, "Bambu PLA Aero @BBL P1S", "PLA-AERO")
-        sent = await self._assign(async_client, db_session, printer, "PLA", preset, 0)
+        sent = await _assign_inventory_spool(async_client, db_session, printer, "PLA", 0, preset=preset)
 
         assert sent["tray_type"] == "PLA-AERO"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_preset_that_names_no_type_leaves_the_reduction_in_charge(
         self, async_client: AsyncClient, db_session: AsyncSession, printer
     ):
         preset = await self._preset(db_session, "eSUN PLA+ @BBL P1S", None)
-        sent = await self._assign(async_client, db_session, printer, "PLA+", preset, 1)
+        sent = await _assign_inventory_spool(async_client, db_session, printer, "PLA+", 1, preset=preset)
 
         assert sent["tray_type"] == "PLA"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_and_a_spool_with_no_preset_at_all_still_gets_one(
         self, async_client: AsyncClient, db_session: AsyncSession, printer
     ):
-        sent = await self._assign(async_client, db_session, printer, "PLA+", None, 2)
+        sent = await _assign_inventory_spool(async_client, db_session, printer, "PLA+", 2)
 
         assert sent["tray_type"] == "PLA"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_hand_edited_preset_naming_a_product_line_is_still_reduced(
         self, async_client: AsyncClient, db_session: AsyncSession, printer
@@ -889,6 +781,6 @@ class TestThePresetOutranksTheMaterialColumn:
         whose filament_type is a product line puts that product line in the
         slot, which is the exact failure this issue is about."""
         preset = await self._preset(db_session, "My PLA+ @BBL P1S", "PLA+")
-        sent = await self._assign(async_client, db_session, printer, "PLA", preset, 3)
+        sent = await _assign_inventory_spool(async_client, db_session, printer, "PLA", 3, preset=preset)
 
         assert sent["tray_type"] == "PLA"

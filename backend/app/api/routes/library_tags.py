@@ -28,8 +28,6 @@ Permission model:
 
 from __future__ import annotations
 
-import logging
-
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import delete, distinct, func, select
 from sqlalchemy.exc import IntegrityError
@@ -47,8 +45,6 @@ from backend.app.schemas.library import (
     TagResponse,
     TagUpdate,
 )
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/library/tags", tags=["library-tags"])
 
@@ -134,9 +130,6 @@ async def create_tag(
     try:
         await db.commit()
     except IntegrityError:
-        # Race condition or actual dup — re-fetch the existing row so the
-        # caller can recover by reading the id from the 409 detail string
-        # if they want to. The body is consistent regardless of cause.
         await db.rollback()
         raise HTTPException(status_code=409, detail="Tag with this name already exists") from None
     await db.refresh(tag)
@@ -287,7 +280,6 @@ async def bulk_assign(
         )
         removed = int(result.rowcount or 0)
     elif payload.action == "replace":
-        # Strip everything currently on these files, then INSERT the new set.
         del_result = await db.execute(delete(LibraryFileTag).where(LibraryFileTag.file_id.in_(file_ids)))
         removed = int(del_result.rowcount or 0)
         if tag_ids:

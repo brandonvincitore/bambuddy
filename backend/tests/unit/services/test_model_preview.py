@@ -100,6 +100,12 @@ def test_invalid_assignments_never_show_whole_build(tmp_path, settings):
     assert preview._convert(path, 1) is None
 
 
+def test_preview_finds_both_plate_id_spellings_without_gcode(tmp_path):
+    settings = '<plate><metadata key="plater_id" value="1"/></plate><plate><metadata key="plate_id" value="2"/></plate>'
+    path = _file(tmp_path, sliced=(), settings=settings)
+    assert preview.peek_preview_plates(path) == {1: set(), 2: set()}
+
+
 async def test_exact_views_and_sole_sliced_plate_among_other_images(tmp_path, monkeypatch):
     path = _file(
         tmp_path,

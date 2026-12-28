@@ -3,7 +3,7 @@
  * provider card, and saved under its own field.
  */
 
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -12,11 +12,6 @@ import { server } from '../mocks/server';
 import { AddNotificationModal } from '../../components/AddNotificationModal';
 import { NotificationProviderCard } from '../../components/NotificationProviderCard';
 import type { NotificationProvider } from '../../api/client';
-
-afterEach(() => {
-  server.resetHandlers();
-  vi.restoreAllMocks();
-});
 
 function buildProvider(overrides: Partial<NotificationProvider> = {}): NotificationProvider {
   return {

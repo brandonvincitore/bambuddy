@@ -109,7 +109,6 @@ PRINTERS = {"p1": (900, 2), "p2": (100, 1), "p3": (20, None)}
 
 
 class TestTheSettingDecidesWhoGetsTheJob:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("setting", "expected"),
         [
@@ -127,7 +126,6 @@ class TestTheSettingDecidesWhoGetsTheJob:
         finally:
             await engine.dispose()
 
-    @pytest.mark.asyncio
     async def test_a_busy_first_choice_passes_the_job_down_the_order(self):
         engine, ctx = await _farm("priority", **PRINTERS)
         try:
@@ -136,7 +134,6 @@ class TestTheSettingDecidesWhoGetsTheJob:
         finally:
             await engine.dispose()
 
-    @pytest.mark.asyncio
     async def test_least_recently_used_follows_the_print_log(self):
         engine, ctx = await _farm("least_recently_used", **PRINTERS)
         try:
@@ -156,7 +153,6 @@ class TestTheSettingDecidesWhoGetsTheJob:
         finally:
             await engine.dispose()
 
-    @pytest.mark.asyncio
     async def test_a_printer_that_never_printed_is_the_least_recently_used(self):
         engine, ctx = await _farm("least_recently_used", **PRINTERS)
         try:
@@ -173,7 +169,6 @@ class TestTheSettingDecidesWhoGetsTheJob:
         finally:
             await engine.dispose()
 
-    @pytest.mark.asyncio
     async def test_the_wake_step_and_the_matcher_share_the_order(self):
         """Both read _printers_for_model, so a printer is woken in the order it would be picked."""
         engine, ctx = await _farm("most_hours", **PRINTERS)
@@ -186,7 +181,6 @@ class TestTheSettingDecidesWhoGetsTheJob:
 
 
 class TestApi:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_order_setting_defaults_saves_and_rejects_others(self, async_client):
         default = await async_client.get("/api/v1/settings/")
@@ -199,7 +193,6 @@ class TestApi:
         refused = await async_client.put("/api/v1/settings/", json={"model_dispatch_order": "alphabetical"})
         assert refused.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_printer_priority_round_trips_and_clears(self, async_client, printer_factory):
         printer = await printer_factory()
@@ -214,7 +207,6 @@ class TestApi:
         negative = await async_client.patch(f"/api/v1/printers/{printer.id}", json={"dispatch_priority": -1})
         assert negative.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_patch_without_it_leaves_the_priority_alone(self, async_client, printer_factory):
         printer = await printer_factory()

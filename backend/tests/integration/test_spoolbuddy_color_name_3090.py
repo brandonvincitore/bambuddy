@@ -60,11 +60,9 @@ def _mock_spoolman_client(spool: dict) -> MagicMock:
     client = MagicMock()
     client.has_tag_api = AsyncMock(return_value=False)
     client.add_native_tags = AsyncMock(return_value=0)
-    client.unlink_all_native_tags = AsyncMock()
     client.base_url = "http://spoolman.local:7912"
     client.get_spools = AsyncMock(return_value=[spool])
     client.find_spool_by_tag = AsyncMock(return_value=spool)
-    client.merge_spool_extra = AsyncMock(return_value={})
     return client
 
 
@@ -86,7 +84,6 @@ async def _scan(async_client: AsyncClient) -> dict:
 
 
 class TestTheScanBroadcastSaysWhereTheNameCameFrom:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_spoolman_spool_is_marked_as_having_no_real_name(self, async_client: AsyncClient, spoolman_enabled):
         """Spoolman keeps no colour name, so what arrives is the subtype."""
@@ -106,7 +103,6 @@ class TestTheScanBroadcastSaysWhereTheNameCameFrom:
             'without this the kiosk shows "Silk+" where the catalog knows the colour'
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_local_spool_is_never_marked_synthesized(self, async_client: AsyncClient, spoolman_disabled):
         """Local inventory stores what the user or their tag set, or nothing.

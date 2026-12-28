@@ -120,25 +120,24 @@ export function loadLocationSensorColorizeValues(): boolean {
   }
 }
 
-// A plain localStorage.setItem never fires the browser's own 'storage'
-// event in the tab that made the change (only other tabs get that), and
-// these four values are read by an unknown number of already-mounted
-// components (the Inventory page, and one SpoolLocationFooter per card).
-// This lets useLocationSensorColorPrefs below re-read after a save instead
-// of every reader needing its own poll or the page needing a reload.
+// Browsers only fire storage events in other tabs. Notify this page's subscriber too.
 const COLOR_PREFS_CHANGED_EVENT = 'bambuddy:location-sensor-color-prefs-changed';
 
 function notifyLocationSensorColorPrefsChanged() {
   window.dispatchEvent(new Event(COLOR_PREFS_CHANGED_EVENT));
 }
 
-export function saveLocationSensorColorizeValues(value: boolean) {
+function saveLocationSensorColorPref(key: string, value: string) {
   try {
-    localStorage.setItem(COLORIZE_VALUES_STORAGE_KEY, String(value));
+    localStorage.setItem(key, value);
   } catch {
     return;
   }
   notifyLocationSensorColorPrefsChanged();
+}
+
+export function saveLocationSensorColorizeValues(value: boolean) {
+  saveLocationSensorColorPref(COLORIZE_VALUES_STORAGE_KEY, String(value));
 }
 
 export const LOCATION_SENSOR_ALERT_COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink'] as const;
@@ -162,58 +161,37 @@ function isAlertColor(value: string | null): value is LocationSensorAlertColor {
   return !!value && (LOCATION_SENSOR_ALERT_COLORS as readonly string[]).includes(value);
 }
 
-export function loadLocationSensorAlertAboveColor(): LocationSensorAlertColor {
+function loadLocationSensorAlertColor(key: string, fallback: LocationSensorAlertColor): LocationSensorAlertColor {
   try {
-    const stored = localStorage.getItem(ALERT_ABOVE_COLOR_STORAGE_KEY);
-    return isAlertColor(stored) ? stored : 'purple';
+    const stored = localStorage.getItem(key);
+    return isAlertColor(stored) ? stored : fallback;
   } catch {
-    return 'purple';
+    return fallback;
   }
+}
+
+export function loadLocationSensorAlertAboveColor(): LocationSensorAlertColor {
+  return loadLocationSensorAlertColor(ALERT_ABOVE_COLOR_STORAGE_KEY, 'purple');
 }
 
 export function saveLocationSensorAlertAboveColor(color: LocationSensorAlertColor) {
-  try {
-    localStorage.setItem(ALERT_ABOVE_COLOR_STORAGE_KEY, color);
-  } catch {
-    return;
-  }
-  notifyLocationSensorColorPrefsChanged();
+  saveLocationSensorColorPref(ALERT_ABOVE_COLOR_STORAGE_KEY, color);
 }
 
 export function loadLocationSensorAlertBelowColor(): LocationSensorAlertColor {
-  try {
-    const stored = localStorage.getItem(ALERT_BELOW_COLOR_STORAGE_KEY);
-    return isAlertColor(stored) ? stored : 'red';
-  } catch {
-    return 'red';
-  }
+  return loadLocationSensorAlertColor(ALERT_BELOW_COLOR_STORAGE_KEY, 'red');
 }
 
 export function saveLocationSensorAlertBelowColor(color: LocationSensorAlertColor) {
-  try {
-    localStorage.setItem(ALERT_BELOW_COLOR_STORAGE_KEY, color);
-  } catch {
-    return;
-  }
-  notifyLocationSensorColorPrefsChanged();
+  saveLocationSensorColorPref(ALERT_BELOW_COLOR_STORAGE_KEY, color);
 }
 
 export function loadLocationSensorAlertOptimalColor(): LocationSensorAlertColor {
-  try {
-    const stored = localStorage.getItem(ALERT_OPTIMAL_COLOR_STORAGE_KEY);
-    return isAlertColor(stored) ? stored : 'green';
-  } catch {
-    return 'green';
-  }
+  return loadLocationSensorAlertColor(ALERT_OPTIMAL_COLOR_STORAGE_KEY, 'green');
 }
 
 export function saveLocationSensorAlertOptimalColor(color: LocationSensorAlertColor) {
-  try {
-    localStorage.setItem(ALERT_OPTIMAL_COLOR_STORAGE_KEY, color);
-  } catch {
-    return;
-  }
-  notifyLocationSensorColorPrefsChanged();
+  saveLocationSensorColorPref(ALERT_OPTIMAL_COLOR_STORAGE_KEY, color);
 }
 
 export interface LocationSensorColorPrefs {
@@ -232,13 +210,7 @@ function readLocationSensorColorPrefs(): LocationSensorColorPrefs {
   };
 }
 
-// Reads the four location-sensor colour preferences once and stays live:
-// a Settings save dispatches COLOR_PREFS_CHANGED_EVENT, and every mounted
-// caller of this hook (the Inventory page, previously also every
-// SpoolLocationFooter individually) picks it up without a reload. Callers
-// should read these values here and pass them down as props rather than
-// each calling this hook themselves — one subscription per page, not one
-// per card.
+// Subscribe once per page and pass the colour preferences down to each spool card.
 export function useLocationSensorColorPrefs(): LocationSensorColorPrefs {
   const [prefs, setPrefs] = useState<LocationSensorColorPrefs>(readLocationSensorColorPrefs);
 

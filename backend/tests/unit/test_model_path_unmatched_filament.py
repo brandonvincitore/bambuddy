@@ -14,6 +14,7 @@ map. When no idle printer can, the job stays pending with the filament it
 needs in its reason and is picked up once one is loaded.
 """
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -40,13 +41,16 @@ def _unmatched_on(unmatched: set[int]) -> AsyncMock:
 
 
 class TestChoosingAPrinter:
-    async def _find(self, ctx, unmatched: set[int], **kwargs):
+    async def _find(self, ctx, unmatched: set[int], *, color_matches=None, **kwargs):
         scheduler = PrintScheduler()
 
         async def unmatched_on(pid):
             return list(NEEDS) if pid in unmatched else []
 
         with (
+            patch.object(scheduler, "_count_override_color_matches", side_effect=color_matches)
+            if color_matches is not None
+            else nullcontext(),
             patch("backend.app.services.print_scheduler.printer_manager.is_connected", MagicMock(return_value=True)),
             patch.object(scheduler, "_is_printer_idle", MagicMock(return_value=True)),
         ):
@@ -55,43 +59,29 @@ class TestChoosingAPrinter:
                     db, "X1C", set(), unmatched_on=unmatched_on, **kwargs
                 )
 
-    @pytest.mark.asyncio
     async def test_passes_over_a_printer_the_matcher_cannot_map(self, queue_db):
         assert await self._find(queue_db, {1}) == (2, None)
 
-    @pytest.mark.asyncio
     async def test_no_printer_when_none_can_map_it(self, queue_db):
         printer_id, reason = await self._find(queue_db, {1, 2, 3})
         assert printer_id is None
         assert "PLA #FFFFFF (left nozzle)" in reason
 
-    @pytest.mark.asyncio
     async def test_colour_ranking_skips_a_printer_the_matcher_cannot_map(self, queue_db):
         """Preference overrides rank printers by colour; the best one still has
         to be mappable."""
         overrides = [{"slot_id": 1, "type": "PLA", "color": "#FFFFFF"}]
-        scheduler = PrintScheduler()
-
-        async def unmatched_on(pid):
-            return list(NEEDS) if pid == 2 else []
-
-        with (
-            patch("backend.app.services.print_scheduler.printer_manager.is_connected", MagicMock(return_value=True)),
-            patch.object(scheduler, "_is_printer_idle", MagicMock(return_value=True)),
-            patch.object(
-                scheduler, "_count_override_color_matches", MagicMock(side_effect=lambda pid, o: 2 if pid == 2 else 1)
-            ),
-        ):
-            async with queue_db.session_maker() as db:
-                found = await scheduler._find_idle_printer_for_model(
-                    db, "X1C", set(), filament_overrides=overrides, unmatched_on=unmatched_on
-                )
+        found = await self._find(
+            queue_db,
+            {2},
+            color_matches=lambda pid, overrides: 2 if pid == 2 else 1,
+            filament_overrides=overrides,
+        )
 
         assert found == (1, None)
 
 
 class TestQueuePass:
-    @pytest.mark.asyncio
     async def test_goes_to_a_printer_that_can_map_it(self, queue_db):
         item_id = await _add_item(queue_db)
         launched = MagicMock()
@@ -105,7 +95,6 @@ class TestQueuePass:
         assert item.printer_id == 2
         assert item.manual_start is False
 
-    @pytest.mark.asyncio
     async def test_waits_unassigned_while_no_printer_can_map_it(self, queue_db):
         item_id = await _add_item(queue_db)
         launched = MagicMock()
@@ -120,7 +109,6 @@ class TestQueuePass:
         assert item.manual_start is False
         assert "PLA #FFFFFF (left nozzle)" in item.waiting_reason
 
-    @pytest.mark.asyncio
     async def test_a_job_held_for_low_filament_is_not_moved_to_a_printer_that_cannot_map_it(self, queue_db):
         item_id = await _add_item(queue_db, printer_id=1, manual_start=True, filament_short=True)
         launched = MagicMock()
@@ -165,37 +153,31 @@ class TestUnmatchedOn:
         )
         return scheduler
 
-    @pytest.mark.asyncio
     async def test_an_unmatched_slot_is_named(self):
         scheduler = self._scheduler([-1])
         with patch("backend.app.services.print_scheduler.printer_manager.get_status", MagicMock()):
             assert await scheduler._unmatched_on(AsyncMock(), self._item(), 4) == NEEDS
 
-    @pytest.mark.asyncio
     async def test_a_mapped_slot_is_fine(self):
         scheduler = self._scheduler([0])
         with patch("backend.app.services.print_scheduler.printer_manager.get_status", MagicMock()):
             assert await scheduler._unmatched_on(AsyncMock(), self._item(), 4) == []
 
-    @pytest.mark.asyncio
     async def test_print_anyway_is_never_unmatched(self):
         scheduler = self._scheduler([-1])
         assert await scheduler._unmatched_on(AsyncMock(), self._item(skip_filament_check=True), 4) == []
 
-    @pytest.mark.asyncio
     async def test_no_mapping_counts_only_when_the_printer_reported_trays(self):
         """The hold's own rule (#2589): an empty tray list is not knowing yet."""
         with patch("backend.app.services.print_scheduler.printer_manager.get_status", MagicMock()):
             assert await self._scheduler(None)._unmatched_on(AsyncMock(), self._item(), 4) == NEEDS
             assert await self._scheduler(None, loaded=False)._unmatched_on(AsyncMock(), self._item(), 4) == []
 
-    @pytest.mark.asyncio
     async def test_a_failing_match_does_not_pass_the_printer_over(self):
         scheduler = self._scheduler(RuntimeError("boom"))
         with patch("backend.app.services.print_scheduler.printer_manager.get_status", MagicMock()):
             assert await scheduler._unmatched_on(AsyncMock(), self._item(), 4) == []
 
-    @pytest.mark.asyncio
     async def test_an_unreadable_file_is_judged_on_its_forced_colours(self):
         forced = '[{"slot_id": 1, "type": "PLA", "color": "#A4AAAC", "force_color_match": true}]'
         scheduler = self._scheduler([-1], requirements=None)
@@ -243,7 +225,6 @@ class TestDualNozzleEndToEnd:
         return item
 
     @pytest.mark.parametrize(("extruder_id", "held"), [(0, True), (1, False)])
-    @pytest.mark.asyncio
     async def test_the_choice_and_the_hold_agree(self, extruder_id, held):
         scheduler = self._scheduler(extruder_id)
         item = self._item()
@@ -260,7 +241,6 @@ class TestDualNozzleEndToEnd:
         if held:
             assert unmatched == ["PLA #FFFFFF (left nozzle)"]
 
-    @pytest.mark.asyncio
     async def test_asked_once_per_pass_for_the_same_job_and_printer(self):
         scheduler = self._scheduler(0)
         item = self._item()
@@ -278,7 +258,6 @@ class TestDualNozzleEndToEnd:
 
 
 class TestTheMemoLastsOnePass:
-    @pytest.mark.asyncio
     async def test_a_new_pass_asks_again(self, queue_db):
         """Spools change between passes; an answer from the last one is stale."""
         scheduler = PrintScheduler()

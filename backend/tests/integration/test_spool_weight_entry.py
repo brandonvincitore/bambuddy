@@ -70,7 +70,6 @@ async def test_a_negative_weight_is_refused(async_client: AsyncClient):
 
 
 async def test_more_than_the_label_is_still_taken(async_client: AsyncClient):
-    """A mis-labelled spool really can give more than its label."""
     response = await async_client.post("/api/v1/inventory/spools", json={**BASE, "weight_used": 1100})
 
     assert response.status_code == 200, response.text

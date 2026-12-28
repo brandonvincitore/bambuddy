@@ -59,7 +59,6 @@ export function filterFiles(files: LibraryFileListItem[], opts: FileFilterOption
   return result;
 }
 
-// Ascending comparison of two files on one sort field.
 export function compareFiles(a: LibraryFileListItem, b: LibraryFileListItem, field: SortField): number {
   switch (field) {
     case 'name':
@@ -75,9 +74,6 @@ export function compareFiles(a: LibraryFileListItem, b: LibraryFileListItem, fie
   }
 }
 
-// Filtering plus the sort, shared by the main listing and by each Miller
-// column's file list so a column never sorts differently from the pane beside
-// it.
 export function filterAndSortFiles(
   files: LibraryFileListItem[],
   opts: FileFilterOptions & FileSortOptions,

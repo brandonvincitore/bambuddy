@@ -107,15 +107,7 @@ const rackStatus = (loaded: number[]) => status(
     }],
   },
 );
-const rackExternal = status(
-  Array.from({ length: 9 }, (_, k) => (247 + k === 250 || 247 + k === 255 ? extTray(247 + k) : { ...extTray(247 + k), tray_type: '', remain: -1 })),
-  {
-    ams: [{
-      id: 32, ams_type: 6, module_type: 'n10a', humidity: 30, temp: 25, is_ams_ht: false, serial_number: 'H3C-AMS',
-      tray: Array.from({ length: 9 }, (_, k) => ({ ...extTray(k), id: k })),
-    }],
-  },
-);
+const rackExternal = rackStatus([250, 255]);
 
 type Sent = { method: string; path: string; body: unknown };
 
@@ -146,8 +138,7 @@ function setup(
 }
 
 async function externalSlots() {
-  await waitFor(() => expect(screen.getAllByTestId('filament-slot').length).toBeGreaterThan(0));
-  return screen.getAllByTestId('filament-slot');
+  return screen.findAllByTestId('filament-slot');
 }
 
 /** Hover a slot and wait for its popover (Load is always the external slot's action). */

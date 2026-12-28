@@ -2,7 +2,6 @@ export function getPrinterImage(model: string | null | undefined): string {
   if (!model) return '/img/printers/default.png';
   const m = model.toLowerCase().replace(/\s+/g, '');
   if (m.includes('x1e')) return '/img/printers/x1e.png';
-  if (m.includes('x1c') || m.includes('x1carbon')) return '/img/printers/x1c.png';
   if (m.includes('x1')) return '/img/printers/x1c.png';
   if (m.includes('x2d') || m === 'n6') return '/img/printers/x2d.png';
   if (m.includes('h2dpro') || m.includes('h2d-pro')) return '/img/printers/h2dpro.png';
@@ -101,6 +100,16 @@ export function isPrinterCurrentlyDispatchable(status: PrinterStatus | undefined
 }
 
 /**
+ * The alternative of a queue job that a printer of ``printerModel`` would print
+ * (#3815), or undefined for a job without alternatives or an unknown model.
+ */
+export function queueAlternativeFor(item: PrintQueueItem, printerModel?: string | null) {
+  const model = printerModel?.toLowerCase();
+  if (!model || !item.variants?.length) return undefined;
+  return item.variants.find((v) => v.target_model.toLowerCase() === model);
+}
+
+/**
  * Filters queue items based on printer compatibility (filament types and colors).
  * Mirrors backend _find_idle_printer_for_model() logic.
  * @param items - Array of queue items to filter
@@ -114,16 +123,6 @@ export function isPrinterCurrentlyDispatchable(status: PrinterStatus | undefined
  *   than the data available.
  * @returns Array of compatible queue items
  */
-/**
- * The alternative of a queue job that a printer of ``printerModel`` would print
- * (#3815), or undefined for a job without alternatives or an unknown model.
- */
-export function queueAlternativeFor(item: PrintQueueItem, printerModel?: string | null) {
-  const model = printerModel?.toLowerCase();
-  if (!model || !item.variants?.length) return undefined;
-  return item.variants.find((v) => v.target_model.toLowerCase() === model);
-}
-
 export function filterCompatibleQueueItems(
   items: PrintQueueItem[],
   loadedFilamentTypes?: Set<string>,

@@ -1,13 +1,12 @@
-"""Backstop: every Path-arithmetic site in the API routes that joins a
-variable to a directory-like parent must either use ``safe_join_under`` or
-carry a ``# SEC-PATH-OK: <reason>`` marker.
+"""Backstop for path joins in the API routes and services.
 
 A critical advisory traced to plain ``Path / user_string`` arithmetic in
 ``import_project_file`` — the join had no resolve + containment check, and an
 attacker-supplied absolute path collapsed the left side. This test catches the
-same shape in any new route added later: it AST-walks every Python file under
-``backend/app/api/routes/`` and flags every ``a / b`` where ``a`` looks like a
-directory variable and ``b`` is a non-constant (i.e. variable / call result).
+same shape by walking the Python ASTs under ``backend/app/api/routes/`` and
+``backend/app/services/``. It flags divisions with a path-like left operand
+and a bare name on the right, unless the join is within a ``safe_join_under``
+call or covered by a ``# SEC-PATH-OK: <reason>`` marker.
 
 False positives are intentionally cheap to silence (add a one-line
 ``# SEC-PATH-OK: <reason>`` justifying the existing guard) so that *future*
@@ -57,8 +56,6 @@ _DIR_NAME_HINTS = (
     "output_path",
 )
 
-# Function calls whose return value is a Path under our control. Hits to these
-# don't need scrutiny — they're constructed by Bambuddy code, not by the request.
 _KNOWN_PATH_FACTORIES = (
     "Path",
     "get_library_dir",
@@ -88,10 +85,6 @@ def _looks_path_like(node: ast.AST) -> bool:
         # Chains like ``base_dir / "x" / variable`` — keep looking left.
         return _looks_path_like(node.left)
     return False
-
-
-def _is_constant_string(node: ast.AST) -> bool:
-    return isinstance(node, ast.Constant) and isinstance(node.value, str)
 
 
 def _rhs_is_attacker_shape(node: ast.AST) -> bool:
@@ -136,9 +129,6 @@ def _line_has_marker(source_lines: list[str], lineno: int, end_lineno: int | Non
             continue
         if _MARKER in source_lines[i - 1]:
             return True
-    # Project convention: marker often sits on the closing-paren line, one
-    # line past the BinOp's `end_lineno`. Only accept it when the line is a
-    # continuation of the wrapping expression.
     if end < len(source_lines):
         trailing = source_lines[end].lstrip()
         if trailing.startswith(_CONTINUATION_TOKENS) and _MARKER in source_lines[end]:
@@ -183,7 +173,6 @@ def _scan_file(py_file: Path) -> list[str]:
                 and isinstance(node.op, ast.Div)
                 and _looks_path_like(node.left)
                 and _rhs_is_attacker_shape(node.right)
-                and not _is_constant_string(node.right)
                 and not _enclosing_call_is_safe_join(stack)
                 and not _line_has_marker(source_lines, node.lineno, node.end_lineno)
             ):
@@ -236,31 +225,21 @@ class TestMarkerDetection:
         )
         assert _scan_source(source, tmp_path) == []
 
-    def test_unrelated_marker_below_does_not_silence(self, tmp_path):
-        # A second join below carries a marker; the first does not. Only
-        # the first must be flagged — markers don't cross statement
-        # boundaries.
+    @pytest.mark.parametrize(
+        "next_statement",
+        [
+            pytest.param("q = base_dir / y  # SEC-PATH-OK: trusted y", id="marked-join"),
+            pytest.param("b = 1  # SEC-PATH-OK: unrelated, for a different statement", id="marked-assignment"),
+        ],
+    )
+    def test_marker_on_next_statement_does_not_silence(self, tmp_path, next_statement):
+        # Only a continuation of the same expression may carry its marker.
         source = (
             "from pathlib import Path\n"
             "base_dir = Path('.')\n"
             "def f(x, y):\n"
             "    p = base_dir / x\n"
-            "    q = base_dir / y  # SEC-PATH-OK: trusted y\n"
-        )
-        findings = _scan_source(source, tmp_path)
-        assert len(findings) == 1
-        assert "base_dir / x" in findings[0]
-
-    def test_marker_on_non_continuation_line_does_not_silence(self, tmp_path):
-        # A SEC-PATH-OK comment on the line right after the BinOp counts
-        # only when that line is a continuation of the wrapping expression.
-        # An unrelated next statement's marker must not free-pass the join.
-        source = (
-            "from pathlib import Path\n"
-            "base_dir = Path('.')\n"
-            "def f(x):\n"
-            "    a = base_dir / x\n"
-            "    b = 1  # SEC-PATH-OK: unrelated, for a different statement\n"
+            f"    {next_statement}\n"
         )
         findings = _scan_source(source, tmp_path)
         assert len(findings) == 1

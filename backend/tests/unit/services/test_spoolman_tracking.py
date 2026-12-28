@@ -4,8 +4,6 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.services.spoolman_tracking import (
     _apply_spool_colors_to_archive,
     _get_fallback_spool_tag,
@@ -199,7 +197,6 @@ class TestBuildAmsTrayLookup:
 class TestStorePrintData:
     """Tests for store_print_data()."""
 
-    @pytest.mark.asyncio
     async def test_prefers_explicit_ams_mapping_over_queue_mapping(self):
         db = AsyncMock()
         # store_print_data now queries the queue item unconditionally (to pick up
@@ -247,7 +244,6 @@ class TestStorePrintData:
         assert tracking.slot_to_tray == [1, -1, -1, -1]
         assert db.execute.await_count == 2
 
-    @pytest.mark.asyncio
     async def test_stores_tracking_when_disable_weight_sync_is_false(self):
         """#1119: per-print tracking must run regardless of disable_weight_sync.
 
@@ -294,7 +290,6 @@ class TestStorePrintData:
                 ams_mapping=[0],
             )
 
-        # Tracking row was inserted — the fix is working.
         db.add.assert_called_once()
 
 
@@ -308,7 +303,6 @@ class TestApplySpoolColorsToArchive:
         db.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=archive)))
         return db
 
-    @pytest.mark.asyncio
     async def test_rewrites_color_from_spoolman_spool(self):
         """The #1494 case: 3MF said #161616, the Spoolman spool is 000000."""
         archive = MagicMock()
@@ -325,7 +319,6 @@ class TestApplySpoolColorsToArchive:
         assert archive.filament_color == "#000000"
         db.commit.assert_awaited()
 
-    @pytest.mark.asyncio
     async def test_empty_slot_colors_is_noop(self):
         """No resolved spool colours — never touches the DB."""
         db = self._make_db(MagicMock())
@@ -335,7 +328,6 @@ class TestApplySpoolColorsToArchive:
         db.execute.assert_not_awaited()
         db.commit.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_partial_match_leaves_archive_untouched(self):
         """Slot 2 used but unresolved — keep the 3MF colour, don't load the archive."""
         db = self._make_db(MagicMock())
@@ -351,7 +343,6 @@ class TestApplySpoolColorsToArchive:
         db.execute.assert_not_awaited()
         db.commit.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_missing_archive_does_not_crash(self):
         """Archive row gone (deleted between completion and reporting)."""
         db = self._make_db(None)

@@ -4,12 +4,6 @@ Bambu Studio's "Send to printer" dialog typically writes ``Plate_1.gcode.3mf``
 (a sliced gcode payload wrapped in a 3MF container). ``Path(name).stem`` only
 strips the last suffix and leaves ``Plate_1.gcode``, which then surfaces in
 the archive UI as a confusing ``Plate_1.gcode`` rather than ``Plate_1``.
-
-Pin the canonicalisation rules so a future refactor can't silently regress
-this path. We don't need a dedicated test for ``archive_print``'s consumption
-of the helper — the existing test suite covers that flow end-to-end via the
-integration tests and a behaviour change there would surface as a different
-``archive.print_name`` value.
 """
 
 import pytest

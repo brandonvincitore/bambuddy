@@ -112,11 +112,9 @@ class TestCollect:
         result = collect()
         assert isinstance(result, dict)
         assert "os" in result
-        # These may or may not be present depending on platform, but os is always present
 
     def test_all_values_are_json_serializable(self):
         import json
 
         result = collect()
-        # Should not raise
         json.dumps(result)

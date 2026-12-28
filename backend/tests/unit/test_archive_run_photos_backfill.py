@@ -68,7 +68,6 @@ async def _run(engine) -> None:
         await _backfill_archive_run_photos(conn)
 
 
-@pytest.mark.asyncio
 async def test_a_photo_only_its_run_kept_is_put_back_in_run_order(engine, tmp_path):
     for name in ("p1.jpg", "p2.jpg", "p3.jpg", "upload.jpg"):
         _photo(tmp_path, "a", name)
@@ -84,7 +83,6 @@ async def test_a_photo_only_its_run_kept_is_put_back_in_run_order(engine, tmp_pa
     assert (await _photos(engine))[ids["a"]] == ["p1.jpg", "upload.jpg", "p2.jpg", "p3.jpg"]
 
 
-@pytest.mark.asyncio
 async def test_an_archive_with_no_photos_left_gets_its_runs(engine, tmp_path):
     _photo(tmp_path, "a", "p2.jpg")
     ids = await _seed(engine, {"a": None}, [("a", 0, None), ("a", 10, ["p2.jpg"])])
@@ -94,7 +92,6 @@ async def test_an_archive_with_no_photos_left_gets_its_runs(engine, tmp_path):
     assert (await _photos(engine))[ids["a"]] == ["p2.jpg"]
 
 
-@pytest.mark.asyncio
 async def test_a_photo_whose_file_is_gone_stays_off(engine, tmp_path):
     _photo(tmp_path, "a", "kept.jpg")
     ids = await _seed(
@@ -109,7 +106,6 @@ async def test_a_photo_whose_file_is_gone_stays_off(engine, tmp_path):
     assert photos[ids["b"]] == ["x.jpg"]
 
 
-@pytest.mark.asyncio
 async def test_archives_that_already_list_their_runs_photos_are_left_alone(engine, tmp_path):
     _photo(tmp_path, "a", "p1.jpg")
     ids = await _seed(engine, {"a": ["upload.jpg", "p1.jpg"], "b": ["only.jpg"]}, [("a", 0, ["p1.jpg"])])
@@ -121,7 +117,6 @@ async def test_archives_that_already_list_their_runs_photos_are_left_alone(engin
     assert photos[ids["b"]] == ["only.jpg"]
 
 
-@pytest.mark.asyncio
 async def test_it_runs_once(engine, tmp_path):
     _photo(tmp_path, "a", "p2.jpg")
     ids = await _seed(engine, {"a": ["p1.jpg"]}, [("a", 0, ["p2.jpg"])])
@@ -139,7 +134,6 @@ async def test_it_runs_once(engine, tmp_path):
     assert (await _photos(engine))[ids["a"]] == ["p1.jpg"]
 
 
-@pytest.mark.asyncio
 async def test_nothing_to_repair_still_marks_it_done(engine):
     await _run(engine)
     await _run(engine)

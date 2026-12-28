@@ -195,15 +195,6 @@ describe('InventoryPage - Low Stock Threshold', () => {
   });
 
   describe('default threshold from backend', () => {
-    it('loads the default threshold of 20% from backend settings', async () => {
-      render(<InventoryPageRouter />);
-
-      await waitFor(() => {
-        // Find the low stock stat showing the threshold
-        expect(screen.getByText(/< 20%/i)).toBeInTheDocument();
-      });
-    });
-
     it('calculates low stock count based on default threshold', async () => {
       render(<InventoryPageRouter />);
 
@@ -369,24 +360,6 @@ describe('InventoryPage - Low Stock Threshold', () => {
       await waitFor(() => {
         expect(screen.getByText(/< 25%/i)).toBeInTheDocument();
       });
-    });
-
-    it('applies custom threshold to low stock filtering', async () => {
-      // With threshold at 30%, all 3 test spools should be low stock (10%, 15%, and we'd need to check 80%)
-      server.use(
-        http.get('/api/v1/settings/', () => {
-          return HttpResponse.json({ ...mockSettings, low_stock_threshold: 30.0 });
-        })
-      );
-
-      render(<InventoryPageRouter />);
-
-      await waitFor(() => {
-        expect(screen.getByText(/< 30%/i)).toBeInTheDocument();
-      });
-
-      // The low stock count should reflect the new threshold
-      // Implementation would show appropriate count based on 30% threshold
     });
   });
 

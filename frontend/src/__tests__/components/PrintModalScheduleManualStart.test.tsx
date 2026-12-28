@@ -46,6 +46,32 @@ function renderModal(onClose = vi.fn(), onSuccess = vi.fn()) {
   return { onClose, onSuccess };
 }
 
+const printerHandlers = [
+  http.get('/api/v1/printers/', () =>
+    HttpResponse.json([{ id: 1, name: 'X1 Carbon', model: 'X1C', ip_address: '192.168.1.100', enabled: true, is_active: true }]),
+  ),
+  http.get('/api/v1/printers/:id/status', () => HttpResponse.json({ connected: true, state: 'IDLE', ams: [], vt_tray: [] })),
+  http.get('/api/v1/archives/:id', () => HttpResponse.json({ id: 1, sliced_for_model: null })),
+  http.get('/api/v1/archives/:id/plates', () => HttpResponse.json({ is_multi_plate: false, plates: [] })),
+  http.get('/api/v1/archives/:id/filament-requirements', () => HttpResponse.json({ filaments: [] })),
+];
+
+async function openNewJob() {
+  const created: Record<string, unknown>[] = [];
+  server.use(
+    ...printerHandlers,
+    http.post('/api/v1/queue/', async ({ request }) => {
+      created.push((await request.json()) as Record<string, unknown>);
+      return HttpResponse.json({ id: created.length, status: 'pending' });
+    }),
+  );
+  const user = userEvent.setup();
+  render(<PrintModal mode="create" archiveId={1} archiveName="New.3mf" onClose={vi.fn()} onSuccess={vi.fn()} />);
+
+  await user.click(await screen.findByText('X1 Carbon'));
+  return { user, created };
+}
+
 describe('editing a job that waits for a manual start into a scheduled one (#3819)', () => {
   let saved: Record<string, unknown> | null;
 
@@ -53,13 +79,7 @@ describe('editing a job that waits for a manual start into a scheduled one (#381
     vi.clearAllMocks();
     saved = null;
     server.use(
-      http.get('/api/v1/printers/', () =>
-        HttpResponse.json([{ id: 1, name: 'X1 Carbon', model: 'X1C', ip_address: '192.168.1.100', enabled: true, is_active: true }]),
-      ),
-      http.get('/api/v1/printers/:id/status', () => HttpResponse.json({ connected: true, state: 'IDLE', ams: [], vt_tray: [] })),
-      http.get('/api/v1/archives/:id', () => HttpResponse.json({ id: 1, sliced_for_model: null })),
-      http.get('/api/v1/archives/:id/plates', () => HttpResponse.json({ is_multi_plate: false, plates: [] })),
-      http.get('/api/v1/archives/:id/filament-requirements', () => HttpResponse.json({ filaments: [] })),
+      ...printerHandlers,
       http.patch('/api/v1/queue/:id', async ({ request }) => {
         saved = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({ id: 9, status: 'pending' });
@@ -98,24 +118,7 @@ describe('editing a job that waits for a manual start into a scheduled one (#381
 
 describe('a new scheduled job can wait for a manual start (#3819)', () => {
   it('sends manual_start for a job created under Schedule with the box ticked', async () => {
-    const created: Record<string, unknown>[] = [];
-    server.use(
-      http.get('/api/v1/printers/', () =>
-        HttpResponse.json([{ id: 1, name: 'X1 Carbon', model: 'X1C', ip_address: '192.168.1.100', enabled: true, is_active: true }]),
-      ),
-      http.get('/api/v1/printers/:id/status', () => HttpResponse.json({ connected: true, state: 'IDLE', ams: [], vt_tray: [] })),
-      http.get('/api/v1/archives/:id', () => HttpResponse.json({ id: 1, sliced_for_model: null })),
-      http.get('/api/v1/archives/:id/plates', () => HttpResponse.json({ is_multi_plate: false, plates: [] })),
-      http.get('/api/v1/archives/:id/filament-requirements', () => HttpResponse.json({ filaments: [] })),
-      http.post('/api/v1/queue/', async ({ request }) => {
-        created.push((await request.json()) as Record<string, unknown>);
-        return HttpResponse.json({ id: created.length, status: 'pending' });
-      }),
-    );
-    const user = userEvent.setup();
-    render(<PrintModal mode="create" archiveId={1} archiveName="New.3mf" onClose={vi.fn()} onSuccess={vi.fn()} />);
-
-    await user.click(await screen.findByText('X1 Carbon'));
+    const { user, created } = await openNewJob();
     await user.click(screen.getByRole('button', { name: /^schedule$/i }));
     await user.click(screen.getByLabelText(/require manual start/i));
     await user.click(document.querySelector('button[type="submit"]') as HTMLElement);
@@ -127,24 +130,7 @@ describe('a new scheduled job can wait for a manual start (#3819)', () => {
 
 describe("a new job carries the user's label (#3847)", () => {
   it('sends the label typed in the dialog', async () => {
-    const created: Record<string, unknown>[] = [];
-    server.use(
-      http.get('/api/v1/printers/', () =>
-        HttpResponse.json([{ id: 1, name: 'X1 Carbon', model: 'X1C', ip_address: '192.168.1.100', enabled: true, is_active: true }]),
-      ),
-      http.get('/api/v1/printers/:id/status', () => HttpResponse.json({ connected: true, state: 'IDLE', ams: [], vt_tray: [] })),
-      http.get('/api/v1/archives/:id', () => HttpResponse.json({ id: 1, sliced_for_model: null })),
-      http.get('/api/v1/archives/:id/plates', () => HttpResponse.json({ is_multi_plate: false, plates: [] })),
-      http.get('/api/v1/archives/:id/filament-requirements', () => HttpResponse.json({ filaments: [] })),
-      http.post('/api/v1/queue/', async ({ request }) => {
-        created.push((await request.json()) as Record<string, unknown>);
-        return HttpResponse.json({ id: created.length, status: 'pending' });
-      }),
-    );
-    const user = userEvent.setup();
-    render(<PrintModal mode="create" archiveId={1} archiveName="New.3mf" onClose={vi.fn()} onSuccess={vi.fn()} />);
-
-    await user.click(await screen.findByText('X1 Carbon'));
+    const { user, created } = await openNewJob();
     await user.type(screen.getByLabelText('Label'), 'Order #7652');
     await user.click(document.querySelector('button[type="submit"]') as HTMLElement);
 

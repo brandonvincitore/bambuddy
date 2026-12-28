@@ -27,7 +27,6 @@ export function PrinterInfoModal({ printer, status, totalPrintHours, onClose }: 
 
   const rows: { label: string; value: React.ReactNode }[] = [];
 
-  // Model
   rows.push({
     label: t('printers.model'),
     value: printer.model ?? '—',
@@ -48,7 +47,6 @@ export function PrinterInfoModal({ printer, status, totalPrintHours, onClose }: 
     ),
   });
 
-  // State
   if (status?.state) {
     const stateMap: Record<string, string> = {
       IDLE: 'printers.status.idle',
@@ -63,7 +61,6 @@ export function PrinterInfoModal({ printer, status, totalPrintHours, onClose }: 
     });
   }
 
-  // IP Address
   rows.push({
     label: t('printers.ipAddress'),
     value: (
@@ -74,7 +71,6 @@ export function PrinterInfoModal({ printer, status, totalPrintHours, onClose }: 
     ),
   });
 
-  // Serial Number
   rows.push({
     label: t('printers.serialNumber'),
     value: (
@@ -85,7 +81,6 @@ export function PrinterInfoModal({ printer, status, totalPrintHours, onClose }: 
     ),
   });
 
-  // Network connection
   if (status?.wired_network) {
     rows.push({
       label: t('printers.networkLabel', 'Network'),
@@ -110,13 +105,11 @@ export function PrinterInfoModal({ printer, status, totalPrintHours, onClose }: 
     });
   }
 
-  // Firmware
   rows.push({
     label: t('printers.firmware'),
     value: status?.firmware_version ?? '—',
   });
 
-  // Developer Mode
   if (status?.developer_mode != null) {
     rows.push({
       label: t('printers.developerMode'),
@@ -132,13 +125,11 @@ export function PrinterInfoModal({ printer, status, totalPrintHours, onClose }: 
     });
   }
 
-  // Nozzle Count
   rows.push({
     label: t('printers.nozzleCount'),
     value: printer.nozzle_count,
   });
 
-  // Auto-Archive
   rows.push({
     label: t('printers.autoArchive'),
     value: (
@@ -152,7 +143,6 @@ export function PrinterInfoModal({ printer, status, totalPrintHours, onClose }: 
     ),
   });
 
-  // Total Print Hours
   if (totalPrintHours != null && totalPrintHours > 0) {
     rows.push({
       label: t('printers.totalPrintHours'),
@@ -160,7 +150,6 @@ export function PrinterInfoModal({ printer, status, totalPrintHours, onClose }: 
     });
   }
 
-  // Location
   if (printer.location) {
     rows.push({
       label: t('printers.sort.location'),
@@ -168,7 +157,6 @@ export function PrinterInfoModal({ printer, status, totalPrintHours, onClose }: 
     });
   }
 
-  // Added date
   rows.push({
     label: t('printers.addedOn'),
     value: formatDateOnly(printer.created_at),
@@ -192,7 +180,6 @@ export function PrinterInfoModal({ printer, status, totalPrintHours, onClose }: 
             </button>
           </div>
 
-          {/* Printer Image */}
           <div className="flex justify-center mb-4">
             <img
               src={getPrinterImage(printer.model)}

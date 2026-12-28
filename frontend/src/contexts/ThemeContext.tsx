@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { api } from '../api/client';
+import { api, type AppSettings } from '../api/client';
 import { useAuth } from './AuthContext';
 
 type ThemeMode = 'light' | 'dark' | 'system';
@@ -37,6 +37,28 @@ interface ThemeContextType {
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
+type ThemeSettingKey = `${'dark' | 'light'}_${'style' | 'background' | 'accent'}`;
+
+function readThemeSetting<K extends ThemeSettingKey>(key: K, fallback: AppSettings[K]): AppSettings[K] {
+  return (localStorage.getItem(key.replace('_', '-')) as AppSettings[K] | null) || fallback;
+}
+
+function storeThemeSetting<K extends ThemeSettingKey>(
+  key: K,
+  value: AppSettings[K],
+  setValue: (value: AppSettings[K]) => void,
+) {
+  setValue(value);
+  localStorage.setItem(key.replace('_', '-'), value);
+}
+
+function editThemeSetting<K extends ThemeSettingKey>(key: K, setValue: (value: AppSettings[K]) => void) {
+  return (value: AppSettings[K]) => {
+    storeThemeSetting(key, value, setValue);
+    api.updateSettings({ [key]: value }).catch(() => {});
+  };
+}
+
 export function ThemeProvider({ children }: { children: ReactNode }) {
   // Auth-aware: read state from AuthContext so the initial getSettings()
   // sync waits until we know whether (a) auth is enabled and (b) there
@@ -47,14 +69,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const { authEnabled, user, loading: authLoading, hasPermission } = useAuth();
   const readsAllSettings = hasPermission('settings:read');
 
-  // Mode
   const [mode, setModeState] = useState<ThemeMode>(() => {
     const stored = localStorage.getItem('theme-mode') as ThemeMode | null;
     const legacy = localStorage.getItem('theme') as ThemeMode | null;
     return stored || legacy || 'dark';
   });
 
-  // System preference detection
   const [systemPreference, setSystemPreference] = useState<'light' | 'dark'>(() => {
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   });
@@ -68,34 +88,15 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     return () => mediaQuery.removeEventListener('change', handler);
   }, []);
 
-  // Resolved mode: what's actually applied (always 'light' or 'dark')
   const resolvedMode: 'light' | 'dark' = mode === 'system' ? systemPreference : mode;
 
-  // Dark mode settings
-  const [darkStyle, setDarkStyleState] = useState<ThemeStyle>(() => {
-    return (localStorage.getItem('dark-style') as ThemeStyle) || 'vibrant';
-  });
-  const [darkBackground, setDarkBackgroundState] = useState<DarkBackground>(() => {
-    return (localStorage.getItem('dark-background') as DarkBackground) || 'graphite';
-  });
-  const [darkAccent, setDarkAccentState] = useState<ThemeAccent>(() => {
-    return (localStorage.getItem('dark-accent') as ThemeAccent) || 'green';
-  });
+  const [darkStyle, setDarkStyleState] = useState(() => readThemeSetting('dark_style', 'vibrant'));
+  const [darkBackground, setDarkBackgroundState] = useState(() => readThemeSetting('dark_background', 'graphite'));
+  const [darkAccent, setDarkAccentState] = useState(() => readThemeSetting('dark_accent', 'green'));
+  const [lightStyle, setLightStyleState] = useState(() => readThemeSetting('light_style', 'classic'));
+  const [lightBackground, setLightBackgroundState] = useState(() => readThemeSetting('light_background', 'neutral'));
+  const [lightAccent, setLightAccentState] = useState(() => readThemeSetting('light_accent', 'green'));
 
-  // Light mode settings
-  const [lightStyle, setLightStyleState] = useState<ThemeStyle>(() => {
-    return (localStorage.getItem('light-style') as ThemeStyle) || 'classic';
-  });
-  const [lightBackground, setLightBackgroundState] = useState<LightBackground>(() => {
-    return (localStorage.getItem('light-background') as LightBackground) || 'neutral';
-  });
-  const [lightAccent, setLightAccentState] = useState<ThemeAccent>(() => {
-    return (localStorage.getItem('light-accent') as ThemeAccent) || 'green';
-  });
-
-  // Client-only pref (localStorage), no api.updateSettings sync — the tab
-  // title/favicon is per-browser behaviour. Move to server settings if it
-  // ever needs to follow the user across devices. Default off.
   const [progressInTitle, setProgressInTitleState] = useState<boolean>(() => {
     return localStorage.getItem('progress-in-title') === 'true';
   });
@@ -112,52 +113,23 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     localStorage.setItem('tab-display', v);
   };
 
-  // Sync from API once auth state is known. Same gate shape as
-  // useStreamTokenSync / ColorCatalogProvider: wait for AuthContext to
-  // settle, then only fetch when we can actually expect a 200 (auth
-  // disabled, or auth enabled with a logged-in user).
   useEffect(() => {
     if (authLoading) return;
     if (authEnabled && user === null) return;
     // The theme is part of what any signed-in user may read (useUiSettings).
     (readsAllSettings ? api.getSettings() : api.getUiSettings()).then((settings) => {
-      // Dark settings
-      if (settings.dark_style) {
-        setDarkStyleState(settings.dark_style as ThemeStyle);
-        localStorage.setItem('dark-style', settings.dark_style);
-      }
-      if (settings.dark_background) {
-        setDarkBackgroundState(settings.dark_background as DarkBackground);
-        localStorage.setItem('dark-background', settings.dark_background);
-      }
-      if (settings.dark_accent) {
-        setDarkAccentState(settings.dark_accent as ThemeAccent);
-        localStorage.setItem('dark-accent', settings.dark_accent);
-      }
-      // Light settings
-      if (settings.light_style) {
-        setLightStyleState(settings.light_style as ThemeStyle);
-        localStorage.setItem('light-style', settings.light_style);
-      }
-      if (settings.light_background) {
-        setLightBackgroundState(settings.light_background as LightBackground);
-        localStorage.setItem('light-background', settings.light_background);
-      }
-      if (settings.light_accent) {
-        setLightAccentState(settings.light_accent as ThemeAccent);
-        localStorage.setItem('light-accent', settings.light_accent);
-      }
+      if (settings.dark_style) storeThemeSetting('dark_style', settings.dark_style, setDarkStyleState);
+      if (settings.dark_background) storeThemeSetting('dark_background', settings.dark_background, setDarkBackgroundState);
+      if (settings.dark_accent) storeThemeSetting('dark_accent', settings.dark_accent, setDarkAccentState);
+      if (settings.light_style) storeThemeSetting('light_style', settings.light_style, setLightStyleState);
+      if (settings.light_background) storeThemeSetting('light_background', settings.light_background, setLightBackgroundState);
+      if (settings.light_accent) storeThemeSetting('light_accent', settings.light_accent, setLightAccentState);
     }).catch(() => {});
-    // Re-fetch when auth state transitions (e.g. login completes); the
-    // gate above short-circuits subsequent calls once we already have a
-    // valid sync.
   }, [authLoading, authEnabled, user, readsAllSettings]);
 
-  // Apply theme classes based on current mode
   useEffect(() => {
     const root = document.documentElement;
 
-    // Remove all theme classes
     root.classList.remove(
       'dark',
       'style-classic', 'style-glow', 'style-vibrant',
@@ -165,7 +137,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       'accent-green', 'accent-teal', 'accent-blue', 'accent-orange', 'accent-purple', 'accent-red'
     );
 
-    // Apply based on resolved mode
     if (resolvedMode === 'dark') {
       root.classList.add('dark');
       root.classList.add(`style-${darkStyle}`);
@@ -186,41 +157,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     if (prev === 'light') return 'system';
     return 'dark';
   });
-  const setMode = (m: ThemeMode) => setModeState(m);
-
-  // Dark setters
-  const setDarkStyle = (v: ThemeStyle) => {
-    setDarkStyleState(v);
-    localStorage.setItem('dark-style', v);
-    api.updateSettings({ dark_style: v }).catch(() => {});
-  };
-  const setDarkBackground = (v: DarkBackground) => {
-    setDarkBackgroundState(v);
-    localStorage.setItem('dark-background', v);
-    api.updateSettings({ dark_background: v }).catch(() => {});
-  };
-  const setDarkAccent = (v: ThemeAccent) => {
-    setDarkAccentState(v);
-    localStorage.setItem('dark-accent', v);
-    api.updateSettings({ dark_accent: v }).catch(() => {});
-  };
-
-  // Light setters
-  const setLightStyle = (v: ThemeStyle) => {
-    setLightStyleState(v);
-    localStorage.setItem('light-style', v);
-    api.updateSettings({ light_style: v }).catch(() => {});
-  };
-  const setLightBackground = (v: LightBackground) => {
-    setLightBackgroundState(v);
-    localStorage.setItem('light-background', v);
-    api.updateSettings({ light_background: v }).catch(() => {});
-  };
-  const setLightAccent = (v: ThemeAccent) => {
-    setLightAccentState(v);
-    localStorage.setItem('light-accent', v);
-    api.updateSettings({ light_accent: v }).catch(() => {});
-  };
 
   return (
     <ThemeContext.Provider value={{
@@ -229,9 +165,13 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       darkStyle, darkBackground, darkAccent,
       lightStyle, lightBackground, lightAccent,
       progressInTitle, setProgressInTitle, tabDisplay, setTabDisplay,
-      toggleMode, setMode,
-      setDarkStyle, setDarkBackground, setDarkAccent,
-      setLightStyle, setLightBackground, setLightAccent,
+      toggleMode, setMode: setModeState,
+      setDarkStyle: editThemeSetting('dark_style', setDarkStyleState),
+      setDarkBackground: editThemeSetting('dark_background', setDarkBackgroundState),
+      setDarkAccent: editThemeSetting('dark_accent', setDarkAccentState),
+      setLightStyle: editThemeSetting('light_style', setLightStyleState),
+      setLightBackground: editThemeSetting('light_background', setLightBackgroundState),
+      setLightAccent: editThemeSetting('light_accent', setLightAccentState),
     }}>
       {children}
     </ThemeContext.Provider>

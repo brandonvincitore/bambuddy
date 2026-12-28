@@ -20,7 +20,6 @@ import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -97,7 +96,6 @@ def test_the_websocket_serializer_reports_no_humidity_for_an_index_only_unit():
     assert result["ams"][0]["temp"] == 24.0  # the other sensor is unaffected
 
 
-@pytest.mark.asyncio
 async def test_the_rest_serializer_reports_no_humidity_for_an_index_only_unit(db_session):
     """The two serializers feed the same card and must not answer differently."""
     printer = Printer(name="X1C", serial_number="S-3140", ip_address="1.1.1.1", access_code="c", model="X1C")
@@ -114,7 +112,6 @@ async def test_the_rest_serializer_reports_no_humidity_for_an_index_only_unit(db
     assert status.ams[0].humidity is None
 
 
-@pytest.mark.asyncio
 async def test_the_rest_serializer_still_reports_a_percentage(db_session):
     """The guard must not cost the supported case its reading."""
     printer = Printer(name="H2D", serial_number="S-3140b", ip_address="1.1.1.2", access_code="c", model="H2D")
@@ -143,9 +140,8 @@ def _state_with(unit: dict) -> PrinterState:
 async def _run_one_pass(test_engine, unit: dict):
     """One pass of record_ams_history against a single AMS unit.
 
-    Same shape as test_ams_temp_alarm_dispatch_2905: the loop is a no-arg
-    infinite task, so a fake sleep that recognises its own intervals runs
-    exactly one pass and then cancels it.
+    Humidity and temperature tests share this harness. The fake sleep runs
+    one pass of the recorder's infinite loop, then cancels it.
     """
     real_sleep = asyncio.sleep
 
@@ -195,7 +191,6 @@ async def _printer(db_session, serial: str) -> Printer:
     return printer
 
 
-@pytest.mark.asyncio
 async def test_an_index_only_unit_charts_a_gap_not_a_percentage(db_session, test_engine):
     """The temperature is still worth recording, so the row is written -- but
     with no humidity, which the chart draws as a gap rather than as a flat 2%
@@ -215,7 +210,6 @@ async def test_an_index_only_unit_charts_a_gap_not_a_percentage(db_session, test
     assert service.on_ams_humidity_high.await_count == 0
 
 
-@pytest.mark.asyncio
 async def test_an_index_only_unit_says_so_in_the_log_once(db_session, test_engine, caplog):
     """A blank humidity field on a supported printer would otherwise be silent.
 
@@ -241,7 +235,6 @@ async def test_an_index_only_unit_says_so_in_the_log_once(db_session, test_engin
     assert "#3140" in lines[0]
 
 
-@pytest.mark.asyncio
 async def test_a_unit_reporting_no_humidity_at_all_is_not_logged(db_session, test_engine, caplog):
     """The note is about a unit whose index we are declining to use. A unit
     that sends neither field is not new and has nothing to report."""
@@ -260,7 +253,6 @@ async def test_a_unit_reporting_no_humidity_at_all_is_not_logged(db_session, tes
     assert not [r for r in caplog.records if "humidity index" in r.getMessage()]
 
 
-@pytest.mark.asyncio
 async def test_a_zero_percent_reading_is_stored_in_both_columns(db_session, test_engine):
     """``float(raw) if raw else None`` stored NULL for a genuine 0%, while the
     same pass wrote 0.0 to ``humidity`` -- one row disagreeing with itself.
@@ -288,7 +280,6 @@ async def test_a_zero_percent_reading_is_stored_in_both_columns(db_session, test
     assert rows[0].humidity_raw == 0.0
 
 
-@pytest.mark.asyncio
 async def test_a_reported_percentage_still_alarms(db_session, test_engine):
     """The supported path, asserted alongside the guard so a regression that
     silenced every humidity alarm could not pass as the fix."""

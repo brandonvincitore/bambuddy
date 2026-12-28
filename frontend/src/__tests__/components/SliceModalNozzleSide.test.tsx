@@ -16,25 +16,10 @@ import { SliceModal } from '../../components/SliceModal';
 import { SliceJobTrackerProvider } from '../../contexts/SliceJobTrackerContext';
 import { api, type LoadedSpoolPrinter, type SlicerPipeline, type UnifiedPresetsResponse } from '../../api/client';
 
-vi.mock('../../api/client', () => ({
-  api: {
-    getSlicerPresets: vi.fn(),
-    sliceLibraryFile: vi.fn(),
-    sliceArchive: vi.fn(),
-    getSliceJob: vi.fn(),
-    getLibraryFilePlates: vi.fn(),
-    getArchivePlates: vi.fn(),
-    getLibraryFileFilamentRequirements: vi.fn(),
-    getArchiveFilamentRequirements: vi.fn(),
-    getSettings: vi.fn().mockResolvedValue({}),
-    updateSettings: vi.fn().mockResolvedValue({}),
-    listSlicerPipelines: vi.fn(),
-    createSlicerPipeline: vi.fn(),
-    getSlicerPrinterModels: vi.fn(),
-    getSlicerPresetValues: vi.fn(),
-    getSlicerLoadedSpools: vi.fn(),
-  },
-}));
+vi.mock('../../api/client', async () => {
+  const { createSliceModalApiMock } = await import('./fixtures/sliceModalMocks');
+  return { api: createSliceModalApiMock() };
+});
 
 const mockApi = api as unknown as Record<string, ReturnType<typeof vi.fn>>;
 
@@ -225,17 +210,16 @@ describe('SliceModal — nozzle side per filament (#3814)', () => {
   });
 
   it('presets the H2C flow from its fixed hotend and its whole rack', async () => {
-    const rack = (flow2: string) => [
-      { extruder_id: 0, diameter: '0.4', flow: 'High Flow' },
-      { extruder_id: 0, diameter: '0.4', flow: flow2 },
-      { extruder_id: 0, diameter: '0.6', flow: 'Standard' },
-    ];
-    const h2c = (flow2: string): LoadedSpoolPrinter => ({
+    const printer: LoadedSpoolPrinter = {
       ...h2d('H2C-1', '0.4', '0.4', 'High Flow', 'Standard'),
       model: 'H2C',
-      rack: rack(flow2),
-    });
-    setup([h2c('High Flow')], 'Bambu Lab H2C 0.4 nozzle');
+      rack: [
+        { extruder_id: 0, diameter: '0.4', flow: 'High Flow' },
+        { extruder_id: 0, diameter: '0.4', flow: 'High Flow' },
+        { extruder_id: 0, diameter: '0.6', flow: 'Standard' },
+      ],
+    };
+    setup([printer], 'Bambu Lab H2C 0.4 nozzle');
     await waitFor(() => expect(screen.getByText('As fitted on H2C-1')).toBeInTheDocument());
     expect((await slice()).nozzle_volume_type).toEqual(['High Flow', 'High Flow']);
   });

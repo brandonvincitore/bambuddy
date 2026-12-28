@@ -17,7 +17,6 @@ interface CameraLauncherProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onCameraOpen?: () => void;
-  className?: string;
 }
 
 const MENU_WIDTH = 256;
@@ -50,7 +49,6 @@ export function CameraLauncher({
   open: openProp,
   onOpenChange,
   onCameraOpen,
-  className = '',
 }: CameraLauncherProps) {
   const { t } = useTranslation();
   const { hasPermission } = useAuth();
@@ -182,7 +180,7 @@ export function CameraLauncher({
           onAccent
             ? 'text-white hover:bg-white/20'
             : `hover:bg-bambu-dark-tertiary ${open || openIds.size > 0 ? 'text-bambu-green' : 'text-bambu-gray-light hover:text-white'}`
-        } ${className}`}
+        }`}
         title={t('cameraLauncher.title')}
         aria-label={t('cameraLauncher.title')}
         aria-expanded={open}

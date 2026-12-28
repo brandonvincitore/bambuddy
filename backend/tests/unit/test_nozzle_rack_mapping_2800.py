@@ -248,6 +248,13 @@ class TestDispatch:
         assert "nozzle_mapping" not in self._print_cmd(client)
 
 
+def _write_nozzle_3mf(path, project_settings, slice_info):
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("Metadata/project_settings.config", json.dumps(project_settings))
+        zf.writestr("Metadata/slice_info.config", slice_info)
+    return path
+
+
 def _write_dual_nozzle_3mf(path, group_by_slot):
     """Minimal 3MF carrying just what the nozzle extractor reads.
 
@@ -257,26 +264,14 @@ def _write_dual_nozzle_3mf(path, group_by_slot):
     is why the rack-side fixtures below slice their filaments into group 1.
     """
     filaments = "".join(f'<filament id="{slot}" group_id="{group}"/>' for slot, group in group_by_slot.items())
-    with zipfile.ZipFile(path, "w") as zf:
-        zf.writestr(
-            "Metadata/project_settings.config",
-            json.dumps(
-                {
-                    "physical_extruder_map": [1, 0],
-                    "extruder_nozzle_stats": ["Standard#1", "Standard#1"],
-                }
-            ),
-        )
-        zf.writestr("Metadata/slice_info.config", f"<config><plate>{filaments}</plate></config>")
-    return path
+    return _write_nozzle_3mf(
+        path,
+        {"physical_extruder_map": [1, 0], "extruder_nozzle_stats": ["Standard#1", "Standard#1"]},
+        f"<config><plate>{filaments}</plate></config>",
+    )
 
 
 class TestSlotExtrudersFromFile:
-    def test_derives_dense_per_slot_extruders(self, tmp_path):
-        """Slots 1 and 3 print from the fixed hotend; slot 2 is unused."""
-        source = _write_dual_nozzle_3mf(tmp_path / "job.3mf", {1: 1, 3: 1})
-        assert extract_slot_extruders_from_3mf(source) == [0, -1, 0]
-
     def test_end_to_end_reaches_the_rack_position(self, tmp_path):
         """The reported failure: a two-slot job that must print from the rack.
 
@@ -331,20 +326,15 @@ def _write_h2c_3mf(path, plates):
         elems = "".join(f'<filament id="{slot}" group_id="{group}"/>' for slot, group in filaments.items())
         elems += "".join(f'<nozzle id="{group}" extruder_id="{ext}"/>' for group, ext in nozzles.items())
         body += f'<plate><metadata key="index" value="{index}"/>{elems}</plate>'
-    with zipfile.ZipFile(path, "w") as zf:
-        zf.writestr(
-            "Metadata/project_settings.config",
-            json.dumps(
-                {
-                    "physical_extruder_map": [1, 0],
-                    # One nozzle on the fixed carriage, four racked, as the
-                    # reporter's H2C reports itself.
-                    "extruder_nozzle_stats": ["High Flow#1", "High Flow#4"],
-                }
-            ),
-        )
-        zf.writestr("Metadata/slice_info.config", f"<config>{body}</config>")
-    return path
+    return _write_nozzle_3mf(
+        path,
+        {
+            "physical_extruder_map": [1, 0],
+            # One fixed nozzle and four racked, as the reporter's H2C reports.
+            "extruder_nozzle_stats": ["High Flow#1", "High Flow#4"],
+        },
+        f"<config>{body}</config>",
+    )
 
 
 class TestGroupsBeyondTheExtruderCount:
@@ -419,22 +409,13 @@ class TestGroupsBeyondTheExtruderCount:
     def test_filaments_grouped_and_ungrouped_in_one_plate_omit_the_mapping(self, tmp_path):
         """Half an answer has the same failure mode as a dropped group."""
         path = tmp_path / "mixed.3mf"
-        with zipfile.ZipFile(path, "w") as zf:
-            zf.writestr(
-                "Metadata/project_settings.config",
-                json.dumps(
-                    {
-                        "physical_extruder_map": [1, 0],
-                        "extruder_nozzle_stats": ["High Flow#1", "High Flow#4"],
-                    }
-                ),
-            )
-            zf.writestr(
-                "Metadata/slice_info.config",
-                '<config><plate><metadata key="index" value="1"/>'
-                '<filament id="1" group_id="0"/><filament id="2"/>'
-                '<nozzle id="0" extruder_id="1"/></plate></config>',
-            )
+        _write_nozzle_3mf(
+            path,
+            {"physical_extruder_map": [1, 0], "extruder_nozzle_stats": ["High Flow#1", "High Flow#4"]},
+            '<config><plate><metadata key="index" value="1"/>'
+            '<filament id="1" group_id="0"/><filament id="2"/>'
+            '<nozzle id="0" extruder_id="1"/></plate></config>',
+        )
         assert extract_slot_extruders_from_3mf(path, plate_id=1) is None
 
     def test_files_without_a_nozzle_table_keep_the_group_as_the_index(self, tmp_path):

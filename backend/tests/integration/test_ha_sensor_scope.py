@@ -2,23 +2,15 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
-
 import pytest
 from httpx import AsyncClient
 
-from backend.app.services.ha_sensor_manager import ha_sensor_manager
+from backend.tests.integration.test_ha_sensors_api_1148 import _no_live_ha  # noqa: F401
 from backend.tests.integration.test_printer_scope_1727 import _admin_token, _auth, _group, _user
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 PERMS = ["printers:read", "smart_plugs:read", "smart_plugs:create", "smart_plugs:update", "smart_plugs:delete"]
-
-
-@pytest.fixture(autouse=True)
-def _no_live_ha():
-    with patch.object(ha_sensor_manager, "refresh_one", AsyncMock()):
-        yield
 
 
 def _door(printer_id: int, entity: str = "binary_sensor.door") -> dict:

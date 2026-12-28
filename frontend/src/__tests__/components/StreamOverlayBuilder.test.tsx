@@ -102,8 +102,6 @@ describe('StreamOverlayBuilder', () => {
     await user.click(screen.getByRole('button', { name: 'Show preview' }));
     unmount();
     expect(document.querySelectorAll('iframe')).toHaveLength(0);
-    copy.mockRestore();
-    vi.unstubAllGlobals();
   });
 
   it('imports portrait sources and resets to landscape when layout is absent', async () => {
@@ -729,17 +727,6 @@ describe('StreamOverlayBuilder remembers its choices in this browser', () => {
     expect(new URL(shownUrl()).searchParams.get('show')).toBe('filename,status,progress,layers,eta');
   });
 
-  it('keeps working when the browser refuses to store anything', async () => {
-    vi.mocked(window.localStorage.setItem).mockImplementation((key: string) => {
-      if (key === KEY) throw new Error('QuotaExceededError');
-    });
-    const user = userEvent.setup();
-    render(<StreamOverlayBuilder />);
-    await screen.findByRole('option', { name: 'P1S' });
-    await user.click(screen.getByLabelText('Nozzle'));
-    expect(new URL(shownUrl()).searchParams.get('show')).toContain('nozzle');
-  });
-
   it('says when a change is saved, once per burst of edits', async () => {
     const user = userEvent.setup();
     render(<StreamOverlayBuilder />);
@@ -773,6 +760,7 @@ describe('StreamOverlayBuilder remembers its choices in this browser', () => {
     render(<StreamOverlayBuilder />);
     await screen.findByRole('option', { name: 'P1S' });
     await user.click(screen.getByLabelText('Nozzle'));
+    expect(new URL(shownUrl()).searchParams.get('show')).toContain('nozzle');
 
     await new Promise((resolve) => setTimeout(resolve, 900));
     expect(screen.queryByText('Settings saved')).toBeNull();

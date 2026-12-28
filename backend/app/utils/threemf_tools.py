@@ -281,7 +281,7 @@ class PausePoint:
     remaining_minutes: int | None
 
 
-def parse_gcode_pause_points(gcode_content: str) -> list[PausePoint]:
+def parse_gcode_pause_points(gcode_content: Iterable[str]) -> list[PausePoint]:
     """The pauses in a plate's G-code, in print order.
 
     A pause is ``M400 U1``: the pause G-code of every Bambu printer profile,
@@ -290,10 +290,7 @@ def parse_gcode_pause_points(gcode_content: str) -> list[PausePoint]:
     layer: a second pause on a layer the printer already stopped at adds no
     new point to warn about.
     """
-    return _pause_points(gcode_content.splitlines())
-
-
-def _pause_points(lines: Iterable[str]) -> list[PausePoint]:
+    lines = gcode_content.splitlines() if isinstance(gcode_content, str) else gcode_content
     pauses: list[PausePoint] = []
     layer = 0
     remaining: int | None = None
@@ -331,7 +328,7 @@ def extract_pause_points_from_3mf(file_path: Path, plate_id: int | None = None) 
             if gcode_path is None:
                 return []
             with zf.open(gcode_path) as member:
-                return _pause_points(io.TextIOWrapper(member, encoding="utf-8", errors="ignore"))
+                return parse_gcode_pause_points(io.TextIOWrapper(member, encoding="utf-8", errors="ignore"))
     except Exception:
         logger.debug("Could not read pauses from %s", file_path, exc_info=True)
         return []
@@ -1118,6 +1115,16 @@ def clear_plate_metadata_cache() -> None:
         _PLATE_METADATA_CACHE.clear()
 
 
+def slice_plate_index(plate_elem: XmlElement) -> int | None:
+    for meta in plate_elem.findall("metadata"):
+        if meta.get("key") == "index":
+            try:
+                return int(meta.get("value", "0"))
+            except ValueError:
+                return None
+    return None
+
+
 def _parse_plate_metadata_uncached(file_path: Path, plate_id: int | None) -> PlateMetadata:
     """Open the 3MF once and pull print time, filament usage and bed type.
 
@@ -1135,18 +1142,9 @@ def _parse_plate_metadata_uncached(file_path: Path, plate_id: int | None) -> Pla
         logger.warning("Failed to read plate metadata from %s: %s", file_path, e)
         return _EMPTY_PLATE_METADATA
 
-    def _plate_index(plate_elem) -> int | None:
-        for meta in plate_elem.findall("metadata"):
-            if meta.get("key") == "index":
-                try:
-                    return int(meta.get("value", "0"))
-                except ValueError:
-                    return None
-        return None
-
-    def _collect_filaments(plate_elem) -> list[dict]:
+    def _collect_filaments(filaments: Iterable[XmlElement]) -> list[dict]:
         out: list[dict] = []
-        for f in plate_elem.findall("filament"):
+        for f in filaments:
             filament_id = f.get("id")
             # Both the used_g float() and the id int() must stay inside the guard:
             # a non-numeric id or used_g is silently skipped (matches the legacy
@@ -1175,7 +1173,7 @@ def _parse_plate_metadata_uncached(file_path: Path, plate_id: int | None) -> Pla
 
     if plate_id is not None:
         for plate_elem in root.findall(".//plate"):
-            if _plate_index(plate_elem) == plate_id:
+            if slice_plate_index(plate_elem) == plate_id:
                 matched_plate = plate_elem
                 break
     else:
@@ -1194,26 +1192,10 @@ def _parse_plate_metadata_uncached(file_path: Path, plate_id: int | None) -> Pla
 
     if plate_id is not None:
         if matched_plate is not None:
-            filament_usage = _collect_filaments(matched_plate)
+            filament_usage = _collect_filaments(matched_plate.findall("filament"))
     else:
         # Legacy plate_id=None usage: every filament in the file, not just plate 1.
-        for f in root.findall(".//filament"):
-            filament_id = f.get("id")
-            # int()/float() both guarded — a garbage id/used_g row is skipped, not raised.
-            try:
-                used_amount = float(f.get("used_g", "0"))
-                if filament_id:
-                    filament_usage.append(
-                        {
-                            "slot_id": int(filament_id),
-                            "used_g": used_amount,
-                            "type": f.get("type", ""),
-                            "color": f.get("color", ""),
-                            "slicer_used": slice_filament_is_used(f, used_amount),
-                        }
-                    )
-            except (ValueError, TypeError):
-                continue
+        filament_usage = _collect_filaments(root.findall(".//filament"))
 
     return PlateMetadata(
         print_time_seconds=print_time,
@@ -2472,17 +2454,15 @@ def repair_3mf_model_settings(zip_bytes: bytes) -> bytes:
     Every other entry is kept byte for byte. Returns the input unchanged when
     nothing needs repairing, and for anything that is not a readable zip.
     """
-    from io import BytesIO
-
     try:
-        with zipfile.ZipFile(BytesIO(zip_bytes), "r") as zin:
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zin:
             if MODEL_SETTINGS_PATH not in zin.namelist():
                 return zip_bytes
             original = zin.read(MODEL_SETTINGS_PATH)
             repaired = repair_model_settings_xml(original)
             if repaired is original:
                 return zip_bytes
-            dst = BytesIO()
+            dst = io.BytesIO()
             with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
                 for item in zin.infolist():
                     zout.writestr(item, repaired if item.filename == MODEL_SETTINGS_PATH else zin.read(item.filename))
@@ -2508,10 +2488,8 @@ def sanitize_project_settings_sentinels(zip_bytes: bytes) -> bytes:
     present, or any other parse failure) so the caller can pass the result on
     without further checks.
     """
-    from io import BytesIO
-
     try:
-        with zipfile.ZipFile(BytesIO(zip_bytes), "r") as zin:
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zin:
             if PROJECT_SETTINGS_PATH not in zin.namelist():
                 return zip_bytes
             try:
@@ -2534,7 +2512,7 @@ def sanitize_project_settings_sentinels(zip_bytes: bytes) -> bytes:
                 "3MF sanitiser: removed inherit sentinels %s - slicer will use its defaults for those keys",
                 sorted(f"{key}={sentinel}" for key, sentinel in removed.items()),
             )
-            dst = BytesIO()
+            dst = io.BytesIO()
             with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
                 for item in zin.infolist():
                     if item.filename == PROJECT_SETTINGS_PATH:

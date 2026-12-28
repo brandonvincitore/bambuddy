@@ -129,18 +129,19 @@ export function CamWallPage() {
     refetchInterval: KIOSK_POLL_MS,
   });
 
+  const signedIn = !kiosk && !authLoading && (!authEnabled || user !== null);
+
   // Signed-in mode: same source as the Printers page, so the wall and the cards
   // agree. CameraWall fetches the per-printer statuses itself from here.
   const printersQuery = useQuery({
     queryKey: ['printers'],
     queryFn: () => api.getPrinters(),
-    enabled: !kiosk && !authLoading && (!authEnabled || user !== null),
+    enabled: signedIn,
     refetchInterval: KIOSK_POLL_MS,
   });
 
   // The finish time on the tiles follows the user's 12h/24h choice (#3479).
   // A kiosk token reaches no settings: its tiles show no finish time anyway.
-  const signedIn = !kiosk && !authLoading && (!authEnabled || user !== null);
   const { data: uiSettings } = useUiSettings({ enabled: signedIn });
 
   const kioskStatuses = useMemo(() => {
@@ -172,7 +173,6 @@ export function CamWallPage() {
     return <AuthRetrying />;
   }
 
-  // No token and no session: this is just a normal page of the app.
   if (!kiosk && authEnabled && !user) {
     return <Navigate to="/login" replace state={{ from: location }} />;
   }
@@ -235,5 +235,3 @@ export function CamWallPage() {
     </div>
   );
 }
-
-export default CamWallPage;

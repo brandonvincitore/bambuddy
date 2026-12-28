@@ -23,17 +23,7 @@ import pytest
 
 from backend.app.services import layer_timelapse
 from backend.app.services.layer_timelapse import TimelapseSession
-
-
-@pytest.fixture
-def base_dir(tmp_path, monkeypatch):
-    fake = MagicMock(base_dir=tmp_path)
-    monkeypatch.setattr(layer_timelapse, "settings", fake)
-    layer_timelapse._active_sessions.clear()
-    layer_timelapse._finalizing_sessions.clear()
-    yield tmp_path
-    layer_timelapse._active_sessions.clear()
-    layer_timelapse._finalizing_sessions.clear()
+from backend.tests.unit.services.test_layer_timelapse import base_dir as base_dir
 
 
 def _session(frames: int = 3) -> TimelapseSession:
@@ -67,18 +57,15 @@ async def _stitch_command(base_dir) -> list[str]:
 
 
 class TestBoundedMemory:
-    @pytest.mark.asyncio
     async def test_two_encoder_threads_and_a_short_lookahead(self, base_dir):
         cmd = await _stitch_command(base_dir)
         assert cmd[cmd.index("-threads") + 1] == "2"
         assert "rc-lookahead=10" in cmd[cmd.index("-x264-params") + 1]
 
-    @pytest.mark.asyncio
     async def test_frames_are_scaled_down_to_1080p(self, base_dir):
         cmd = await _stitch_command(base_dir)
         assert cmd[cmd.index("-vf") + 1] == layer_timelapse.STITCH_SCALE_FILTER
 
-    @pytest.mark.asyncio
     async def test_the_quality_settings_are_unchanged(self, base_dir):
         cmd = await _stitch_command(base_dir)
         assert cmd[cmd.index("-preset") + 1] == "medium"
@@ -87,7 +74,6 @@ class TestBoundedMemory:
 
 
 class TestFfmpegNeverOutlivesTheStitch:
-    @pytest.mark.asyncio
     async def test_killed_and_reaped_when_the_stitch_is_cancelled(self, base_dir):
         async def hang():
             await asyncio.Event().wait()
@@ -106,7 +92,6 @@ class TestFfmpegNeverOutlivesTheStitch:
         proc.kill.assert_called_once()
         proc.wait.assert_awaited()
 
-    @pytest.mark.asyncio
     async def test_killed_and_reaped_on_any_other_error(self, base_dir):
         async def broken():
             raise RuntimeError("pipe closed")
@@ -121,7 +106,6 @@ class TestFfmpegNeverOutlivesTheStitch:
         proc.kill.assert_called_once()
         proc.wait.assert_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_finished_ffmpeg_is_left_alone(self, base_dir):
         proc = MagicMock()
         proc.returncode = 0
@@ -212,7 +196,6 @@ class TestTheScaleFilter:
 
 
 class TestNoPartialVideo:
-    @pytest.mark.asyncio
     async def test_a_cancelled_stitch_removes_what_it_wrote(self, base_dir):
         out = base_dir / "out.mp4"
 
@@ -233,7 +216,6 @@ class TestNoPartialVideo:
 
         assert not out.exists()
 
-    @pytest.mark.asyncio
     async def test_a_stitch_that_errors_removes_what_it_wrote(self, base_dir):
         out = base_dir / "out.mp4"
 
@@ -258,7 +240,6 @@ def test_the_kept_frames_note_gives_the_same_bounded_command(base_dir):
     assert "-threads 2" in note
 
 
-@pytest.mark.asyncio
 async def test_the_timelapse_editor_encode_is_bounded_too(tmp_path):
     from backend.app.services import timelapse_processor
     from backend.app.utils.ffmpeg_output import X264_BOUNDED_ARGS

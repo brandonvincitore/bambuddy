@@ -349,20 +349,20 @@ export function CameraWall({
                 cameraRotation={p.camera_rotation}
                 mode={mode}
                 snapshotIntervalMs={snapshotIntervalSec * 1000}
-                connected={statusByPrinter.get(p.id)?.connected ?? false}
+                connected={status?.connected ?? false}
                 statusMode={statusMode}
-                printerState={statusByPrinter.get(p.id)?.state ?? null}
-                progress={statusByPrinter.get(p.id)?.progress ?? null}
-                remainingMin={statusByPrinter.get(p.id)?.remaining_time ?? null}
-                layerNum={statusByPrinter.get(p.id)?.layer_num ?? null}
-                totalLayers={statusByPrinter.get(p.id)?.total_layers ?? null}
+                printerState={status?.state ?? null}
+                progress={status?.progress ?? null}
+                remainingMin={status?.remaining_time ?? null}
+                layerNum={status?.layer_num ?? null}
+                totalLayers={status?.total_layers ?? null}
                 printName={
-                  statusByPrinter.get(p.id)?.subtask_name ??
-                  statusByPrinter.get(p.id)?.gcode_file ??
+                  status?.subtask_name ??
+                  status?.gcode_file ??
                   null
                 }
                 hmsErrorCount={
-                  filterKnownHMSErrors(statusByPrinter.get(p.id)?.hms_errors ?? []).length
+                  filterKnownHMSErrors(status?.hms_errors ?? []).length
                 }
                 queuePreheat={status?.queue_preheat ?? null}
                 temperatures={status?.temperatures ?? null}

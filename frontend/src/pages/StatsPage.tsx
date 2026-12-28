@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, type ReactNode } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -55,8 +55,6 @@ import { useUiSettings } from '../hooks/useUiSettings';
 import { computeDateRange, localDate, type TimeframePreset } from '../utils/statsDateRange';
 import './statsWorkspace.css';
 
-// Timeframe types and helpers
-
 interface TimeframeState {
   preset: TimeframePreset;
   dateFrom: string | undefined; // YYYY-MM-DD
@@ -69,7 +67,6 @@ const TIMEFRAME_PRESETS: TimeframePreset[] = [
   'this-year', 'all-time',
 ];
 
-// Constants
 const DAY_LABEL_KEYS = [
   'stats.weekdays.mon',
   'stats.weekdays.tue',
@@ -104,15 +101,12 @@ const RECHARTS_TOOLTIP_STYLE = {
   borderRadius: '8px',
 };
 
-// Widget Components
 function QuickStatsWidget({
   stats,
   currency,
 }: {
   stats: {
     total_prints: number;
-    successful_prints: number;
-    failed_prints: number;
     total_print_time_hours: number;
     total_filament_grams: number;
     total_cost: number;
@@ -183,13 +177,83 @@ function QuickStatsWidget({
   );
 }
 
+function pickerDismissHandlers(open: boolean, close: () => void): Pick<
+  React.HTMLAttributes<HTMLDivElement>, 'onBlur' | 'onKeyDown'
+> {
+  return {
+    onBlur: (event) => {
+      if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) close();
+    },
+    onKeyDown: (event) => {
+      if (event.key === 'Escape' && open) {
+        close();
+        event.currentTarget.querySelector('button')?.focus();
+      }
+    },
+  };
+}
+
+function PickerOption({ selected, onClick, children }: {
+  selected: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      aria-pressed={selected}
+      className={`w-full px-3 py-2 text-left text-sm rounded-md transition-colors ${selected
+        ? 'bg-bambu-green text-white'
+        : 'text-white hover:bg-bambu-dark-tertiary'}`}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  );
+}
+
+function StatsGauge({ size, value, color, children }: {
+  size: 1 | 2 | 4;
+  value: number;
+  color: string;
+  children: ReactNode;
+}) {
+  const gaugeSize = size === 1 ? 112 : size === 2 ? 128 : 144;
+  const radius = gaugeSize / 2 - 8;
+  const circumference = radius * 2 * Math.PI;
+
+  return (
+    <div className="relative flex-shrink-0" style={{ width: gaugeSize, height: gaugeSize }}>
+      <svg className="w-full h-full -rotate-90">
+        <circle
+          cx={gaugeSize / 2}
+          cy={gaugeSize / 2}
+          r={radius}
+          fill="none"
+          stroke="#3d3d3d"
+          strokeWidth="10"
+        />
+        <circle
+          cx={gaugeSize / 2}
+          cy={gaugeSize / 2}
+          r={radius}
+          fill="none"
+          stroke={color}
+          strokeWidth="10"
+          strokeLinecap="round"
+          strokeDasharray={`${(value / 100) * circumference} ${circumference}`}
+        />
+      </svg>
+      {children}
+    </div>
+  );
+}
+
 function SuccessRateWidget({
   stats,
   printerMap,
   size = 1,
 }: {
   stats: {
-    total_prints: number;
     successful_prints: number;
     failed_prints: number;
     cancelled_prints?: number;
@@ -208,40 +272,15 @@ function SuccessRateWidget({
     ? Math.round(((stats?.successful_prints || 0) / outcomePrints) * 100)
     : 0;
 
-  // Scale gauge size based on widget size
-  const gaugeSize = size === 1 ? 112 : size === 2 ? 128 : 144;
-  const radius = gaugeSize / 2 - 8;
-  const circumference = radius * 2 * Math.PI;
-
   return (
     <div className="flex items-center gap-6">
-      <div className="relative flex-shrink-0" style={{ width: gaugeSize, height: gaugeSize }}>
-        <svg className="w-full h-full -rotate-90">
-          <circle
-            cx={gaugeSize / 2}
-            cy={gaugeSize / 2}
-            r={radius}
-            fill="none"
-            stroke="#3d3d3d"
-            strokeWidth="10"
-          />
-          <circle
-            cx={gaugeSize / 2}
-            cy={gaugeSize / 2}
-            r={radius}
-            fill="none"
-            stroke="#00ae42"
-            strokeWidth="10"
-            strokeLinecap="round"
-            strokeDasharray={`${(successRate / 100) * circumference} ${circumference}`}
-          />
-        </svg>
+      <StatsGauge size={size} value={successRate} color="#00ae42">
         <div className="absolute inset-0 flex items-center justify-center">
           <span className={`font-bold text-white ${size >= 2 ? 'text-2xl' : 'text-xl'}`}>
             {outcomePrints ? successRate + '%' : <span aria-label={t('common.unavailable')}>—</span>}
           </span>
         </div>
-      </div>
+      </StatsGauge>
       <div className="flex-1 min-w-0">
         <div className="space-y-2">
           <div className="flex items-center gap-2">
@@ -308,7 +347,6 @@ function TimeAccuracyWidget({
   const displayValue = Math.min(150, Math.max(50, accuracy));
   const normalizedForGauge = ((displayValue - 50) / 100) * 100; // 50-150 -> 0-100
 
-  // Color based on accuracy
   const getColor = (acc: number) => {
     if (acc >= 95 && acc <= 105) return '#00ae42'; // Green - within 5%
     if (acc > 105) return '#3b82f6'; // Blue - faster than expected
@@ -321,11 +359,6 @@ function TimeAccuracyWidget({
   const percent = (value: number) => value.toLocaleString(undefined, { maximumFractionDigits: 1 }) + '%';
   const deviation = accuracy - 100;
 
-  // Scale gauge size based on widget size
-  const gaugeSize = size === 1 ? 112 : size === 2 ? 128 : 144;
-  const radius = gaugeSize / 2 - 8;
-  const circumference = radius * 2 * Math.PI;
-
   // Show more printers when expanded
   const maxPrinters = size === 1 ? 3 : size === 2 ? 6 : 999;
   const printerEntries = stats?.time_accuracy_by_printer
@@ -334,34 +367,14 @@ function TimeAccuracyWidget({
 
   return (
     <div className="flex items-center gap-6">
-      <div className="relative flex-shrink-0" style={{ width: gaugeSize, height: gaugeSize }}>
-        <svg className="w-full h-full -rotate-90">
-          <circle
-            cx={gaugeSize / 2}
-            cy={gaugeSize / 2}
-            r={radius}
-            fill="none"
-            stroke="#3d3d3d"
-            strokeWidth="10"
-          />
-          <circle
-            cx={gaugeSize / 2}
-            cy={gaugeSize / 2}
-            r={radius}
-            fill="none"
-            stroke={color}
-            strokeWidth="10"
-            strokeLinecap="round"
-            strokeDasharray={`${(normalizedForGauge / 100) * circumference} ${circumference}`}
-          />
-        </svg>
+      <StatsGauge size={size} value={normalizedForGauge} color={color}>
         <div className="absolute inset-0 flex flex-col items-center justify-center">
           <span className={`font-bold text-white ${size >= 2 ? 'text-2xl' : 'text-xl'}`}>{percent(accuracy)}</span>
           <span className={`text-xs ${deviation >= 0 ? 'text-blue-700 dark:text-blue-400' : 'text-orange-700 dark:text-orange-400'}`}>
             {deviation >= 0 ? '+' : ''}{percent(deviation)}
           </span>
         </div>
-      </div>
+      </StatsGauge>
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2 text-xs text-bambu-gray">
           <Target className="w-3 h-3 flex-shrink-0" />
@@ -395,24 +408,21 @@ function HourlyHeatmap({ printDates, dateFrom, dateTo }: { printDates: string[];
     const start = new Date(dateFrom + 'T00:00:00');
     const end = new Date(dateTo + 'T00:00:00');
     const days: { key: string; label: string }[] = [];
-    const fmtLocal = (d: Date) =>
-      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const current = new Date(start);
     while (current <= end) {
       days.push({
-        key: fmtLocal(current),
+        key: localDate(current),
         label: current.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }),
       });
       current.setDate(current.getDate() + 1);
     }
 
-    // Count prints per (day, hour)
     const counts: Record<string, number> = {};
     let max = 0;
     printDates.forEach(d => {
       const date = parseUTCDate(d);
       if (!date) return;
-      const dayKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+      const dayKey = localDate(date);
       const k = `${dayKey}-${date.getHours()}`;
       counts[k] = (counts[k] || 0) + 1;
       if (counts[k] > max) max = counts[k];
@@ -438,7 +448,6 @@ function HourlyHeatmap({ printDates, dateFrom, dateTo }: { printDates: string[];
   return (
     <div className="w-full overflow-x-auto">
       <div className="inline-flex flex-col" style={{ gap }}>
-        {/* Hour labels row */}
         <div className="flex" style={{ gap, marginLeft: dayLabelWidth + 4 }}>
           {HOUR_LABELS.map((label, i) => (
             <div
@@ -451,7 +460,6 @@ function HourlyHeatmap({ printDates, dateFrom, dateTo }: { printDates: string[];
           ))}
         </div>
 
-        {/* Day rows */}
         {days.map(day => (
           <div key={day.key} className="flex items-center" style={{ gap }}>
             <div
@@ -475,15 +483,12 @@ function HourlyHeatmap({ printDates, dateFrom, dateTo }: { printDates: string[];
         ))}
       </div>
 
-      {/* Legend */}
       <div className="flex items-center gap-2 mt-3 text-bambu-gray text-xs">
         <span>{t('stats.heatmapLess')}</span>
         <div className="flex" style={{ gap }}>
-          <div className="rounded-sm bg-bambu-dark" style={{ width: cellSize, height: cellSize }} />
-          <div className="rounded-sm bg-bambu-green/30" style={{ width: cellSize, height: cellSize }} />
-          <div className="rounded-sm bg-bambu-green/50" style={{ width: cellSize, height: cellSize }} />
-          <div className="rounded-sm bg-bambu-green/75" style={{ width: cellSize, height: cellSize }} />
-          <div className="rounded-sm bg-bambu-green" style={{ width: cellSize, height: cellSize }} />
+          {['bg-bambu-dark', 'bg-bambu-green/30', 'bg-bambu-green/50', 'bg-bambu-green/75', 'bg-bambu-green'].map(color => (
+            <div key={color} className={`rounded-sm ${color}`} style={{ width: cellSize, height: cellSize }} />
+          ))}
         </div>
         <span>{t('stats.heatmapMore')}</span>
       </div>
@@ -524,7 +529,6 @@ function PrinterStatsWidget({
   const [printerMetric, setPrinterMetric] = useState<Metric>('weight');
   const [habitsMetric, setHabitsMetric] = useState<Metric>('weight');
 
-  // Per-printer data
   const printerData = useMemo(() => {
     const map = new Map<string, { prints: number; weight: number; time: number }>();
     if (stats?.prints_by_printer) {
@@ -555,7 +559,6 @@ function PrinterStatsWidget({
       .sort((a, b) => b.value - a.value);
   }, [stats, archives, printerMap, printerMetric, t]);
 
-  // Hourly distribution (time of day)
   const hourlyData = useMemo(() => {
     const hours = Array.from({ length: 24 }, (_, i) => ({
       hour: i,
@@ -578,7 +581,6 @@ function PrinterStatsWidget({
     return hours;
   }, [archives]);
 
-  // Duration distribution
   const durationData = useMemo(() => {
     const counts = DURATION_BUCKETS.map(b => ({ name: b.key, count: 0 }));
     archives.forEach(a => {
@@ -594,7 +596,6 @@ function PrinterStatsWidget({
     return counts;
   }, [archives]);
 
-  // Habits (avg per day-of-week)
   const habitsData = useMemo(() => {
     const dayValues = [0, 0, 0, 0, 0, 0, 0];
     const weeksSet = new Set<string>();
@@ -607,7 +608,7 @@ function PrinterStatsWidget({
       else dayValues[day] += (a.actual_time_seconds ?? a.print_time_seconds ?? 0) / 3600;
       const weekStart = new Date(date);
       weekStart.setDate(date.getDate() - ((date.getDay() + 6) % 7));
-      weeksSet.add(`${weekStart.getFullYear()}-${String(weekStart.getMonth() + 1).padStart(2, '0')}-${String(weekStart.getDate()).padStart(2, '0')}`);
+      weeksSet.add(localDate(weekStart));
     });
     const numWeeks = Math.max(weeksSet.size, 1);
     return DAY_LABEL_KEYS.map((nameKey, i) => ({
@@ -627,7 +628,6 @@ function PrinterStatsWidget({
 
   return (
     <div className="space-y-4">
-      {/* By Printer */}
       <div className="bg-bambu-dark rounded-lg p-4">
         <div className="flex items-center justify-between mb-3">
           <h4 className="text-sm font-medium text-bambu-gray">{t('stats.printsByPrinter')}</h4>
@@ -655,7 +655,6 @@ function PrinterStatsWidget({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Print Duration */}
         <div className="bg-bambu-dark rounded-lg p-4">
           <h4 className="text-sm font-medium text-bambu-gray mb-3">{t('stats.printDuration')}</h4>
           {archives.length > 0 ? (
@@ -673,7 +672,6 @@ function PrinterStatsWidget({
           )}
         </div>
 
-        {/* Print Habits */}
         <div className="bg-bambu-dark rounded-lg p-4">
           <div className="flex items-center justify-between mb-3">
             <h4 className="text-sm font-medium text-bambu-gray">{t('stats.printHabits')}</h4>
@@ -694,7 +692,6 @@ function PrinterStatsWidget({
           )}
         </div>
 
-        {/* Print Time of Day */}
         <div className="bg-bambu-dark rounded-lg p-4">
           <h4 className="text-sm font-medium text-bambu-gray mb-3">{t('stats.printTimeOfDay')}</h4>
           {archives.length > 0 ? (
@@ -771,7 +768,6 @@ function FailureAnalysisWidget({ size = 1, dateFrom, dateTo, createdById }: {
 
   return (
     <div className={`${size >= 2 ? 'flex gap-8' : 'space-y-4'}`}>
-      {/* Summary */}
       <div className={size >= 2 ? 'flex-shrink-0' : ''}>
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-2">
@@ -795,7 +791,6 @@ function FailureAnalysisWidget({ size = 1, dateFrom, dateTo, createdById }: {
             </span>
           </div>
         )}
-        {/* Trend indicator */}
         {analysis.trend && analysis.trend.length >= 2 && (
           <div className={`${size >= 2 ? 'mt-4' : 'mt-2 pt-2 border-t border-bambu-dark-tertiary'}`}>
             <div className="flex items-center gap-2 text-sm">
@@ -812,7 +807,6 @@ function FailureAnalysisWidget({ size = 1, dateFrom, dateTo, createdById }: {
         )}
       </div>
 
-      {/* Failure Reasons */}
       {topReasons.length > 0 && (
         <div className={`flex-1 ${size >= 2 ? 'border-l border-bambu-dark-tertiary pl-8' : 'pt-2'}`}>
           <p className="text-xs text-bambu-gray font-medium mb-2">
@@ -855,7 +849,6 @@ function RecordsWidget({ archives, currency }: { archives: ArchiveSlim[]; curren
 
     if (archives.length === 0) return result;
 
-    // Find the archive with the highest value for a given field
     const findMax = (getter: (a: ArchiveSlim) => number | null | undefined): { archive: ArchiveSlim | null; value: number } => {
       let best: ArchiveSlim | null = null;
       let bestVal = 0;
@@ -901,11 +894,10 @@ function RecordsWidget({ archives, currency }: { archives: ArchiveSlim[]; curren
       });
     }
 
-    // Busiest day
     const dayCounts = new Map<string, number>();
     archives.forEach(a => {
       const date = parseUTCDate(a.created_at) || new Date(a.created_at);
-      const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+      const key = localDate(date);
       dayCounts.set(key, (dayCounts.get(key) || 0) + 1);
     });
     let busiestDay = '';
@@ -926,7 +918,6 @@ function RecordsWidget({ archives, currency }: { archives: ArchiveSlim[]; curren
       });
     }
 
-    // Success streak
     const sorted = [...archives]
       .filter(a => a.status === 'completed' || a.status === 'failed' || a.status === 'aborted')
       .sort((a, b) => new Date(b.completed_at || b.created_at).getTime() - new Date(a.completed_at || a.created_at).getTime());
@@ -1015,7 +1006,6 @@ export function StatsPage() {
   });
   const [showTimeframePicker, setShowTimeframePicker] = useState(false);
 
-  // Persist timeframe selection
   useEffect(() => {
     localStorage.setItem('bambusy-stats-timeframe', JSON.stringify(timeframe));
   }, [timeframe]);
@@ -1176,7 +1166,6 @@ export function StatsPage() {
     );
   }
 
-  // Define dashboard widgets
   // Sizes: 1 = quarter (1/4), 2 = half (1/2), 4 = full width
   // Widgets can use render functions to receive the current size for responsive content
   const widgets: DashboardWidget[] = [
@@ -1228,18 +1217,20 @@ export function StatsPage() {
       component: <FilamentTrendsWidget archives={archives || []} currency={currency} dateFrom={effectiveDateRange.dateFrom} dateTo={effectiveDateRange.dateTo} />,
       defaultSize: 4,
     },
-    ...(!spoolmanModeReady || spoolmanMode ? [] : ([{
-      id: 'suppliers',
-      title: t('stats.suppliers.title'),
-      component: <SupplierStats currency={currency} dateFrom={effectiveDateRange.dateFrom} dateTo={effectiveDateRange.dateTo} />,
-      defaultSize: 2,
-    }] as DashboardWidget[])),
-    ...(!spoolmanModeReady || spoolmanMode ? [] : ([{
-      id: 'material-numbers',
-      title: t('stats.materialNumbers.title'),
-      component: <MaterialNumberStats currency={currency} dateFrom={effectiveDateRange.dateFrom} dateTo={effectiveDateRange.dateTo} />,
-      defaultSize: 2,
-    }] as DashboardWidget[])),
+    ...(spoolmanModeReady && !spoolmanMode ? [
+      {
+        id: 'suppliers',
+        title: t('stats.suppliers.title'),
+        component: <SupplierStats currency={currency} dateFrom={effectiveDateRange.dateFrom} dateTo={effectiveDateRange.dateTo} />,
+        defaultSize: 2 as const,
+      },
+      {
+        id: 'material-numbers',
+        title: t('stats.materialNumbers.title'),
+        component: <MaterialNumberStats currency={currency} dateFrom={effectiveDateRange.dateFrom} dateTo={effectiveDateRange.dateTo} />,
+        defaultSize: 2 as const,
+      },
+    ] : []),
   ];
 
   const filtered = !!(effectiveDateRange.dateFrom || effectiveDateRange.dateTo || createdByIdParam != null);
@@ -1296,7 +1287,6 @@ export function StatsPage() {
                 </Button>
               </>
             )}
-            {/* Reset Layout */}
             {!overview && <Button
               variant="secondary"
               onClick={() => {
@@ -1310,7 +1300,6 @@ export function StatsPage() {
               <RotateCcw className="w-4 h-4" />
               {t('stats.resetLayout')}
             </Button>}
-            {/* Recalculate Costs */}
             <Button
               variant="secondary"
               onClick={handleRecalculateCosts}
@@ -1325,7 +1314,6 @@ export function StatsPage() {
               {t('stats.recalculateCosts')}
             </Button>
           </WorkspaceTools>
-          {/* Export dropdown */}
           {!personal && <div className="relative">
             <Button
               variant="secondary"
@@ -1358,18 +1346,9 @@ export function StatsPage() {
               </div>
             )}
           </div>}
-          {/* User Filter */}
           {canFilterByUser && users && users.length > 0 && (
             <div className="relative ws-insight-filter"
-              onBlur={event => {
-                if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setShowUserPicker(false);
-              }}
-              onKeyDown={event => {
-                if (event.key === 'Escape' && showUserPicker) {
-                  setShowUserPicker(false);
-                  event.currentTarget.querySelector('button')?.focus();
-                }
-              }}
+              {...pickerDismissHandlers(showUserPicker, () => setShowUserPicker(false))}
             >
               <Button
                 variant="secondary"
@@ -1387,59 +1366,35 @@ export function StatsPage() {
                     onClick={() => setShowUserPicker(false)}
                   />
                   <div className="ws-insight-picker absolute right-0 top-full mt-1 w-48 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl z-20 p-2 max-h-64 overflow-y-auto">
-                    <button
-                      aria-pressed={selectedUserId === null}
-                      className={`w-full px-3 py-2 text-left text-sm rounded-md transition-colors ${
-                        selectedUserId === null
-                          ? 'bg-bambu-green text-white'
-                          : 'text-white hover:bg-bambu-dark-tertiary'
-                      }`}
+                    <PickerOption
+                      selected={selectedUserId === null}
                       onClick={() => { setSelectedUserId(null); setShowUserPicker(false); }}
                     >
                       {t('stats.allUsers', 'All Users')}
-                    </button>
-                    <button
-                      aria-pressed={selectedUserId === -1}
-                      className={`w-full px-3 py-2 text-left text-sm rounded-md transition-colors ${
-                        selectedUserId === -1
-                          ? 'bg-bambu-green text-white'
-                          : 'text-white hover:bg-bambu-dark-tertiary'
-                      }`}
+                    </PickerOption>
+                    <PickerOption
+                      selected={selectedUserId === -1}
                       onClick={() => { setSelectedUserId(-1); setShowUserPicker(false); }}
                     >
                       {t('stats.noUser', 'No User (System)')}
-                    </button>
+                    </PickerOption>
                     <div className="border-t border-bambu-dark-tertiary my-1" />
                     {users.map(u => (
-                      <button
+                      <PickerOption
                         key={u.id}
-                        aria-pressed={selectedUserId === u.id}
-                        className={`w-full px-3 py-2 text-left text-sm rounded-md transition-colors ${
-                          selectedUserId === u.id
-                            ? 'bg-bambu-green text-white'
-                            : 'text-white hover:bg-bambu-dark-tertiary'
-                        }`}
+                        selected={selectedUserId === u.id}
                         onClick={() => { setSelectedUserId(u.id); setShowUserPicker(false); }}
                       >
                         {u.username}
-                      </button>
+                      </PickerOption>
                     ))}
                   </div>
                 </>
               )}
             </div>
           )}
-          {/* Timeframe Selector */}
           <div className="relative ws-insight-filter"
-            onBlur={event => {
-              if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setShowTimeframePicker(false);
-            }}
-            onKeyDown={event => {
-              if (event.key === 'Escape' && showTimeframePicker) {
-                setShowTimeframePicker(false);
-                event.currentTarget.querySelector('button')?.focus();
-              }
-            }}
+            {...pickerDismissHandlers(showTimeframePicker, () => setShowTimeframePicker(false))}
           >
             <Button
               variant="secondary"
@@ -1461,36 +1416,26 @@ export function StatsPage() {
                 />
                 <div className="ws-insight-picker absolute right-0 top-full mt-1 w-64 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl z-20 p-2">
                   {TIMEFRAME_PRESETS.map((preset) => (
-                    <button
+                    <PickerOption
                       key={preset}
-                      aria-pressed={timeframe.preset === preset}
-                      className={`w-full px-3 py-2 text-left text-sm rounded-md transition-colors ${
-                        timeframe.preset === preset
-                          ? 'bg-bambu-green text-white'
-                          : 'text-white hover:bg-bambu-dark-tertiary'
-                      }`}
+                      selected={timeframe.preset === preset}
                       onClick={() => {
                         setTimeframe({ preset, dateFrom: undefined, dateTo: undefined });
                         setShowTimeframePicker(false);
                       }}
                     >
                       {t(`stats.timeframe.${preset}`)}
-                    </button>
+                    </PickerOption>
                   ))}
 
                   <div className="border-t border-bambu-dark-tertiary my-2" />
 
-                  <button
-                    aria-pressed={timeframe.preset === 'custom'}
-                    className={`w-full px-3 py-2 text-left text-sm rounded-md transition-colors ${
-                      timeframe.preset === 'custom'
-                        ? 'bg-bambu-green text-white'
-                        : 'text-white hover:bg-bambu-dark-tertiary'
-                    }`}
+                  <PickerOption
+                    selected={timeframe.preset === 'custom'}
                     onClick={() => setTimeframe(prev => ({ ...prev, preset: 'custom' }))}
                   >
                     {t('stats.timeframe.custom')}
-                  </button>
+                  </PickerOption>
 
                   {timeframe.preset === 'custom' && (
                     <div className="mt-2 px-1 pb-1 space-y-2">

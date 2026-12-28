@@ -41,7 +41,6 @@ beforeEach(() => {
   sent = [];
   detailFetched = [];
   nozzleCount = 1;
-  localStorage.removeItem('bambusy_kprofiles_nozzle');
   server.use(
     http.get('*/api/v1/printers/', () =>
       HttpResponse.json([
@@ -221,8 +220,7 @@ describe('KProfilesView wiring: edit and delete one profile', () => {
   async function openDeleteConfirm(user: ReturnType<typeof userEvent.setup>) {
     await user.click(screen.getByText('S Bambu PLA Basic'));
     await screen.findByText('Edit K-Profile');
-    const cancel = screen.getByRole('button', { name: 'Cancel' });
-    await user.click(cancel.previousElementSibling as HTMLElement);
+    await user.click(modalTrash());
     await screen.findByText('Delete Profile');
   }
 
@@ -299,23 +297,31 @@ describe('KProfilesView wiring: bulk delete', () => {
   });
 });
 
+async function importProfiles(renderView: typeof renderLoaded, data: unknown) {
+  let fileInput: HTMLInputElement | null = null;
+  const realCreate = document.createElement.bind(document);
+  vi.spyOn(document, 'createElement').mockImplementation(((tag: string, options?: ElementCreationOptions) => {
+    const el = realCreate(tag, options);
+    if (tag === 'input') {
+      fileInput = el as HTMLInputElement;
+      vi.spyOn(el, 'click').mockImplementation(() => undefined);
+    }
+    return el;
+  }) as typeof document.createElement);
+
+  const user = await renderView();
+  await user.click(screen.getByRole('button', { name: 'Import' }));
+  expect(fileInput).not.toBeNull();
+
+  // jsdom's File has no text(); the handler only calls that.
+  const file = { name: 'kprofiles.json', text: async () => JSON.stringify(data) };
+  const input = fileInput as unknown as HTMLInputElement;
+  Object.defineProperty(input, 'files', { value: [file] });
+  await (input.onchange as unknown as (e: { target: HTMLInputElement }) => Promise<void>)({ target: input });
+}
+
 describe('KProfilesView wiring: import', () => {
   it('sends one new profile per complete row and skips rows missing name/k_value/filament_id', async () => {
-    let fileInput: HTMLInputElement | null = null;
-    const realCreate = document.createElement.bind(document);
-    vi.spyOn(document, 'createElement').mockImplementation(((tag: string, options?: ElementCreationOptions) => {
-      const el = realCreate(tag, options);
-      if (tag === 'input') {
-        fileInput = el as HTMLInputElement;
-        vi.spyOn(el, 'click').mockImplementation(() => undefined);
-      }
-      return el;
-    }) as typeof document.createElement);
-
-    const user = await renderLoaded();
-    await user.click(screen.getByRole('button', { name: 'Import' }));
-    expect(fileInput).not.toBeNull();
-
     const data = {
       version: 1,
       profiles: [
@@ -324,11 +330,7 @@ describe('KProfilesView wiring: import', () => {
         { name: 'Imported B', k_value: '0.045', filament_id: 'GFB99' },
       ],
     };
-    // jsdom's File has no text(); the handler only calls that.
-    const file = { name: 'kprofiles.json', text: async () => JSON.stringify(data) };
-    const input = fileInput as unknown as HTMLInputElement;
-    Object.defineProperty(input, 'files', { value: [file] });
-    await (input.onchange as unknown as (e: { target: HTMLInputElement }) => Promise<void>)({ target: input });
+    await importProfiles(renderLoaded, data);
 
     await waitFor(() => expect(writes()).toHaveLength(2), { timeout: 3000 });
     expect(writes().map((w) => w.body)).toEqual([
@@ -431,18 +433,19 @@ describe('KProfilesView on a hotend rack printer', () => {
     max_temp: 0, serial_number: `SN-HOTEND-${addrId ?? id - 15}`, filament_color: '', filament_id: '', filament_type: '',
   });
 
+  const rackStatus = (nozzleRack: ReturnType<typeof rackNozzle>[]) =>
+    http.get('*/api/v1/printers/:id/status', () => HttpResponse.json({
+      connected: true,
+      nozzles: [{ nozzle_type: 'HS01', nozzle_diameter: '0.4' }],
+      ams: [{ id: 32, ams_type: 6, tray: [] }],
+      vt_tray: [],
+      nozzle_rack: nozzleRack,
+    }));
+
   beforeEach(() => {
     server.use(
       http.get('*/api/v1/printers/:id/kprofiles/', () => HttpResponse.json({ profiles: RACK_PROFILES, nozzle_diameter: '0.4' })),
-      http.get('*/api/v1/printers/:id/status', () =>
-        HttpResponse.json({
-          connected: true,
-          nozzles: [{ nozzle_type: 'HS01', nozzle_diameter: '0.4' }],
-          ams: [{ id: 32, ams_type: 6, tray: [] }],
-          vt_tray: [],
-          nozzle_rack: [rackNozzle(0, '0.4', 'HS01', 0), rackNozzle(18, '0.4', 'HS01'), rackNozzle(19, '0.6', 'HH01')],
-        }),
-      ),
+      rackStatus([rackNozzle(0, '0.4', 'HS01', 0), rackNozzle(18, '0.4', 'HS01'), rackNozzle(19, '0.6', 'HH01')]),
     );
   });
 
@@ -514,15 +517,7 @@ describe('KProfilesView on a hotend rack printer', () => {
 
   it('a TPU 2.85 mm hotend files its profile under its own flow, not Standard', async () => {
     server.use(
-      http.get('*/api/v1/printers/:id/status', () =>
-        HttpResponse.json({
-          connected: true,
-          nozzles: [{ nozzle_type: 'HS01', nozzle_diameter: '0.4' }],
-          ams: [{ id: 32, ams_type: 6, tray: [] }],
-          vt_tray: [],
-          nozzle_rack: [rackNozzle(16, '0.4', 'HS01'), rackNozzle(23, '0.4', 'HT01')],
-        }),
-      ),
+      rackStatus([rackNozzle(16, '0.4', 'HS01'), rackNozzle(23, '0.4', 'HT01')]),
     );
     const user = await renderRack();
     await user.click(screen.getByRole('button', { name: 'Add Profile' }));
@@ -544,15 +539,7 @@ describe('KProfilesView on a hotend rack printer', () => {
 
   it('a hotend whose flow is not known leaves Flow Type to the user', async () => {
     server.use(
-      http.get('*/api/v1/printers/:id/status', () =>
-        HttpResponse.json({
-          connected: true,
-          nozzles: [{ nozzle_type: 'HS01', nozzle_diameter: '0.4' }],
-          ams: [{ id: 32, ams_type: 6, tray: [] }],
-          vt_tray: [],
-          nozzle_rack: [rackNozzle(16, '0.4', 'HS01'), rackNozzle(20, '0.4', 'HE01')],
-        }),
-      ),
+      rackStatus([rackNozzle(16, '0.4', 'HS01'), rackNozzle(20, '0.4', 'HE01')]),
     );
     const user = await renderRack();
     await user.click(screen.getByRole('button', { name: 'Add Profile' }));
@@ -584,19 +571,6 @@ describe('KProfilesView on a hotend rack printer', () => {
   });
 
   it('an import keeps a rack nozzle only when its serial is one of this printer\'s hotends', async () => {
-    let fileInput: HTMLInputElement | null = null;
-    const realCreate = document.createElement.bind(document);
-    vi.spyOn(document, 'createElement').mockImplementation(((tag: string, options?: ElementCreationOptions) => {
-      const el = realCreate(tag, options);
-      if (tag === 'input') {
-        fileInput = el as HTMLInputElement;
-        vi.spyOn(el, 'click').mockImplementation(() => undefined);
-      }
-      return el;
-    }) as typeof document.createElement);
-
-    const user = await renderRack();
-    await user.click(screen.getByRole('button', { name: 'Import' }));
     const base = { k_value: '0.02', filament_id: 'GFG99', nozzle_id: 'HS00-0.4', nozzle_diameter: '0.4', extruder_id: 0 };
     const data = {
       version: 1,
@@ -606,10 +580,7 @@ describe('KProfilesView on a hotend rack printer', () => {
         { ...base, name: 'Other printer', nozzle_pos: 18, nozzle_sn: 'SN-ELSEWHERE' },
       ],
     };
-    const file = { name: 'kprofiles.json', text: async () => JSON.stringify(data) };
-    const input = fileInput as unknown as HTMLInputElement;
-    Object.defineProperty(input, 'files', { value: [file] });
-    await (input.onchange as unknown as (e: { target: HTMLInputElement }) => Promise<void>)({ target: input });
+    await importProfiles(renderRack, data);
 
     await waitFor(() => expect(writes()).toHaveLength(2), { timeout: 3000 });
     expect(writes()[0].body).toMatchObject({ name: 'Own hotend', nozzle_pos: 18, nozzle_sn: 'SN-HOTEND-3' });

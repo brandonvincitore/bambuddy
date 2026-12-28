@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { render } from '../utils';
 import {
@@ -54,7 +54,6 @@ describe('HMSErrorModal', () => {
   };
 
   afterEach(() => {
-    cleanup();
     vi.clearAllMocks();
   });
 
@@ -62,11 +61,8 @@ describe('HMSErrorModal', () => {
     it('renders the modal title with printer name', () => {
       render(<HMSErrorModal {...defaultProps} />);
       expect(screen.getByText('Errors - Test Printer')).toBeInTheDocument();
-    });
-
-    it('shows error description for known error codes', () => {
-      render(<HMSErrorModal {...defaultProps} />);
       expect(screen.getByText('The task was canceled.')).toBeInTheDocument();
+      expect(screen.getByText('Clear Errors')).toBeInTheDocument();
     });
 
     it('lists a fault without text collapsed instead of hiding it (#2728)', () => {
@@ -74,31 +70,17 @@ describe('HMSErrorModal', () => {
       expect(screen.queryByText('No errors')).not.toBeInTheDocument();
       expect(screen.getByText('Also reported, not counted (1)')).toBeInTheDocument();
       expect(screen.getByText('[FFFF-FFFF]')).toBeInTheDocument();
+      expect(screen.getByText('Clear Errors')).toBeInTheDocument();
     });
 
     it('shows no errors message when errors array is empty', () => {
       render(<HMSErrorModal {...defaultProps} errors={[]} />);
       expect(screen.getByText('No errors')).toBeInTheDocument();
+      expect(screen.queryByText('Clear Errors')).not.toBeInTheDocument();
     });
   });
 
   describe('clear errors button', () => {
-    it('shows clear button when there are known errors', () => {
-      render(<HMSErrorModal {...defaultProps} />);
-      expect(screen.getByText('Clear Errors')).toBeInTheDocument();
-    });
-
-    it('hides clear button when there are no known errors', () => {
-      render(<HMSErrorModal {...defaultProps} errors={[]} />);
-      expect(screen.queryByText('Clear Errors')).not.toBeInTheDocument();
-    });
-
-    it('offers clear when the printer holds only faults without text', () => {
-      // The printer is still holding them, and clearing is how they go away.
-      render(<HMSErrorModal {...defaultProps} errors={[unknownError]} />);
-      expect(screen.getByText('Clear Errors')).toBeInTheDocument();
-    });
-
     it('disables clear button when user lacks permission', () => {
       const noPermission = vi.fn().mockReturnValue(false) as unknown as (permission: 'printers:control') => boolean;
       render(<HMSErrorModal {...defaultProps} hasPermission={noPermission} />);
@@ -229,26 +211,19 @@ describe('HMSErrorModal', () => {
       expect(filterKnownHMSErrors([verifyFailedError])).toHaveLength(1);
     });
 
-    it('shows the remedy, not just the fault', () => {
-      render(<HMSErrorModal {...defaultProps} errors={[verifyFailedError]} />);
-      expect(screen.getByText(/Enable Developer Mode on the printer/i)).toBeInTheDocument();
-    });
-
     it('displays the code the printer screen shows, not the truncated form', () => {
       render(<HMSErrorModal {...defaultProps} errors={[verifyFailedError]} />);
       expect(screen.getByText('[0500-0500-0001-0007]')).toBeInTheDocument();
       expect(screen.queryByText('[0500-0007]')).not.toBeInTheDocument();
+      expect(screen.getByText(/Enable Developer Mode on the printer/i)).toBeInTheDocument();
     });
 
     it('leaves short-code errors on the two-group display', () => {
       render(<HMSErrorModal {...defaultProps} errors={[knownError]} />);
       expect(screen.getByText('[0300-400C]')).toBeInTheDocument();
-    });
-
-    it('does not add the remedy line to other errors', () => {
-      render(<HMSErrorModal {...defaultProps} errors={[knownError]} />);
       expect(screen.queryByText(/Enable Developer Mode/i)).not.toBeInTheDocument();
     });
+
   });
 
   describe('severity is Bambu\'s alert level (#2728)', () => {

@@ -77,15 +77,12 @@ async def _find(ctx, scheduler, *, exclude=frozenset(), short=None, **kwargs):
 
 
 class TestMatcher:
-    @pytest.mark.asyncio
     async def test_takes_the_printer_with_the_fewest_hours(self, farm):
         assert await _find(farm, PrintScheduler()) == (3, None)
 
-    @pytest.mark.asyncio
     async def test_a_busy_least_worn_printer_passes_the_job_to_the_next(self, farm):
         assert await _find(farm, PrintScheduler(), exclude={3}) == (2, None)
 
-    @pytest.mark.asyncio
     async def test_counts_the_baseline_offset_like_maintenance(self):
         """A second-hand machine entered with its real hours is not "new"."""
         engine, ctx = await _db({1: (10 * HOUR, 0.0), 2: (0, 500.0)})
@@ -94,7 +91,6 @@ class TestMatcher:
         finally:
             await engine.dispose()
 
-    @pytest.mark.asyncio
     async def test_printers_still_at_zero_go_by_id(self):
         engine, ctx = await _db({3: (0, 0.0), 1: (0, 0.0), 2: (0, 0.0)})
         try:
@@ -102,15 +98,12 @@ class TestMatcher:
         finally:
             await engine.dispose()
 
-    @pytest.mark.asyncio
     async def test_a_short_printer_is_passed_over_for_the_next_least_worn(self, farm):
         assert await _find(farm, PrintScheduler(), short={3}) == (2, None)
 
-    @pytest.mark.asyncio
     async def test_every_printer_short_holds_the_job_on_the_least_worn(self, farm):
         assert await _find(farm, PrintScheduler(), short={1, 2, 3}) == (3, None)
 
-    @pytest.mark.asyncio
     async def test_more_preferred_colours_still_beat_fewer_hours(self, farm):
         scheduler = PrintScheduler()
         matches = {1: 2, 2: 1, 3: 1}
@@ -118,7 +111,6 @@ class TestMatcher:
             result = await _find(farm, scheduler, filament_overrides=[{"type": "PLA", "color": "#000000"}])
         assert result == (1, None)
 
-    @pytest.mark.asyncio
     async def test_equal_preferred_colours_go_to_the_fewest_hours(self, farm):
         scheduler = PrintScheduler()
         matches = {1: 1, 2: 2, 3: 2}
@@ -128,7 +120,6 @@ class TestMatcher:
 
 
 class TestQueuePass:
-    @pytest.mark.asyncio
     async def test_jobs_spread_over_the_least_worn_printers(self, farm):
         """Two "any X1C" jobs, three idle X1Cs: the two least worn take them."""
         ids = []
@@ -186,7 +177,6 @@ class TestQueuePass:
 
 
 class TestWake:
-    @pytest.mark.asyncio
     async def test_powers_on_the_least_worn_offline_printer(self, farm):
         scheduler = PrintScheduler()
         plug = SimpleNamespace(id=1, auto_on=True, enabled=True, controls_printer_power=True)

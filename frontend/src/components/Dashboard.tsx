@@ -100,7 +100,6 @@ function SortableWidget({
         isDragging ? 'ring-2 ring-bambu-green shadow-lg' : ''
       }`}
     >
-      {/* Widget Header */}
       <div className="dashboard-widget-head flex items-center justify-between px-4 py-3 border-b border-bambu-dark-tertiary bg-bambu-dark/30">
         <div className="flex items-center gap-2">
           <button
@@ -137,7 +136,6 @@ function SortableWidget({
           </button>
         </div>
       </div>
-      {/* Widget Content */}
       <div className="dashboard-widget-body p-4">
         {typeof component === 'function' ? component(size) : component}
       </div>
@@ -147,7 +145,6 @@ function SortableWidget({
 
 export function Dashboard({ widgets, storageKey, columns = 4, stackBelow, hideControls = false, onResetLayout, renderControls }: DashboardProps) {
   const { t } = useTranslation();
-  // Build default sizes from widget definitions
   const getDefaultSizes = () => {
     const sizes: Record<string, 1 | 2 | 4> = {};
     widgets.forEach((w) => {
@@ -157,7 +154,6 @@ export function Dashboard({ widgets, storageKey, columns = 4, stackBelow, hideCo
   };
 
   const [layout, setLayout] = useState<LayoutState>(() => {
-    // Load saved layout from localStorage
     const saved = localStorage.getItem(storageKey);
     if (saved) {
       try {
@@ -179,7 +175,6 @@ export function Dashboard({ widgets, storageKey, columns = 4, stackBelow, hideCo
         // Invalid JSON, use default
       }
     }
-    // Default layout: all widgets visible in original order
     return {
       order: widgets.map((w) => w.id),
       hidden: widgets.filter((w) => w.defaultVisible === false).map((w) => w.id),
@@ -197,17 +192,16 @@ export function Dashboard({ widgets, storageKey, columns = 4, stackBelow, hideCo
       setIsStacked(event.matches);
     };
     handleChange(mediaQuery);
-    const onChange = (event: MediaQueryListEvent) => handleChange(event);
     if (mediaQuery.addEventListener) {
-      mediaQuery.addEventListener('change', onChange);
+      mediaQuery.addEventListener('change', handleChange);
     } else {
-      mediaQuery.addListener(onChange);
+      mediaQuery.addListener(handleChange);
     }
     return () => {
       if (mediaQuery.removeEventListener) {
-        mediaQuery.removeEventListener('change', onChange);
+        mediaQuery.removeEventListener('change', handleChange);
       } else {
-        mediaQuery.removeListener(onChange);
+        mediaQuery.removeListener(handleChange);
       }
     };
   }, [stackBelow]);
@@ -221,7 +215,6 @@ export function Dashboard({ widgets, storageKey, columns = 4, stackBelow, hideCo
     return () => window.removeEventListener('toggle-hidden-panel', handleToggle);
   }, []);
 
-  // Save layout to localStorage whenever it changes
   useEffect(() => {
     localStorage.setItem(storageKey, JSON.stringify(layout));
   }, [layout, storageKey]);
@@ -276,7 +269,6 @@ export function Dashboard({ widgets, storageKey, columns = 4, stackBelow, hideCo
   const toggleSize = (id: string) => {
     setLayout((prev) => {
       const currentSize = prev.sizes[id] || 4;
-      // Cycle: 1 → 2 → 4 → 1
       const nextSize = currentSize === 1 ? 2 : currentSize === 2 ? 4 : 1;
       return {
         ...prev,
@@ -298,7 +290,6 @@ export function Dashboard({ widgets, storageKey, columns = 4, stackBelow, hideCo
     onResetLayout?.();
   };
 
-  // Get ordered widgets
   const orderedWidgets = layout.order
     .map((id) => widgets.find((w) => w.id === id))
     .filter(Boolean) as DashboardWidget[];
@@ -306,7 +297,6 @@ export function Dashboard({ widgets, storageKey, columns = 4, stackBelow, hideCo
   const visibleWidgets = orderedWidgets.filter((w) => !layout.hidden.includes(w.id));
   const hiddenWidgets = orderedWidgets.filter((w) => layout.hidden.includes(w.id));
 
-  // Render external controls if provided
   const externalControls = renderControls?.({
     hiddenCount: hiddenWidgets.length,
     showHiddenPanel,
@@ -339,7 +329,6 @@ export function Dashboard({ widgets, storageKey, columns = 4, stackBelow, hideCo
         </div>
       )}
 
-      {/* Hidden Widgets Panel */}
       {showHiddenPanel && hiddenWidgets.length > 0 && (
         <div className="p-4 bg-bambu-dark rounded-xl border border-bambu-dark-tertiary">
           <p className="text-sm text-bambu-gray mb-3">{t('dashboard.hiddenWidgetsClickToShow')}</p>
@@ -358,7 +347,6 @@ export function Dashboard({ widgets, storageKey, columns = 4, stackBelow, hideCo
         </div>
       )}
 
-      {/* Draggable Widgets Grid */}
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}

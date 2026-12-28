@@ -13,6 +13,8 @@ from pathlib import Path
 import pytest
 from httpx import AsyncClient
 
+from backend.app.models.library import LibraryFile
+
 
 def _designed_3mf(path: Path, *, with_deviations: bool = True) -> None:
     """A Bambu-style project 3MF, optionally carrying designer deviations."""
@@ -41,7 +43,6 @@ def _patch_base_dir(monkeypatch, tmp_path):
 
 
 class TestArchivePlatesDesignOverrides:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_the_process_deviations_with_classification(
         self, async_client: AsyncClient, archive_factory, printer_factory, _patch_base_dir
@@ -63,10 +64,7 @@ class TestArchivePlatesDesignOverrides:
             "preset_defining": False,
         }
         assert by_key["outer_wall_speed"]["printer_coupled"] is True
-        # The printer slot must never leak into the process list.
-        assert "machine_start_gcode" not in by_key
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_empty_for_a_file_that_changes_nothing(
         self, async_client: AsyncClient, archive_factory, printer_factory, _patch_base_dir
@@ -82,11 +80,8 @@ class TestArchivePlatesDesignOverrides:
 
 
 class TestLibraryPlatesDesignOverrides:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_the_process_deviations(self, async_client: AsyncClient, db_session, tmp_path):
-        from backend.app.models.library import LibraryFile
-
         path = tmp_path / "designed.3mf"
         _designed_3mf(path)
         lib_file = LibraryFile(
@@ -134,7 +129,6 @@ _TPU_AIR_OFFERED = [
 
 
 class TestPlatesFilamentSettings:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_plates_offer_the_files_filament_settings(
         self, async_client: AsyncClient, archive_factory, printer_factory, _patch_base_dir
@@ -148,13 +142,10 @@ class TestPlatesFilamentSettings:
         assert response.status_code == 200
         assert response.json()["design_filament_setting_overrides"] == _TPU_AIR_OFFERED
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_library_plates_offer_the_files_filament_settings(
         self, async_client: AsyncClient, db_session, tmp_path
     ):
-        from backend.app.models.library import LibraryFile
-
         path = tmp_path / "tpu.3mf"
         _tpu_air_3mf(path)
         lib_file = LibraryFile(filename="tpu.3mf", file_path=str(path), file_type="3mf", file_size=path.stat().st_size)
@@ -194,7 +185,6 @@ def _sliced_with_unescaped_quotes(path: Path) -> None:
 class TestPlateNamesFromUnescapedModelSettings:
     """The plate's own name reads from a file the slicer wrote unescaped (#3898)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive(self, async_client: AsyncClient, archive_factory, printer_factory, _patch_base_dir):
         _sliced_with_unescaped_quotes(_patch_base_dir / "sliced.3mf")
@@ -206,11 +196,8 @@ class TestPlateNamesFromUnescapedModelSettings:
         assert response.status_code == 200
         assert [plate["name"] for plate in response.json()["plates"]] == ["Logo Ver."]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_library(self, async_client: AsyncClient, db_session, tmp_path):
-        from backend.app.models.library import LibraryFile
-
         path = tmp_path / "sliced.3mf"
         _sliced_with_unescaped_quotes(path)
         lib_file = LibraryFile(

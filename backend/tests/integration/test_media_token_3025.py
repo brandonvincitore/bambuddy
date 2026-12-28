@@ -180,8 +180,6 @@ class TestTheUserWhoCouldNotSeeTheirOwnThumbnails:
 
 
 class TestTheBoundaryBetweenTheTwoTokens:
-    """Neither token is accepted where the other belongs."""
-
     async def test_a_camera_stream_token_is_refused_on_a_media_route(self, async_client: AsyncClient, db_session):
         """The inverse of verify_camwall_token's rule. A camera-stream token is
         anonymous, so honouring it here would reinstate the unowned read."""

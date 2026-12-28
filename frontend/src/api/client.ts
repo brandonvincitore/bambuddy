@@ -1,7 +1,7 @@
 import { workshopPageSize, type AttemptFeedback, type MakeRequest, type RequestAction, type WorkshopModel } from './workshop';
 import type { KProfileWriteResult } from '../utils/kprofileWrite';
 import type { BambuCatalogColor } from '../utils/colors';
-import type { ArchivePlatesResponse, LibraryFilePlatesResponse, MixedFilament } from '../types/plates';
+import type { ArchivePlatesResponse, BuildVolume, LibraryFilePlatesResponse, MixedFilament, PlateFilament, PlateMetadata } from '../types/plates';
 import { batched, byField, byId } from './batch';
 
 const API_BASE = '/api/v1';
@@ -180,7 +180,8 @@ async function request<T>(
   options: RequestInit = {}
 ): Promise<T> {
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+    // Let the browser include the multipart boundary for file uploads.
+    ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
     ...options.headers as Record<string, string>,
   };
 
@@ -265,9 +266,64 @@ async function request<T>(
   return await response.json();
 }
 
-/** Upload a CSV to the spool import endpoint (#1576). Multipart, so it bypasses
- *  `request<T>()` (which sends JSON): the browser must set the form-data
- *  boundary itself. `dryRun` toggles preview-only vs. real import. */
+// These file endpoints use the browser's default fetch options and plain errors.
+async function fetchFileResponse(endpoint: string, upload?: FormData): Promise<Response> {
+  const headers: Record<string, string> = {};
+  if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+  const response = await fetch(`${API_BASE}${endpoint}`, {
+    headers,
+    ...(upload ? { method: 'POST', body: upload } : {}),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.detail || `HTTP ${response.status}`);
+  }
+  return response;
+}
+
+async function postMultipart<T>(endpoint: string, body: FormData): Promise<T> {
+  return (await fetchFileResponse(endpoint, body)).json();
+}
+
+function fileForm(file: File): FormData {
+  const form = new FormData();
+  form.append('file', file);
+  return form;
+}
+
+async function postFile<T>(endpoint: string, file: File): Promise<T> {
+  return postMultipart<T>(endpoint, fileForm(file));
+}
+
+// Archive and statistics exports historically read only the basic filename parameter.
+function parseArchiveExportFilename(header: string | null): string | null {
+  return header?.match(/filename="?([^"]+)"?/)?.[1] ?? null;
+}
+
+async function fetchDownload(
+  endpoint: string,
+  fallbackFilename: string,
+  parseFilename = parseContentDispositionFilename,
+): Promise<{ blob: Blob; filename: string }> {
+  const response = await fetchFileResponse(endpoint);
+  const filename = parseFilename(response.headers.get('Content-Disposition')) || fallbackFilename;
+  const blob = await response.blob();
+  return { blob, filename };
+}
+
+async function downloadFile(endpoint: string, fallbackFilename: string): Promise<void> {
+  const { blob, filename } = await fetchDownload(endpoint, fallbackFilename);
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.URL.revokeObjectURL(url);
+}
+
+/** Upload a CSV to the spool import endpoint (#1576). `dryRun` previews the import. */
 async function uploadSpoolsCsv<T>(file: File, dryRun: boolean): Promise<T> {
   const form = new FormData();
   form.append('file', file);
@@ -1020,14 +1076,6 @@ export interface PlateDetectionResult {
   roi?: PlateDetectionROI;
 }
 
-export interface PlateDetectionStatus {
-  available: boolean;
-  calibrated: boolean;
-  reference_count: number;
-  max_references: number;
-  message: string;
-}
-
 export interface CalibrationResult {
   success: boolean;
   message: string;
@@ -1165,24 +1213,13 @@ export interface Archive {
   total_wear_cost?: number | null;
 }
 
-export interface ArchiveSlim {
-  printer_id: number | null;
-  print_name: string | null;
-  print_time_seconds: number | null;
-  actual_time_seconds: number | null;
-  filament_used_grams: number | null;
-  filament_type: string | null;
-  filament_color: string | null;
-  status: string;
-  started_at: string | null;
-  completed_at: string | null;
-  cost: number | null;
-  energy_kwh: number | null;
-  energy_cost: number | null;
-  wear_cost: number | null;  // Printer wear (#694)
-  quantity: number;
-  created_at: string;
-}
+export type ArchiveSlim = Pick<
+  Archive,
+  | 'printer_id' | 'print_name' | 'status' | 'quantity'
+  | 'print_time_seconds' | 'actual_time_seconds' | 'started_at' | 'completed_at' | 'created_at'
+  | 'filament_used_grams' | 'filament_type' | 'filament_color'
+  | 'cost' | 'energy_kwh' | 'energy_cost' | 'wear_cost'
+>;
 
 export interface PrintLogEntry {
   id: number;
@@ -1300,6 +1337,36 @@ function addDayZone(params: URLSearchParams): void {
   } catch {
     // No Intl zone: the server's TZ applies.
   }
+}
+
+function addDateRange(params: URLSearchParams, dateFrom?: string, dateTo?: string): void {
+  if (dateFrom) params.set('date_from', dateFrom);
+  if (dateTo) params.set('date_to', dateTo);
+  addDayZone(params);
+}
+
+interface FilamentRequirements {
+  filename: string;
+  filaments: PlateFilament[];
+  /** The plate's mixed filaments, never part of `filaments` (#3901). */
+  mixed_filaments?: MixedFilament[];
+  /** The project has a variable layer height profile (#3919). */
+  variable_layer_height?: boolean;
+}
+
+function filamentRequirementsQuery(
+  plateId?: number,
+  requestId?: string,
+  /** Slicing needs one entry per project slot to keep filament choices bound
+   * to the right slot (#2712). Print-time AMS matching uses only used slots. */
+  fullSlots?: boolean,
+): string {
+  const params = new URLSearchParams();
+  if (plateId !== undefined) params.set('plate_id', String(plateId));
+  if (requestId) params.set('request_id', requestId);
+  if (fullSlots) params.set('full_slots', 'true');
+  const query = params.toString();
+  return query ? `?${query}` : '';
 }
 
 export interface BulkUploadResult {
@@ -1541,16 +1608,9 @@ export interface BOMItemCreate {
   remarks?: string;
 }
 
-export interface BOMItemUpdate {
-  name?: string;
-  quantity_needed?: number;
+export type BOMItemUpdate = Partial<BOMItemCreate> & {
   quantity_acquired?: number;
-  unit_price?: number;
-  sourcing_url?: string;
-  archive_id?: number;
-  stl_filename?: string;
-  remarks?: string;
-}
+};
 
 // Project Export/Import Types
 export interface BOMItemExport {
@@ -1981,16 +2041,16 @@ export interface CloudLoginResponse {
   reason?: 'captcha' | string | null;
 }
 
-// Orca Cloud types — paste-flow PKCE handshake against auth.orcaslicer.com.
-// See backend/app/services/orca_cloud.py for the deep dive on why this
-// flow is paste-based rather than callback-based.
-export interface OrcaDeviceStartResponse {
+// Device-code login for Orca Cloud and 3D Filament Profiles.
+interface DeviceStartResponse {
   user_code: string;
   verification_uri: string;
   verification_uri_complete: string;
   interval: number;
   expires_in: number;
 }
+
+export type OrcaDeviceStartResponse = DeviceStartResponse;
 
 export type OrcaDevicePollStatus =
   | 'authorization_pending'
@@ -2008,13 +2068,7 @@ export interface OrcaDevicePollResponse {
 
 // 3D Filament Profiles (#2981): device-flow connection, filament lookup and
 // the 3DFP filament a spool is linked to.
-export interface ThreeDfpDeviceStartResponse {
-  user_code: string;
-  verification_uri: string;
-  verification_uri_complete: string;
-  interval: number;
-  expires_in: number;
-}
+export type ThreeDfpDeviceStartResponse = DeviceStartResponse;
 
 export type ThreeDfpDevicePollStatus = OrcaDevicePollStatus;
 
@@ -2069,15 +2123,7 @@ export interface OrcaAuthStatusResponse {
 // so the frontend can use the same visual components for both surfaces (cards,
 // grouped sections, filter bar). Backend handles the source-specific
 // transformation in routes/orca_cloud.py::_orca_to_setting.
-export interface OrcaProfileMeta {
-  setting_id: string;
-  name: string;
-  type: string;
-  version: string | null;
-  user_id: string | null;
-  updated_time: string | null;
-  is_custom: boolean;
-}
+export type OrcaProfileMeta = Omit<SlicerSetting, 'filament_id'>;
 
 export interface OrcaProfileListResponse {
   filament: OrcaProfileMeta[];
@@ -2222,6 +2268,15 @@ export interface StorageLocation {
   updated_at: string;
 }
 
+interface ColorCatalogEntryInput {
+  manufacturer: string;
+  color_name: string;
+  hex_color: string;
+  material: string | null;
+  extra_colors?: string | null;
+  effect_type?: string | null;
+}
+
 export interface ColorCatalogEntry {
   id: number;
   manufacturer: string;
@@ -2279,13 +2334,6 @@ export interface BuiltinFilament {
   name: string;
 }
 
-// Slice request/response — POST /library/files/{id}/slice and /archives/{id}/slice
-//
-// Two preset shapes are accepted per slot:
-//   - Legacy bare integer ids (`*_preset_id`) — pre-cloud-tier clients.
-//   - Source-aware refs (`*_preset: PresetRef`) — new SliceModal that picks
-//     across cloud / local / standard tiers. Source-aware refs win when both
-//     are present in the same payload.
 export type PresetSource = 'orca_cloud' | 'cloud' | 'local' | 'standard';
 export interface PresetRef {
   source: PresetSource;
@@ -2319,9 +2367,6 @@ export interface SliceRequest {
   // Bambu Studio mixed filaments (#3919): per-mix shares or gradient range and
   // the mix's new color, written into the copy sent to the slicer only.
   mixed_edits?: Array<{ slot_id: number; ratios?: number[]; gradient_range?: [number, number]; color: string }>;
-  printer_preset_id?: number;
-  process_preset_id?: number;
-  filament_preset_id?: number;
   printer_preset?: PresetRef;
   process_preset?: PresetRef;
   filament_preset?: PresetRef;
@@ -2480,10 +2525,15 @@ export interface UnifiedPresetsResponse {
   stock_aliases?: Record<string, PresetRef>;
 }
 
-// Slicer Pipelines (#1425) — named bundles of preset slots the SliceModal
-// can apply in one click. PR A surfaces only the bundle; target_* and
-// fanout_strategy round-trip from the backend but the UI doesn't yet expose
-// them (they come alive in PR B / PR C).
+type PipelineSource = { kind: 'libraryFile'; id: number } | { kind: 'archive'; id: number };
+
+function pipelineSourcePayload(source: PipelineSource) {
+  return source.kind === 'libraryFile'
+    ? { source_library_file_id: source.id }
+    : { source_archive_id: source.id };
+}
+
+// Slicer Pipelines (#1425) — named bundles of settings the SliceModal can apply in one click.
 export interface SlicerPipeline {
   id: number;
   name: string;
@@ -2513,8 +2563,7 @@ export interface SlicerPipelineCreateRequest {
 }
 export type SlicerPipelineUpdateRequest = Partial<SlicerPipelineCreateRequest> & {
   target_kind?: 'specific_printer' | 'printer_class';
-  // ``target_printer_id: 0`` means "clear the target" — the backend maps that
-  // to null. Use null in TypeScript for the same intent.
+  // Send 0 to clear the target. Omission and null leave the current target in place.
   target_printer_id?: number | null;
   target_model_class?: string | null;
   fanout_strategy?: 'max_parallel' | 'fill_one_first' | 'round_robin';
@@ -2617,13 +2666,16 @@ export interface PipelineRunListResponse {
   total: number;
 }
 
-export interface SliceResponse {
-  library_file_id: number;
+interface SliceResult {
   name: string;
   print_time_seconds: number;
   filament_used_g: number;
   filament_used_mm: number;
   used_embedded_settings: boolean;
+}
+
+export interface SliceResponse extends SliceResult {
+  library_file_id: number;
   /** Why the result could not be written to the external folder the source
    * lives in, and so went to managed storage instead. Null on every normal
    * slice. Surfaced to the user — a file filed somewhere they aren't looking
@@ -2631,13 +2683,8 @@ export interface SliceResponse {
   external_write_fallback?: string | null;
 }
 
-export interface SliceArchiveResponse {
+export interface SliceArchiveResponse extends SliceResult {
   archive_id: number;
-  name: string;
-  print_time_seconds: number;
-  filament_used_g: number;
-  filament_used_mm: number;
-  used_embedded_settings: boolean;
 }
 
 // Background slice-job lifecycle. POST /slice returns 202 + this shape;
@@ -2706,10 +2753,6 @@ export interface LocalPreset {
   updated_at: string;
 }
 
-export interface LocalPresetDetail extends LocalPreset {
-  setting: Record<string, unknown>;
-}
-
 export interface LocalPresetsResponse {
   filament: LocalPreset[];
   printer: LocalPreset[];
@@ -2745,14 +2788,6 @@ export interface FieldDefinitionsResponse {
   version: string;
   description: string;
   fields: FieldDefinition[];
-}
-
-export interface CloudDevice {
-  dev_id: string;
-  name: string;
-  dev_model_name: string | null;
-  dev_product_name: string | null;
-  online: boolean;
 }
 
 // Smart Plug types
@@ -2921,80 +2956,7 @@ export interface SmartPlugCreate {
   show_on_printer_card?: boolean;
 }
 
-export interface SmartPlugUpdate {
-  name?: string;
-  plug_type?: 'tasmota' | 'homeassistant' | 'mqtt' | 'rest';
-  ip_address?: string | null;
-  ha_entity_id?: string | null;
-  // Home Assistant energy sensor entities (optional)
-  ha_power_entity?: string | null;
-  ha_energy_today_entity?: string | null;
-  ha_energy_total_entity?: string | null;
-  // MQTT fields (legacy)
-  mqtt_topic?: string | null;
-  mqtt_multiplier?: number;
-  // MQTT power fields
-  mqtt_power_topic?: string | null;
-  mqtt_power_path?: string | null;
-  mqtt_power_multiplier?: number;
-  // MQTT energy fields
-  mqtt_energy_topic?: string | null;
-  mqtt_energy_path?: string | null;
-  mqtt_energy_multiplier?: number;
-  mqtt_energy_total_path?: string | null;
-  mqtt_energy_total_multiplier?: number;
-  // MQTT state fields
-  mqtt_state_topic?: string | null;
-  mqtt_state_path?: string | null;
-  mqtt_state_on_value?: string | null;
-  // REST fields
-  rest_on_url?: string | null;
-  rest_on_body?: string | null;
-  rest_off_url?: string | null;
-  rest_off_body?: string | null;
-  rest_method?: string | null;
-  rest_headers?: string | null;
-  rest_status_url?: string | null;
-  rest_status_path?: string | null;
-  rest_status_on_value?: string | null;
-  rest_power_url?: string | null;
-  rest_power_path?: string | null;
-  rest_power_multiplier?: number;
-  rest_energy_url?: string | null;
-  rest_energy_path?: string | null;
-  rest_energy_multiplier?: number;
-  rest_energy_total_path?: string | null;
-  rest_energy_total_multiplier?: number;
-  printer_id?: number | null;
-  // #2629
-  controls_printer_power?: boolean;
-  enabled?: boolean;
-  auto_on?: boolean;
-  auto_off?: boolean;
-  auto_off_persistent?: boolean;
-  off_delay_mode?: 'time' | 'temperature';
-  off_delay_minutes?: number;
-  off_temp_threshold?: number;
-  // #3464
-  off_temp_source?: SmartPlugTempSource;
-  off_bed_temp_threshold?: number;
-  // #1349
-  auto_off_after_drying?: boolean;
-  off_delay_after_drying_minutes?: number;
-  username?: string | null;
-  password?: string | null;
-  // Power alerts
-  power_alert_enabled?: boolean;
-  power_alert_high?: number | null;
-  power_alert_low?: number | null;
-  // Schedule
-  schedule_enabled?: boolean;
-  schedule_on_time?: string | null;
-  schedule_off_time?: string | null;
-  // Visibility options
-  show_in_switchbar?: boolean;
-  show_on_printer_card?: boolean;
-}
+export type SmartPlugUpdate = Partial<SmartPlugCreate>;
 
 // Home Assistant entity for smart plug selection
 export interface HAEntity {
@@ -3018,24 +2980,25 @@ export interface HATestConnectionResult {
   error: string | null;
 }
 
-// A Home Assistant entity bound to a printer for display on its card (#1148, #448).
-// Read-only: unlike a SmartPlug there is nothing here to switch.
-export interface PrinterHASensor {
-  id: number;
-  printer_id: number;
+interface HASensorIdentity {
   name: string;
   entity_id: string;
   kind: 'binary' | 'numeric';
+}
+
+interface HASensorDetails extends HASensorIdentity {
+  id: number;
   device_class: string | null;  // HA's own class: "door", "temperature", ...
   unit: string | null;  // numeric sensors only
+}
+
+interface HASensorConfig extends HASensorDetails {
   // What counts as needing attention. Binary sensors use alert_state, numeric
   // ones the thresholds; all null means the sensor is display-only.
   alert_state: 'on' | 'off' | null;
   alert_above: number | null;
   alert_below: number | null;
-  block_print: boolean;  // hold the printer's queue while alerting
   notify_on_alert: boolean;
-  show_on_printer_card: boolean;
   sort_order: number;
   last_state: string | null;
   last_changed: string | null;
@@ -3044,91 +3007,58 @@ export interface PrinterHASensor {
   updated_at: string;
 }
 
-export interface PrinterHASensorReading {
-  id: number;
-  name: string;
-  entity_id: string;
-  kind: 'binary' | 'numeric';
-  device_class: string | null;
-  unit: string | null;
+interface HASensorReading extends HASensorDetails {
   state: string | null;  // null when unreadable or not yet polled
   value: number | null;  // numeric sensors only
   alerting: boolean;
-  block_print: boolean;
   reachable: boolean;
   last_changed: string | null;
 }
 
-export interface PrinterHASensorCreate {
-  printer_id: number;
-  name: string;
-  entity_id: string;
-  kind: 'binary' | 'numeric';
+interface HASensorCreate extends HASensorIdentity {
   device_class?: string | null;
   unit?: string | null;
   alert_state?: 'on' | 'off' | null;
   alert_above?: number | null;
   alert_below?: number | null;
-  block_print?: boolean;
   notify_on_alert?: boolean;
-  show_on_printer_card?: boolean;
   sort_order?: number;
+}
+
+// A read-only Home Assistant entity shown on a printer card (#1148, #448).
+export interface PrinterHASensor extends HASensorConfig {
+  printer_id: number;
+  block_print: boolean;  // hold the printer's queue while alerting
+  show_on_printer_card: boolean;
+}
+
+export interface PrinterHASensorReading extends HASensorReading {
+  block_print: boolean;
+}
+
+export interface PrinterHASensorCreate extends HASensorCreate {
+  printer_id: number;
+  block_print?: boolean;
+  show_on_printer_card?: boolean;
 }
 
 export type PrinterHASensorUpdate = Partial<Omit<PrinterHASensorCreate, 'printer_id'>>;
 
-export interface LocationHASensor {
-  id: number;
+export interface LocationHASensor extends HASensorConfig {
   location_id: number;
-  name: string;
-  entity_id: string;
-  kind: 'binary' | 'numeric';
-  device_class: string | null;
-  unit: string | null;
-  alert_state: 'on' | 'off' | null;
-  alert_above: number | null;
-  alert_below: number | null;
-  notify_on_alert: boolean;
   show_on_card: boolean;
-  sort_order: number;
-  last_state: string | null;
-  last_changed: string | null;
-  last_checked: string | null;
-  created_at: string;
-  updated_at: string;
 }
 
-export interface LocationHASensorReading {
-  id: number;
-  name: string;
-  entity_id: string;
-  kind: 'binary' | 'numeric';
-  device_class: string | null;
-  unit: string | null;
-  state: string | null;
-  value: number | null;
-  alerting: boolean;
-  reachable: boolean;
+export interface LocationHASensorReading extends HASensorReading {
   alert_state: string | null;
   alert_above: number | null;
   alert_below: number | null;
-  last_changed: string | null;
   show_on_card: boolean;
 }
 
-export interface LocationHASensorCreate {
+export interface LocationHASensorCreate extends HASensorCreate {
   location_id: number;
-  name: string;
-  entity_id: string;
-  kind: 'binary' | 'numeric';
-  device_class?: string | null;
-  unit?: string | null;
-  alert_state?: 'on' | 'off' | null;
-  alert_above?: number | null;
-  alert_below?: number | null;
-  notify_on_alert?: boolean;
   show_on_card?: boolean;
-  sort_order?: number;
 }
 
 export type LocationHASensorUpdate = Partial<Omit<LocationHASensorCreate, 'location_id'>>;
@@ -3353,12 +3283,7 @@ export interface PrintBatchPlateTarget {
   sort_order?: number;
 }
 
-export interface PrintBatchPlateProgress {
-  plate_id: number | null;
-  plate_name: string | null;
-  quantity_target: number;
-  dispatched: number;
-  remaining: number;
+interface PrintBatchProgress {
   pending_count: number;
   printing_count: number;
   completed_count: number;
@@ -3370,12 +3295,20 @@ export interface PrintBatchPlateProgress {
   estimated_remaining_cost: number | null;
   filament_used_grams: number | null;
   print_time_seconds: number;
+}
+
+export interface PrintBatchPlateProgress extends PrintBatchProgress {
+  plate_id: number | null;
+  plate_name: string | null;
+  quantity_target: number;
+  dispatched: number;
+  remaining: number;
   /** False when this plate owes runs but has no queue item left to clone
    *  their configuration from, so queueing it could only fail (#2960). */
   can_dispatch: boolean;
 }
 
-export interface PrintBatch {
+export interface PrintBatch extends PrintBatchProgress {
   id: number;
   name: string;
   archive_id: number | null;
@@ -3392,12 +3325,6 @@ export interface PrintBatch {
   /** Set when an integration (e.g. a shop connector) created the batch. */
   external_source: string | null;
   external_ref: string | null;
-  pending_count: number;
-  printing_count: number;
-  completed_count: number;
-  failed_count: number;
-  cancelled_count: number;
-  skipped_count: number;
   /** False for batches created before per-plate targets existed (#342):
    *  they report progress but owe nothing and cannot be dispatched from. */
   has_targets: boolean;
@@ -3405,10 +3332,6 @@ export interface PrintBatch {
   remaining_count: number;
   /** Of remaining_count, how many runs can actually be queued (#2960). */
   dispatchable_count: number;
-  actual_cost: number | null;
-  estimated_remaining_cost: number | null;
-  filament_used_grams: number | null;
-  print_time_seconds: number;
   plates: PrintBatchPlateProgress[];
 }
 
@@ -3435,25 +3358,12 @@ export interface PreparedPrint {
   preview: 'model' | 'image' | 'unknown';
 }
 
-export interface PrintQueueItemCreate {
-  prepared_print_id?: string;
+interface QueuePrintOptions {
   printer_id?: number | null;  // null = unassigned
-  target_model?: string | null;  // Target printer model (mutually exclusive with printer_id)
-  target_location?: string | null;  // Target location filter (only used with target_model)
-  filament_overrides?: Array<{ slot_id: number; type: string; color: string; color_name?: string; tray_info_idx?: string; force_color_match?: boolean }> | null;
-  archive_id?: number | null;
-  library_file_id?: number | null;
   scheduled_time?: string | null;
   require_previous_success?: boolean;
   auto_off_after?: boolean;
   manual_start?: boolean;  // Requires manual trigger to start (staged)
-  insert_at_top?: boolean;  // Insert ahead of other pending items (one queue order across all printers, #3200)
-  insert_position?: number | null;  // 1-indexed insertion position for priority queueing
-  // PrintModal "Print Anyway" on the deficit warning — persisted so the
-  // scheduler doesn't immediately re-flag this item (#1698-followup).
-  skip_filament_check?: boolean;
-  ams_mapping?: number[] | null;  // AMS slot mapping for multi-color prints
-  plate_id?: number | null;  // Plate ID for multi-plate 3MF files
   // Print options
   bed_levelling?: CalibrationMode;
   flow_cali?: CalibrationMode;
@@ -3464,21 +3374,44 @@ export interface PrintQueueItemCreate {
   nozzle_offset_cali?: CalibrationMode;
   // Ask for a post-print outcome verdict when this job completes (#1898)
   confirm_outcome?: boolean;
-  // Omitted on create: taken from the library file, else the archive (#3576)
-  clears_plate?: boolean;
   preheat_override?: 'inherit' | 'on' | 'off';
   preheat_chamber_target_override?: number | null;
   // Auto-print G-code injection
   gcode_injection?: boolean;
   label?: string | null;  // The user's own label, such as an order number (#3847)
+  cost_center_id?: number | null;
+  estimated_cost?: number | null;
+}
+
+interface QueueItemPrintOptions extends QueuePrintOptions {
+  target_model?: string | null;  // Target printer model (mutually exclusive with printer_id)
+  target_location?: string | null;  // Target location filter (only used with target_model)
+  filament_overrides?: Array<{ slot_id: number; type: string; color: string; color_name?: string; tray_info_idx?: string; force_color_match?: boolean }> | null;
+  plate_id?: number | null;  // Plate ID for multi-plate 3MF files
+  /** Which rack position each filament group prints from, on a nozzle-rack
+   *  machine (#1784): `{ [group_id]: 1-based position }`. Re-checked against
+   *  the live rack at dispatch; omit to have the dispatcher assign them. */
+  nozzle_rack_choice?: Record<number, number> | null;
+}
+
+export interface PrintQueueItemCreate extends QueueItemPrintOptions {
+  prepared_print_id?: string;
+  archive_id?: number | null;
+  library_file_id?: number | null;
+  insert_at_top?: boolean;  // Insert ahead of other pending items (one queue order across all printers, #3200)
+  insert_position?: number | null;  // 1-indexed insertion position for priority queueing
+  // PrintModal "Print Anyway" on the deficit warning — persisted so the
+  // scheduler doesn't immediately re-flag this item (#1698-followup).
+  skip_filament_check?: boolean;
+  ams_mapping?: number[] | null;  // AMS slot mapping for multi-color prints
+  // Omitted on create: taken from the library file, else the archive (#3576)
+  clears_plate?: boolean;
   // Batch: create multiple copies (creates a batch if > 1)
   quantity?: number;
   // Existing batch to add this item into (multi-plate auto-batch flow).
   batch_id?: number | null;
   // Project to associate the resulting archive with
   project_id?: number;
-  cost_center_id?: number | null;
-  estimated_cost?: number | null;
   // Delete transient uploaded library file after scheduler creates the archive
   cleanup_library_after_dispatch?: boolean;
   // Cross-model alternatives (#671): several sliced files, one job, whichever
@@ -3486,10 +3419,6 @@ export interface PrintQueueItemCreate {
   // defeats the point) and with archive_id/library_file_id (these ARE the files).
   // Order is priority — index 0 wins when several printers are idle at once.
   variants?: QueueVariantCreate[];
-  /** Which rack position each filament group prints from, on a nozzle-rack
-   *  machine (#1784): `{ [group_id]: 1-based position }`. Re-checked against
-   *  the live rack at dispatch; omit to have the dispatcher assign them. */
-  nozzle_rack_choice?: Record<number, number> | null;
 }
 
 /** One candidate file for a cross-model queue item (#671). */
@@ -3520,16 +3449,6 @@ export interface PrintBatchCreate {
   notes?: string | null;
 }
 
-export interface PrintBatchUpdate {
-  name?: string;
-  status?: 'active' | 'cancelled';
-  /** Replaces the full target set — a plate omitted here is removed. */
-  plates?: PrintBatchPlateTarget[];
-  project_id?: number | null;
-  due_date?: string | null;
-  notes?: string | null;
-}
-
 export interface PrintBatchDispatchRequest {
   plate_id?: number | null;
   only_plate?: boolean;
@@ -3537,71 +3456,19 @@ export interface PrintBatchDispatchRequest {
   limit?: number;
 }
 
-export interface PrintQueueItemUpdate {
-  printer_id?: number | null;  // null = unassign
+export interface PrintQueueItemUpdate extends QueueItemPrintOptions {
   // A deliberate filament substitution in the mapping (#2799); see PrintModal.
   skip_filament_check?: boolean;
-  target_model?: string | null;  // Target printer model (mutually exclusive with printer_id)
-  target_location?: string | null;  // Target location filter (only used with target_model)
-  filament_overrides?: Array<{ slot_id: number; type: string; color: string; color_name?: string; tray_info_idx?: string; force_color_match?: boolean }> | null;
   position?: number;
-  scheduled_time?: string | null;
-  require_previous_success?: boolean;
-  auto_off_after?: boolean;
-  manual_start?: boolean;
   ams_mapping?: number[];
-  plate_id?: number | null;  // Plate ID for multi-plate 3MF files
-  // Print options
-  bed_levelling?: CalibrationMode;
-  flow_cali?: CalibrationMode;
-  vibration_cali?: boolean;
-  layer_inspect?: boolean;
-  timelapse?: boolean;
-  use_ams?: boolean;
-  nozzle_offset_cali?: CalibrationMode;
-  // Ask for a post-print outcome verdict when this job completes (#1898)
-  confirm_outcome?: boolean;
   // Omitted = unchanged (#3576)
   clears_plate?: boolean;
-  preheat_override?: 'inherit' | 'on' | 'off';
-  preheat_chamber_target_override?: number | null;
-  // Auto-print G-code injection
-  gcode_injection?: boolean;
-  label?: string | null;  // The user's own label, such as an order number (#3847)
-  cost_center_id?: number | null;
-  estimated_cost?: number | null;
-  /** Which rack position each filament group prints from, on a nozzle-rack
-   *  machine (#1784): `{ [group_id]: 1-based position }`. Re-checked against
-   *  the live rack at dispatch; omit to have the dispatcher assign them. */
-  nozzle_rack_choice?: Record<number, number> | null;
 }
 
-export interface PrintQueueBulkUpdate {
+export interface PrintQueueBulkUpdate extends QueuePrintOptions {
   item_ids: number[];
-  printer_id?: number | null;
-  scheduled_time?: string | null;
-  require_previous_success?: boolean;
-  auto_off_after?: boolean;
-  manual_start?: boolean;
-  // Print options
-  bed_levelling?: CalibrationMode;
-  flow_cali?: CalibrationMode;
-  vibration_cali?: boolean;
-  layer_inspect?: boolean;
-  timelapse?: boolean;
-  use_ams?: boolean;
-  nozzle_offset_cali?: CalibrationMode;
-  // Ask for a post-print outcome verdict when this job completes (#1898)
-  confirm_outcome?: boolean;
   // Omitted = unchanged (#3576)
   clears_plate?: boolean;
-  preheat_override?: 'inherit' | 'on' | 'off';
-  preheat_chamber_target_override?: number | null;
-  // Auto-print G-code injection
-  gcode_injection?: boolean;
-  label?: string | null;  // The user's own label, such as an order number (#3847)
-  cost_center_id?: number | null;
-  estimated_cost?: number | null;
 }
 
 export interface PrintQueueBulkUpdateResponse {
@@ -3677,11 +3544,6 @@ export interface KProfileDelete {
 export interface KProfilesResponse {
   profiles: KProfile[];
   nozzle_diameter: string;
-}
-
-export interface KProfileNote {
-  setting_id: string;
-  note: string;
 }
 
 export interface KProfileNotesResponse {
@@ -3879,72 +3741,7 @@ export interface NotificationProviderCreate {
   printer_id?: number | null;
 }
 
-export interface NotificationProviderUpdate {
-  name?: string;
-  provider_type?: ProviderType;
-  enabled?: boolean;
-  config?: Record<string, unknown>;
-  attach_photo?: boolean;
-  photo_skip_events?: NotificationPhotoEvent[];
-  // Print lifecycle events
-  on_print_start?: boolean;
-  on_print_complete?: boolean;
-  on_print_failed?: boolean;
-  on_print_stopped?: boolean;
-  on_print_progress?: boolean;
-  on_print_missing_spool_assignment?: boolean;
-  on_billing_charge_failed?: boolean;
-  // Printer status events
-  on_printer_offline?: boolean;
-  on_printer_error?: boolean;
-  on_ai_failure_detection?: boolean;
-  on_filament_low?: boolean;
-  on_maintenance_due?: boolean;
-  // AMS environmental alarms (regular AMS)
-  on_ams_humidity_high?: boolean;
-  on_ams_temperature_high?: boolean;
-  on_ams_drying_complete?: boolean;
-  on_ams_drying_suspended?: boolean;
-  // AMS-HT environmental alarms
-  on_ams_ht_humidity_high?: boolean;
-  on_ams_ht_temperature_high?: boolean;
-  // Build plate detection
-  on_plate_not_empty?: boolean;
-  on_plate_clear_required?: boolean;
-  on_plate_changer_empty?: boolean;
-  // Post-print outcome confirmation (#1898)
-  on_print_confirm_request?: boolean;
-  on_filament_out_of_stock?: boolean;
-  telegram_verdict_mode?: TelegramVerdictMode;
-  // Bed cooled
-  on_bed_cooled?: boolean;
-  on_ha_sensor_alert?: boolean;
-  on_location_ha_sensor_alert?: boolean;
-  // First layer complete
-  on_first_layer_complete?: boolean;
-  on_print_pause_upcoming?: boolean;
-  on_app_message?: boolean;
-  // Inventory stock alerts
-  on_stock_reorder_alert?: boolean;
-  on_stock_break_alert?: boolean;
-  // Print queue events
-  on_queue_job_added?: boolean;
-  on_queue_job_assigned?: boolean;
-  on_queue_job_started?: boolean;
-  on_queue_job_waiting?: boolean;
-  on_queue_job_skipped?: boolean;
-  on_queue_job_failed?: boolean;
-  on_queue_completed?: boolean;
-  // Quiet hours
-  quiet_hours_enabled?: boolean;
-  quiet_hours_start?: string | null;
-  quiet_hours_end?: string | null;
-  // Daily digest
-  daily_digest_enabled?: boolean;
-  daily_digest_time?: string | null;
-  // Printer filter
-  printer_id?: number | null;
-}
+export type NotificationProviderUpdate = Partial<NotificationProviderCreate>;
 
 // GitHub Backup types
 export type ScheduleType = 'hourly' | 'daily' | 'weekly';
@@ -4021,8 +3818,7 @@ export interface GitHubBackupStatus {
   next_scheduled_run: string | null;
 }
 
-// Restore from a Git backup (#2656). Cloud profiles are absent deliberately —
-// the backup collector never writes them, so there is nothing to restore.
+// Restore from a Git backup (#2656). Cloud profiles cannot be restored.
 export type RestoreCategory = 'kprofiles' | 'settings' | 'spools' | 'archives';
 
 export interface GitHubCommitInfo {
@@ -4075,8 +3871,7 @@ export interface GitHubRestoreRequest {
 /**
  * One tally note, as a translation code plus its parameters (#2656).
  *
- * Same contract as {@link LocalBackupPathCheck} one card down: the server picks
- * the code and supplies typed params, and the client renders
+ * The server picks the code and supplies typed params, and the client renders
  * ``t(`backup.restoreFromGit.notes.${code}`, { ...params, defaultValue: message })``.
  * A code the client does not know yet falls back to the English `message`
  * rather than showing the raw key.
@@ -4261,56 +4056,6 @@ export interface NotificationTestRequest {
 export interface NotificationTestResponse {
   success: boolean;
   message: string;
-}
-
-// Provider-specific config types for reference
-export interface CallMeBotConfig {
-  phone: string;
-  apikey: string;
-}
-
-export interface NtfyConfig {
-  server?: string;
-  topic: string;
-  auth_token?: string | null;
-}
-
-export interface PushoverConfig {
-  user_key: string;
-  app_token: string;
-  priority?: number;
-}
-
-export interface NotifyConfig {
-  device_id: string;
-  token: string;
-  icon_url?: string;
-  group_type?: string;
-  live_activities?: boolean;
-  lock_screen_widgets?: boolean;
-  live_activity_privacy?: boolean;
-  live_activity_stage?: boolean;
-  live_activity_style?: 'bar' | 'segments' | 'none';
-  live_activity_metrics?: ('progress' | 'eta' | 'layers' | 'nozzle' | 'bed' | 'chamber')[];
-  live_activity_button_url?: string;
-  live_activity_symbol?: string;
-  live_activity_tint?: string;
-  time_sensitive?: boolean;
-}
-
-export interface TelegramConfig {
-  bot_token: string;
-  chat_id: string;
-}
-
-export interface EmailConfig {
-  smtp_server: string;
-  smtp_port?: number;
-  username: string;
-  password: string;
-  from_email: string;
-  to_email: string;
-  use_tls?: boolean;
 }
 
 // Notification Template types
@@ -4984,24 +4729,23 @@ export interface SpoolAssignment {
   printer_model?: string | null;  // names a rack printer's external inputs "Ext-n" (utils/trayIds)
 }
 
-export interface FilamentSkuSettings {
-  id: number;
+interface FilamentSku {
   material: string;
   subtype: string | null;
   brand: string | null;
   color_name: string | null;
+}
+
+export interface FilamentSkuSettings extends FilamentSku {
+  id: number;
   lead_time_days: number;
   safety_margin_value: number;
   safety_margin_unit: 'days' | 'g';
   alerts_snoozed: boolean;
 }
 
-export interface ShoppingListItem {
+export interface ShoppingListItem extends FilamentSku {
   id: number;
-  material: string;
-  subtype: string | null;
-  brand: string | null;
-  color_name: string | null;
   quantity_spools: number;
   note: string | null;
   status: 'pending' | 'purchased' | 'received';
@@ -5009,11 +4753,7 @@ export interface ShoppingListItem {
   added_at: string;
 }
 
-export interface ShoppingListItemCreate {
-  material: string;
-  subtype: string | null;
-  brand: string | null;
-  color_name: string | null;
+export interface ShoppingListItemCreate extends FilamentSku {
   quantity_spools: number;
   note?: string | null;
 }
@@ -5159,12 +4899,7 @@ export interface ExternalLinkCreate {
   open_in_new_tab?: boolean;
 }
 
-export interface ExternalLinkUpdate {
-  name?: string;
-  url?: string;
-  icon?: string;
-  open_in_new_tab?: boolean;
-}
+export type ExternalLinkUpdate = Partial<ExternalLinkCreate>;
 
 // Finance types
 export interface CostCenterSummary {
@@ -5379,17 +5114,7 @@ export interface GroupCreate {
   filament_rules?: FilamentRule[];
 }
 
-export interface GroupUpdate {
-  name?: string;
-  description?: string;
-  permissions?: Permission[];
-  restrict_printers?: boolean;
-  printer_ids?: number[];
-  locations?: string[];
-  restrict_filaments?: boolean;
-  filament_rule_mode?: FilamentRuleMode;
-  filament_rules?: FilamentRule[];
-}
+export type GroupUpdate = Partial<GroupCreate>;
 
 export interface PermissionInfo {
   value: Permission;
@@ -5464,14 +5189,9 @@ export interface UserCreate {
   group_ids?: number[];
 }
 
-export interface UserUpdate {
-  username?: string;
-  password?: string;
-  email?: string;
-  role?: string;
+export type UserUpdate = Partial<UserCreate> & {
   is_active?: boolean;
-  group_ids?: number[];
-}
+};
 
 export interface SetupRequest {
   auth_enabled: boolean;
@@ -5535,18 +5255,7 @@ export interface TwoFAVerifyRequest {
   method: 'totp' | 'email' | 'backup';
 }
 
-/**
- * A URL that is known to be same-origin (a relative path starting with ``/``).
- *
- * Branded so that producers of same-origin URLs (e.g. ``api.oidcProviderIconUrl``)
- * can be distinguished from arbitrary strings at the type level.  The brand
- * is compile-time only; at runtime these are plain strings.
- *
- * Purpose: CSP-safe image sources for ``<img src=...>``. The strict
- * ``img-src 'self' data: blob:`` CSP rejects anything that isn't same-origin,
- * so callers that demand a ``SameOriginUrl`` get a compile-time guarantee
- * that no external URL slips through.
- */
+/** A branded, same-origin URL. */
 export type SameOriginUrl = string & { readonly __brand: 'SameOriginUrl' };
 
 // OIDC interfaces
@@ -6024,10 +5733,7 @@ export const api = {
   deleteOIDCProvider: (id: number) =>
     request<{ message: string }>(`/auth/oidc/providers/${id}`, { method: 'DELETE' }),
 
-  // OIDC provider icon proxy (#1333) — same-origin path so the strict
-  // img-src CSP stays in force. Returns a SameOriginUrl-branded string
-  // so a future caller can't accidentally substitute an attacker-
-  // controlled URL where this is consumed.
+  // Same-origin OIDC icon proxy so the image can load under the CSP (#1333).
   oidcProviderIconUrl: (id: number): SameOriginUrl =>
     `/api/v1/auth/oidc/providers/${id}/icon` as SameOriginUrl,
   deleteOIDCProviderIcon: (id: number) =>
@@ -6437,26 +6143,10 @@ export const api = {
       printer_id: number;
       path: string;
       filename: string;
-      plates: Array<{
-        index: number;
-        name: string | null;
-        objects: string[];
-        has_thumbnail: boolean;
-        thumbnail_url: string | null;
-        print_time_seconds: number | null;
-        filament_used_grams: number | null;
-        filaments: Array<{
-          slot_id: number;
-          type: string;
-          color: string;
-          used_grams: number;
-          used_meters: number;
-        }>;
-        mixed_filaments?: MixedFilament[];
-      }>;
+      plates: PlateMetadata[];
       is_multi_plate: boolean;
       // The bed the file was prepared for (#3813); null when it does not say.
-      build_volume?: { x: number; y: number; z: number } | null;
+      build_volume?: BuildVolume | null;
     }>(`/printers/${printerId}/files/plates?path=${encodeURIComponent(path)}`),
   getPrinterFilePlateThumbnail: (printerId: number, plateIndex: number, path: string) =>
     withMediaToken(`${API_BASE}/printers/${printerId}/files/plate-thumbnail/${plateIndex}?path=${encodeURIComponent(path)}`),
@@ -6550,18 +6240,14 @@ export const api = {
     if (projectId) params.set('project_id', String(projectId));
     params.set('limit', String(limit));
     params.set('offset', String(offset));
-    if (dateFrom) params.set('date_from', dateFrom);
-    if (dateTo) params.set('date_to', dateTo);
-    addDayZone(params);
+    addDateRange(params, dateFrom, dateTo);
     return request<Archive[]>(`/archives/?${params}`);
   },
   // Latest archive of every printer in one request, for the printer cards.
   getLastArchivePerPrinter: () => request<Archive[]>('/archives/last-per-printer'),
   getArchivesSlim: (dateFrom?: string, dateTo?: string, createdById?: number) => {
     const params = new URLSearchParams();
-    if (dateFrom) params.set('date_from', dateFrom);
-    if (dateTo) params.set('date_to', dateTo);
-    addDayZone(params);
+    addDateRange(params, dateFrom, dateTo);
     if (createdById !== undefined) params.set('created_by_id', String(createdById));
     const qs = params.toString();
     return request<ArchiveSlim[]>(`/archives/slim${qs ? `?${qs}` : ''}`);
@@ -6668,9 +6354,7 @@ export const api = {
 
   getArchiveStats: (options?: { dateFrom?: string; dateTo?: string; createdById?: number }) => {
     const params = new URLSearchParams();
-    if (options?.dateFrom) params.set('date_from', options.dateFrom);
-    if (options?.dateTo) params.set('date_to', options.dateTo);
-    addDayZone(params);
+    addDateRange(params, options?.dateFrom, options?.dateTo);
     if (options?.createdById !== undefined) params.set('created_by_id', String(options.createdById));
     const qs = params.toString();
     return request<ArchiveStats>(`/archives/stats${qs ? `?${qs}` : ''}`);
@@ -6697,9 +6381,7 @@ export const api = {
   getFailureAnalysis: (options?: { days?: number; dateFrom?: string; dateTo?: string; printerId?: number; projectId?: number; createdById?: number }) => {
     const params = new URLSearchParams();
     if (options?.days) params.set('days', String(options.days));
-    if (options?.dateFrom) params.set('date_from', options.dateFrom);
-    if (options?.dateTo) params.set('date_to', options.dateTo);
-    addDayZone(params);
+    addDateRange(params, options?.dateFrom, options?.dateTo);
     if (options?.printerId) params.set('printer_id', String(options.printerId));
     if (options?.projectId) params.set('project_id', String(options.projectId));
     if (options?.createdById !== undefined) params.set('created_by_id', String(options.createdById));
@@ -6724,30 +6406,11 @@ export const api = {
     if (options?.printerId) params.set('printer_id', String(options.printerId));
     if (options?.projectId) params.set('project_id', String(options.projectId));
     if (options?.status) params.set('status', options.status);
-    if (options?.dateFrom) params.set('date_from', options.dateFrom);
-    if (options?.dateTo) params.set('date_to', options.dateTo);
-    addDayZone(params);
+    addDateRange(params, options?.dateFrom, options?.dateTo);
     if (options?.search) params.set('search', options.search);
 
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/archives/export?${params}`, { headers });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-
-    const contentDisposition = response.headers.get('Content-Disposition');
-    let filename = options?.format === 'xlsx' ? 'archives_export.xlsx' : 'archives_export.csv';
-    if (contentDisposition) {
-      const match = contentDisposition.match(/filename="?([^"]+)"?/);
-      if (match) filename = match[1];
-    }
-
-    const blob = await response.blob();
-    return { blob, filename };
+    const filename = options?.format === 'xlsx' ? 'archives_export.xlsx' : 'archives_export.csv';
+    return fetchDownload(`/archives/export?${params}`, filename, parseArchiveExportFilename);
   },
   exportStats: async (options?: {
     format?: 'csv' | 'xlsx';
@@ -6763,52 +6426,15 @@ export const api = {
     if (options?.projectId) params.set('project_id', String(options.projectId));
     if (options?.createdById !== undefined) params.set('created_by_id', String(options.createdById));
 
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/archives/stats/export?${params}`, { headers });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-
-    const contentDisposition = response.headers.get('Content-Disposition');
-    let filename = options?.format === 'xlsx' ? 'stats_export.xlsx' : 'stats_export.csv';
-    if (contentDisposition) {
-      const match = contentDisposition.match(/filename="?([^"]+)"?/);
-      if (match) filename = match[1];
-    }
-
-    const blob = await response.blob();
-    return { blob, filename };
+    const filename = options?.format === 'xlsx' ? 'stats_export.xlsx' : 'stats_export.csv';
+    return fetchDownload(`/archives/stats/export?${params}`, filename, parseArchiveExportFilename);
   },
   getArchiveThumbnail: (id: number) => withMediaToken(`${API_BASE}/archives/${id}/thumbnail?v=${Date.now()}`),
   getArchivePlateThumbnail: (id: number, plateIndex: number) =>
     withMediaToken(`${API_BASE}/archives/${id}/plate-thumbnail/${plateIndex}`),
   getArchiveDownload: (id: number) => `${API_BASE}/archives/${id}/download`,
-  downloadArchive: async (id: number, filename?: string): Promise<void> => {
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/archives/${id}/download`, { headers });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    const disposition = response.headers.get('Content-Disposition');
-    const downloadFilename = parseContentDispositionFilename(disposition) || filename || `archive_${id}.3mf`;
-    const blob = await response.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = downloadFilename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.URL.revokeObjectURL(url);
-  },
+  downloadArchive: (id: number, filename?: string) =>
+    downloadFile(`/archives/${id}/download`, filename || `archive_${id}.3mf`),
   getArchiveGcode: (id: number) => `${API_BASE}/archives/${id}/gcode`,
   getArchiveTimelapse: (id: number) => withMediaToken(`${API_BASE}/archives/${id}/timelapse?v=${Date.now()}`),
   getArchiveRunTimelapse: (id: number, runId: number) =>
@@ -6845,24 +6471,8 @@ export const api = {
     request<{ status: string }>(`/archives/${id}/timelapse`, {
       method: 'DELETE',
     }),
-  uploadArchiveTimelapse: async (archiveId: number, file: File): Promise<{ status: string; filename: string }> => {
-    const formData = new FormData();
-    formData.append('file', file);
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/archives/${archiveId}/timelapse/upload`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    return response.json();
-  },
+  uploadArchiveTimelapse: (archiveId: number, file: File) =>
+    postFile<{ status: string; filename: string }>(`/archives/${archiveId}/timelapse/upload`, file),
   // Timelapse Editor
   getTimelapseInfo: (archiveId: number) =>
     request<{
@@ -6908,20 +6518,7 @@ export const api = {
     if (audioFile) {
       formData.append('audio', audioFile);
     }
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/archives/${archiveId}/timelapse/process`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    return response.json();
+    return postMultipart(`/archives/${archiveId}/timelapse/process`, formData);
   },
   // The archive's running or last re-encode; null when there has been none.
   getTimelapseJob: async (archiveId: number): Promise<TimelapseJob | null> => {
@@ -6937,24 +6534,9 @@ export const api = {
   // Photos
   getArchivePhotoUrl: (archiveId: number, filename: string) =>
     withMediaToken(`${API_BASE}/archives/${archiveId}/photos/${encodeURIComponent(filename)}`),
-  uploadArchivePhoto: async (archiveId: number, file: File, attemptId?: string): Promise<{ status: string; filename: string; photos: string[] }> => {
-    const formData = new FormData();
-    formData.append('file', file);
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
+  uploadArchivePhoto: async (archiveId: number, file: File, attemptId?: string) => {
     const scope = attemptId ? '?attempt_id=' + encodeURIComponent(attemptId) : '';
-    const response = await fetch(`${API_BASE}/archives/${archiveId}/photos${scope}`, {
-      headers,
-      method: 'POST',
-      body: formData,
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    return response.json();
+    return postFile<{ status: string; filename: string; photos: string[] }>(`/archives/${archiveId}/photos${scope}`, file);
   },
   deleteArchivePhoto: (archiveId: number, filename: string) =>
     request<{ status: string; photos: string[] | null }>(`/archives/${archiveId}/photos/${encodeURIComponent(filename)}`, {
@@ -6963,102 +6545,31 @@ export const api = {
   // Source 3MF (original slicer project file)
   getSource3mfDownloadUrl: (archiveId: number) =>
     `${API_BASE}/archives/${archiveId}/source`,
-  downloadSource3mf: async (archiveId: number): Promise<void> => {
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/archives/${archiveId}/source`, { headers });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    const disposition = response.headers.get('Content-Disposition');
-    const filename = parseContentDispositionFilename(disposition) || `source_${archiveId}.3mf`;
-    const blob = await response.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.URL.revokeObjectURL(url);
-  },
-  getSource3mfForSlicer: (archiveId: number, filename: string) => {
-    // Sanitize: slicers url_decode() the entire URL, so / \ ? # in filenames break path routing
-    const safe = filename.replace(/[/\\?#]/g, '_');
-    return `${API_BASE}/archives/${archiveId}/source/${encodeURIComponent(safe.endsWith('.3mf') ? safe : safe + '.3mf')}`;
-  },
+  downloadSource3mf: (archiveId: number) =>
+    downloadFile(`/archives/${archiveId}/source`, `source_${archiveId}.3mf`),
+  getSource3mfForSlicer: (archiveId: number, filename: string) =>
+    `${API_BASE}/archives/${archiveId}/source/${encodeURIComponent(buildSlicerUrlFilename(filename, '3mf'))}`,
   createSourceSlicerToken: (archiveId: number) =>
     request<{ token: string }>(`/archives/${archiveId}/source-slicer-token`, { method: 'POST' }),
-  getSourceSlicerDownloadUrl: (archiveId: number, token: string, filename: string) => {
-    const safe = filename.replace(/[/\\?#]/g, '_');
-    return `${API_BASE}/archives/${archiveId}/source-dl/${token}/${encodeURIComponent(safe.endsWith('.3mf') ? safe : safe + '.3mf')}`;
-  },
-  uploadSource3mf: async (archiveId: number, file: File): Promise<{ status: string; filename: string }> => {
-    const formData = new FormData();
-    formData.append('file', file);
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/archives/${archiveId}/source`, {
+  getSourceSlicerDownloadUrl: (archiveId: number, token: string, filename: string) =>
+    `${API_BASE}/archives/${archiveId}/source-dl/${token}/${encodeURIComponent(buildSlicerUrlFilename(filename, '3mf'))}`,
+  uploadSource3mf: (archiveId: number, file: File) =>
+    request<{ status: string; filename: string }>(`/archives/${archiveId}/source`, {
       method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    return response.json();
-  },
+      body: fileForm(file),
+    }),
   deleteSource3mf: (archiveId: number) =>
     request<{ status: string }>(`/archives/${archiveId}/source`, {
       method: 'DELETE',
     }),
   // F3D (Fusion 360 design file)
-  downloadF3d: async (archiveId: number): Promise<void> => {
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/archives/${archiveId}/f3d`, { headers });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    const disposition = response.headers.get('Content-Disposition');
-    const filename = parseContentDispositionFilename(disposition) || `archive_${archiveId}.f3d`;
-    const blob = await response.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.URL.revokeObjectURL(url);
-  },
-  uploadF3d: async (archiveId: number, file: File): Promise<{ status: string; filename: string }> => {
-    const formData = new FormData();
-    formData.append('file', file);
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/archives/${archiveId}/f3d`, {
+  downloadF3d: (archiveId: number) =>
+    downloadFile(`/archives/${archiveId}/f3d`, `archive_${archiveId}.f3d`),
+  uploadF3d: (archiveId: number, file: File) =>
+    request<{ status: string; filename: string }>(`/archives/${archiveId}/f3d`, {
       method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    return response.json();
-  },
+      body: fileForm(file),
+    }),
   deleteF3d: (archiveId: number) =>
     request<{ status: string }>(`/archives/${archiveId}/f3d`, {
       method: 'DELETE',
@@ -7112,73 +6623,26 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(data),
     }),
-  getArchiveForSlicer: (id: number, filename: string) => {
-    const safe = filename.replace(/[/\\?#]/g, '_');
-    return `${API_BASE}/archives/${id}/file/${encodeURIComponent(safe.endsWith('.3mf') ? safe : safe + '.3mf')}`;
-  },
+  getArchiveForSlicer: (id: number, filename: string) =>
+    `${API_BASE}/archives/${id}/file/${encodeURIComponent(buildSlicerUrlFilename(filename, '3mf'))}`,
   createArchiveSlicerToken: (archiveId: number) =>
     request<{ token: string }>(`/archives/${archiveId}/slicer-token`, { method: 'POST' }),
-  getArchiveSlicerDownloadUrl: (archiveId: number, token: string, filename: string) => {
-    const safe = filename.replace(/[/\\?#]/g, '_');
-    return `${API_BASE}/archives/${archiveId}/dl/${token}/${encodeURIComponent(safe.endsWith('.3mf') ? safe : safe + '.3mf')}`;
-  },
+  getArchiveSlicerDownloadUrl: (archiveId: number, token: string, filename: string) =>
+    `${API_BASE}/archives/${archiveId}/dl/${token}/${encodeURIComponent(buildSlicerUrlFilename(filename, '3mf'))}`,
   getArchivePlates: (archiveId: number) =>
     request<ArchivePlatesResponse>(`/archives/${archiveId}/plates`),
-  getArchiveFilamentRequirements: (
-    archiveId: number,
-    plateId?: number,
-    requestId?: string,
-    /** Ask for one entry per project slot instead of only the slots this
-     * plate consumes. The slice modal needs it: its filament list is
-     * positional, so a source whose only used slot is 4 must still present
-     * four rows or the user's pick is bound to slot 1 (#2712). Print-time
-     * AMS matching must NOT set this — it wants the used-only list. */
-    fullSlots?: boolean,
-  ) => {
-    const qs = new URLSearchParams();
-    if (plateId !== undefined) qs.set('plate_id', String(plateId));
-    if (requestId) qs.set('request_id', requestId);
-    if (fullSlots) qs.set('full_slots', 'true');
-    return request<{
+  getArchiveFilamentRequirements: (archiveId: number, plateId?: number, requestId?: string, fullSlots?: boolean) =>
+    request<FilamentRequirements & {
       archive_id: number;
-      filename: string;
       plate_id: number | null;
-      filaments: Array<{
-        slot_id: number;
-        type: string;
-        color: string;
-        used_grams: number;
-        used_meters: number;
-        used_in_plate?: boolean;
-        /** Slicer filament preset id, e.g. GFG03; '' when the 3MF names none. */
-        tray_info_idx?: string;
-      }>;
-      /** The plate's mixed filaments, never part of `filaments` (#3901). */
-      mixed_filaments?: MixedFilament[];
-      /** The project has a variable layer height profile (#3919). */
-      variable_layer_height?: boolean;
-    }>(`/archives/${archiveId}/filament-requirements${qs.toString() ? `?${qs}` : ''}`);
-  },
+    }>(
+      `/archives/${archiveId}/filament-requirements${filamentRequirementsQuery(plateId, requestId, fullSlots)}`,
+    ),
   uploadArchivesBulk: async (files: File[], printerId?: number): Promise<BulkUploadResult> => {
     const formData = new FormData();
     files.forEach((file) => formData.append('files', file));
-    const url = printerId
-      ? `${API_BASE}/archives/upload-bulk?printer_id=${printerId}`
-      : `${API_BASE}/archives/upload-bulk`;
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    return response.json();
+    const query = printerId ? `?printer_id=${printerId}` : '';
+    return postMultipart(`/archives/upload-bulk${query}`, formData);
   },
 
   // Print Log
@@ -7235,24 +6699,12 @@ export const api = {
   // only printers:clear_plate). Keep in sync with _UI_PREFERENCE_FIELDS in
   // backend/app/api/routes/settings.py.
   getUiPreferences: () =>
-    request<{
-      require_plate_clear?: boolean;
-      check_printer_firmware?: boolean;
-      camera_view_mode?: 'window' | 'embedded';
-      time_format?: 'system' | '12h' | '24h';
-      date_format?: string;
-      drying_presets?: string;
-      ams_humidity_thresholds?: string;
-      ams_humidity_good?: number;
-      ams_humidity_fair?: number;
-      ams_temp_good?: number;
-      ams_temp_fair?: number;
-      bed_cooled_threshold?: number;
-      nozzle_temp_presets?: string;
-      bed_temp_presets?: string;
-      chamber_temp_presets?: string;
-      fan_speed_presets?: string;
-    }>('/settings/ui-preferences'),
+    request<Pick<
+      UiSettings,
+      | 'require_plate_clear' | 'check_printer_firmware' | 'camera_view_mode' | 'time_format' | 'date_format'
+      | 'drying_presets' | 'ams_humidity_thresholds' | 'ams_humidity_good' | 'ams_humidity_fair' | 'ams_temp_good' | 'ams_temp_fair'
+      | 'bed_cooled_threshold' | 'nozzle_temp_presets' | 'bed_temp_presets' | 'chamber_temp_presets' | 'fan_speed_presets'
+    >>('/settings/ui-preferences'),
   // Install configuration the app shell needs, for any signed-in user. Separate
   // from getUiPreferences: that endpoint is public because its fields are
   // defaults shipped with the app, while these describe how this deployment is
@@ -7265,7 +6717,7 @@ export const api = {
   // may not read GET /settings. See useUiSettings.
   getUiSettings: async (): Promise<UiSettings> => {
     const [preferences, flags] = await Promise.all([api.getUiPreferences(), api.getUiFlags()]);
-    return { ...(preferences as UiSettings), ...flags };
+    return { ...preferences, ...flags };
   },
   updateSettings: (data: AppSettingsUpdate) =>
     request<AppSettings>('/settings/', {
@@ -7275,7 +6727,6 @@ export const api = {
   getMQTTStatus: () => request<MQTTStatus>('/settings/mqtt/status'),
   getPandaBreathStatus: () => request<PandaBreathStatus>('/settings/panda-breath/status'),
   exportBackup: async (): Promise<{ blob: Blob; filename: string; missingFiles: number }> => {
-    // New simplified backup - complete database + all files
     const url = `${API_BASE}/settings/backup`;
     const headers: Record<string, string> = {};
     if (authToken) {
@@ -7283,7 +6734,6 @@ export const api = {
     }
     const response = await fetch(url, { headers });
 
-    // Check for errors
     if (!response.ok) {
       // {detail} from an HTTPException, {message} from the route's own 500.
       // A 409 carries {code, message}: whether a backup or a restore is running.
@@ -7297,13 +6747,9 @@ export const api = {
       );
     }
 
-    // Get filename from Content-Disposition header
-    const contentDisposition = response.headers.get('Content-Disposition');
-    let filename = 'bambuddy-backup.zip';
-    if (contentDisposition) {
-      const match = contentDisposition.match(/filename=([^;]+)/);
-      if (match) filename = match[1].trim().replace(/^"(.*)"$/, '$1');
-    }
+    const disposition = response.headers.get('Content-Disposition');
+    const filename = disposition?.match(/filename=([^;]+)/)?.[1].trim().replace(/^"(.*)"$/, '$1')
+      ?? 'bambuddy-backup.zip';
 
     const blob = await response.blob();
     // Files that could not be copied; the ZIP is good but they aren't in it.
@@ -7311,7 +6757,6 @@ export const api = {
     return { blob, filename, missingFiles };
   },
   importBackup: async (file: File) => {
-    // New simplified restore - replaces database + all directories
     const formData = new FormData();
     formData.append('file', file);
     const url = `${API_BASE}/settings/restore`;
@@ -8077,26 +7522,8 @@ export const api = {
   // multipart upload helper; see `uploadSpoolsCsv` below.
   importSpoolsCsvPreview: (file: File): Promise<CsvImportPreview> => uploadSpoolsCsv<CsvImportPreview>(file, true),
   importSpoolsCsv: (file: File): Promise<CsvImportResult> => uploadSpoolsCsv<CsvImportResult>(file, false),
-  exportSpoolsCsv: async (): Promise<void> => {
-    const headers: Record<string, string> = {};
-    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-    const response = await fetch(`${API_BASE}/inventory/spools/export`, { headers });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    const disposition = response.headers.get('Content-Disposition');
-    const filename = parseContentDispositionFilename(disposition) || 'bambuddy_inventory.csv';
-    const blob = await response.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.URL.revokeObjectURL(url);
-  },
+  exportSpoolsCsv: () =>
+    downloadFile('/inventory/spools/export', 'bambuddy_inventory.csv'),
   updateSpool: (id: number, data: Partial<Omit<InventorySpool, 'id' | 'archived_at' | 'created_at' | 'updated_at' | 'k_profiles'>>) =>
     request<InventorySpool>(`/inventory/spools/${id}`, {
       method: 'PATCH',
@@ -8272,9 +7699,7 @@ export const api = {
   // dashboard timeframe; stock stays point-in-time.
   getSupplierStats: (dateFrom?: string, dateTo?: string) => {
     const params = new URLSearchParams();
-    if (dateFrom) params.set('date_from', dateFrom);
-    if (dateTo) params.set('date_to', dateTo);
-    addDayZone(params);
+    addDateRange(params, dateFrom, dateTo);
     const qs = params.toString();
     return request<SupplierStats[]>(`/inventory/stats/suppliers${qs ? `?${qs}` : ''}`);
   },
@@ -8299,34 +7724,16 @@ export const api = {
       bambu?: BambuCatalogColor[];
       preset_materials?: Record<string, string>;
     }>('/inventory/colors/map'),
-  addColorEntry: (data: {
-    manufacturer: string;
-    color_name: string;
-    hex_color: string;
-    material: string | null;
-    extra_colors?: string | null;
-    effect_type?: string | null;
-  }) =>
+  addColorEntry: (data: ColorCatalogEntryInput) =>
     request<ColorCatalogEntry>('/inventory/colors', { method: 'POST', body: JSON.stringify(data) }),
-  updateColorEntry: (
-    id: number,
-    data: {
-      manufacturer: string;
-      color_name: string;
-      hex_color: string;
-      material: string | null;
-      extra_colors?: string | null;
-      effect_type?: string | null;
-    },
-  ) => request<ColorCatalogEntry>(`/inventory/colors/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  updateColorEntry: (id: number, data: ColorCatalogEntryInput) =>
+    request<ColorCatalogEntry>(`/inventory/colors/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteColorEntry: (id: number) =>
     request<{ status: string }>(`/inventory/colors/${id}`, { method: 'DELETE' }),
   bulkDeleteColorEntries: (ids: number[]) =>
     request<{ deleted: number }>('/inventory/colors/bulk-delete', { method: 'POST', body: JSON.stringify({ ids }) }),
   resetColorCatalog: () =>
     request<{ status: string }>('/inventory/colors/reset', { method: 'POST' }),
-  searchColors: (manufacturer?: string, material?: string) =>
-    request<ColorCatalogEntry[]>(`/inventory/colors/search?${manufacturer ? `manufacturer=${encodeURIComponent(manufacturer)}` : ''}${manufacturer && material ? '&' : ''}${material ? `material=${encodeURIComponent(material)}` : ''}`),
   // move: take the tag from the spool that has it instead of a 409. A slot:
   // also assign the spool there, as an RFID match does (#3658).
   linkTagToSpool: (spoolId: number, data: {
@@ -8348,9 +7755,7 @@ export const api = {
   // the usage half only — stock is point-in-time.
   getMaterialNumberStats: (options?: { dateFrom?: string; dateTo?: string }) => {
     const params = new URLSearchParams();
-    if (options?.dateFrom) params.set('date_from', options.dateFrom);
-    if (options?.dateTo) params.set('date_to', options.dateTo);
-    addDayZone(params);
+    addDateRange(params, options?.dateFrom, options?.dateTo);
     const qs = params.toString();
     return request<MaterialNumberStats[]>(`/inventory/stats/material-numbers${qs ? `?${qs}` : ''}`);
   },
@@ -8550,29 +7955,11 @@ export const api = {
     return request<MaintenanceLogPage>(`/maintenance/printers/${printerId}/log${query ? `?${query}` : ''}`);
   },
   // One printer's log, or with no printer the whole fleet's (deleted printers included).
-  downloadMaintenanceLog: async (printerId?: number): Promise<void> => {
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const path = printerId === undefined ? '/maintenance/log/export' : `/maintenance/printers/${printerId}/log/export`;
-    const response = await fetch(`${API_BASE}${path}`, { headers });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    const disposition = response.headers.get('Content-Disposition');
-    const filename = parseContentDispositionFilename(disposition) || 'maintenance_log.csv';
-    const blob = await response.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.URL.revokeObjectURL(url);
-  },
+  downloadMaintenanceLog: (printerId?: number) =>
+    downloadFile(
+      printerId === undefined ? '/maintenance/log/export' : `/maintenance/printers/${printerId}/log/export`,
+      'maintenance_log.csv',
+    ),
   // Deletes the entries older than the given days: one printer's, or with no
   // printer the whole fleet's (deleted printers included for an unscoped caller).
   cleanUpMaintenanceLog: (olderThanDays: number, printerId?: number) => {
@@ -8746,24 +8133,8 @@ export const api = {
     }),
   deleteExternalLink: (id: number) =>
     request<{ message: string }>(`/external-links/${id}`, { method: 'DELETE' }),
-  uploadExternalLinkIcon: async (id: number, file: File): Promise<ExternalLink> => {
-    const formData = new FormData();
-    formData.append('file', file);
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/external-links/${id}/icon`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    return response.json();
-  },
+  uploadExternalLinkIcon: (id: number, file: File) =>
+    postFile<ExternalLink>(`/external-links/${id}/icon`, file),
   deleteExternalLinkIcon: (id: number) =>
     request<ExternalLink>(`/external-links/${id}/icon`, { method: 'DELETE' }),
   getExternalLinkIconUrl: (id: number) => withMediaToken(`${API_BASE}/external-links/${id}/icon`),
@@ -8798,40 +8169,15 @@ export const api = {
       body: JSON.stringify({ archive_ids: archiveIds }),
     }),
 
-  // #1155: Cover image
-  // Browsers can't attach `Authorization: Bearer ...` to `<img src>`, so we
-  // append the stream-token query string the same way archive thumbnails do.
-  // `version` cache-busts the browser copy after a re-upload. It has to go on
-  // before the token does: callers used to append their own `?v=` to the
-  // returned URL, which already ended in `?token=…`, so the second `?` landed
-  // inside the token value and the image 401'd whenever auth was enabled.
+  // Append the cache-busting version before withMediaToken (#1155).
   getProjectCoverImageUrl: (projectId: number, version?: string | number) =>
     withMediaToken(
       `${API_BASE}/projects/${projectId}/cover-image${
         version === undefined ? '' : `?v=${encodeURIComponent(String(version))}`
       }`
     ),
-  uploadProjectCoverImage: async (
-    projectId: number,
-    file: File
-  ): Promise<{ status: string; filename: string; size: number }> => {
-    const formData = new FormData();
-    formData.append('file', file);
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/projects/${projectId}/cover-image`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    return response.json();
-  },
+  uploadProjectCoverImage: (projectId: number, file: File) =>
+    postFile<{ status: string; filename: string; size: number }>(`/projects/${projectId}/cover-image`, file),
   deleteProjectCoverImage: (projectId: number) =>
     request<{ status: string }>(`/projects/${projectId}/cover-image`, { method: 'DELETE' }),
 
@@ -8854,14 +8200,8 @@ export const api = {
     }),
 
   // Templates
-  getTemplates: () => request<ProjectListItem[]>('/projects/templates/'),
   createTemplateFromProject: (projectId: number) =>
     request<Project>(`/projects/${projectId}/create-template`, { method: 'POST' }),
-  createProjectFromTemplate: (templateId: number, name?: string) =>
-    request<Project>(`/projects/from-template/${templateId}${name ? `?name=${encodeURIComponent(name)}` : ''}`, {
-      method: 'POST',
-    }),
-
   // Timeline
   getProjectTimeline: (projectId: number, limit = 50) =>
     request<TimelineEvent[]>(`/projects/${projectId}/timeline?limit=${limit}`),
@@ -8874,41 +8214,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  importProjectFile: async (file: File): Promise<Project> => {
-    const formData = new FormData();
-    formData.append('file', file);
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/projects/import/file`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    return response.json();
-  },
-  exportProjectZip: async (projectId: number): Promise<{ blob: Blob; filename: string }> => {
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/projects/${projectId}/export`, {
-      headers,
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    const contentDisposition = response.headers.get('Content-Disposition');
-    const filename = parseContentDispositionFilename(contentDisposition) || `project_${projectId}.zip`;
-    const blob = await response.blob();
-    return { blob, filename };
-  },
+  importProjectFile: (file: File) =>
+    postFile<Project>('/projects/import/file', file),
+  exportProjectZip: (projectId: number) =>
+    fetchDownload(`/projects/${projectId}/export`, `project_${projectId}.zip`),
 
   // API Keys
   getAPIKeys: () => request<APIKey[]>('/api-keys/'),
@@ -9084,26 +8393,11 @@ export const api = {
     generateStlThumbnails: boolean = true,
     clearsPlate: boolean = false
   ): Promise<LibraryFileUploadResponse> => {
-    const formData = new FormData();
-    formData.append('file', file);
     const params = new URLSearchParams();
     if (folderId) params.set('folder_id', String(folderId));
     params.set('generate_stl_thumbnails', String(generateStlThumbnails));
     if (clearsPlate) params.set('clears_plate', 'true');
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/library/files?${params}`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    return response.json();
+    return postFile(`/library/files?${params}`, file);
   },
   extractZipFile: async (
     file: File,
@@ -9113,28 +8407,13 @@ export const api = {
     generateStlThumbnails: boolean = true,
     clearsPlate: boolean = false
   ): Promise<ZipExtractResponse> => {
-    const formData = new FormData();
-    formData.append('file', file);
     const params = new URLSearchParams();
     if (folderId) params.set('folder_id', String(folderId));
     params.set('preserve_structure', String(preserveStructure));
     params.set('create_folder_from_zip', String(createFolderFromZip));
     params.set('generate_stl_thumbnails', String(generateStlThumbnails));
     if (clearsPlate) params.set('clears_plate', 'true');
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/library/files/extract-zip?${params}`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    return response.json();
+    return postFile(`/library/files/extract-zip?${params}`, file);
   },
   updateLibraryFile: (id: number, data: LibraryFileUpdate) =>
     request<LibraryFile>(`/library/files/${id}`, {
@@ -9173,28 +8452,8 @@ export const api = {
     request<{ token: string }>(`/library/files/${fileId}/slicer-token`, { method: 'POST' }),
   getLibrarySlicerDownloadUrl: (fileId: number, token: string, filename: string, fileType?: string | null) =>
     `${API_BASE}/library/files/${fileId}/dl/${token}/${encodeURIComponent(buildSlicerUrlFilename(filename, fileType))}`,
-  downloadLibraryFile: async (id: number, filename?: string): Promise<void> => {
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/library/files/${id}/download`, { headers });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    const disposition = response.headers.get('Content-Disposition');
-    const downloadFilename = parseContentDispositionFilename(disposition) || filename || `file_${id}`;
-    const blob = await response.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = downloadFilename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.URL.revokeObjectURL(url);
-  },
+  downloadLibraryFile: (id: number, filename?: string) =>
+    downloadFile(`/library/files/${id}/download`, filename || `file_${id}`),
   getLibraryFileThumbnailUrl: (id: number) => withMediaToken(`${API_BASE}/library/files/${id}/thumbnail`),
   // Client-rendered preview thumbnail upload (#2976). STEP/PDF/spreadsheet
   // previews render in the browser; the first render is posted back so the
@@ -9202,44 +8461,15 @@ export const api = {
   uploadLibraryPreviewThumbnail: async (fileId: number, thumbnail: Blob): Promise<{ updated: boolean }> => {
     const formData = new FormData();
     formData.append('thumbnail', thumbnail, 'preview.png');
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/library/files/${fileId}/preview-thumbnail`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    return response.json();
+    return postMultipart(`/library/files/${fileId}/preview-thumbnail`, formData);
   },
   getLibraryFilePlateThumbnail: (id: number, plateIndex: number) =>
     withMediaToken(`${API_BASE}/library/files/${id}/plate-thumbnail/${plateIndex}`),
   // Photos of the printed result (#3077) — same shape as the archive photo API.
   getLibraryFilePhotoUrl: (fileId: number, filename: string) =>
     withMediaToken(`${API_BASE}/library/files/${fileId}/photos/${encodeURIComponent(filename)}`),
-  uploadLibraryFilePhoto: async (fileId: number, file: File): Promise<{ status: string; filename: string; photos: string[] }> => {
-    const formData = new FormData();
-    formData.append('file', file);
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/library/files/${fileId}/photos`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    return response.json();
-  },
+  uploadLibraryFilePhoto: (fileId: number, file: File) =>
+    postFile<{ status: string; filename: string; photos: string[] }>(`/library/files/${fileId}/photos`, file),
   deleteLibraryFilePhoto: (fileId: number, filename: string) =>
     request<{ status: string; photos: string[] }>(`/library/files/${fileId}/photos/${encodeURIComponent(filename)}`, {
       method: 'DELETE',
@@ -9272,47 +8502,18 @@ export const api = {
     }),
   getLibraryFilePlates: (fileId: number) =>
     request<LibraryFilePlatesResponse>(`/library/files/${fileId}/plates`),
-  getLibraryFileFilamentRequirements: (
-    fileId: number,
-    plateId?: number,
-    requestId?: string,
-    /** Ask for one entry per project slot instead of only the slots this
-     * plate consumes. The slice modal needs it: its filament list is
-     * positional, so a source whose only used slot is 4 must still present
-     * four rows or the user's pick is bound to slot 1 (#2712). Print-time
-     * AMS matching must NOT set this — it wants the used-only list. */
-    fullSlots?: boolean,
-  ) => {
-    const qs = new URLSearchParams();
-    if (plateId !== undefined) qs.set('plate_id', String(plateId));
-    if (requestId) qs.set('request_id', requestId);
-    if (fullSlots) qs.set('full_slots', 'true');
-    return request<{
+  getLibraryFileFilamentRequirements: (fileId: number, plateId?: number, requestId?: string, fullSlots?: boolean) =>
+    request<FilamentRequirements & {
       file_id: number;
-      filename: string;
-      filaments: Array<{
-        slot_id: number;
-        type: string;
-        color: string;
-        used_grams: number;
-        used_meters: number;
-        used_in_plate?: boolean;
-        /** Slicer filament preset id, e.g. GFG03; '' when the 3MF names none. */
-        tray_info_idx?: string;
-      }>;
-      /** The plate's mixed filaments, never part of `filaments` (#3901). */
-      mixed_filaments?: MixedFilament[];
-      /** The project has a variable layer height profile (#3919). */
-      variable_layer_height?: boolean;
-    }>(`/library/files/${fileId}/filament-requirements${qs.toString() ? `?${qs}` : ''}`);
-  },
+    }>(
+      `/library/files/${fileId}/filament-requirements${filamentRequirementsQuery(plateId, requestId, fullSlots)}`,
+    ),
 
   /** Poll the sidecar's per-request progress snapshot via the Bambuddy
    * proxy. Used by the SliceModal's filament-discovery path so the inline
    * spinner + persistent toast can show "Generating G-code (45%)" while
-   * the preview slice runs. Returns null on 404 (sidecar doesn't yet
-   * have an entry — early race window — or it expired) so the poller
-   * can keep trying. */
+   * the preview slice runs. Returns null on request errors so the poller
+   * can keep trying when the sidecar entry is still pending or has expired. */
   getPreviewSliceProgress: async (requestId: string): Promise<SliceJobProgress | null> => {
     try {
       return await request<SliceJobProgress>(`/slicer/preview-progress/${encodeURIComponent(requestId)}`);
@@ -9446,7 +8647,7 @@ export const api = {
   getSliceJob: (jobId: number) =>
     request<SliceJobState>(`/slice-jobs/${jobId}`),
 
-  // Unified slicer-preset listing — cloud + local + standard, deduped by name.
+  // Unified cloud, local and standard presets. Standard aliases of cloud stock presets are omitted.
   // Used by the SliceModal; see UnifiedPresetsResponse for the shape and
   // backend/app/api/routes/slicer_presets.py for the priority rules.
   // `refresh` bypasses the in-process cloud and bundled-preset caches on the
@@ -9475,28 +8676,22 @@ export const api = {
     request<void>(`/slicer-pipelines/${id}`, { method: 'DELETE' }),
   checkPipelineEligibility: (
     pipelineId: number,
-    source: { kind: 'libraryFile'; id: number } | { kind: 'archive'; id: number },
+    source: PipelineSource,
   ) =>
     request<PipelineEligibilityReport>(`/slicer-pipelines/${pipelineId}/check-eligibility`, {
       method: 'POST',
-      body: JSON.stringify(
-        source.kind === 'libraryFile'
-          ? { source_library_file_id: source.id }
-          : { source_archive_id: source.id },
-      ),
+      body: JSON.stringify(pipelineSourcePayload(source)),
     }),
   runPipeline: (
     pipelineId: number,
-    source: { kind: 'libraryFile'; id: number } | { kind: 'archive'; id: number },
+    source: PipelineSource,
     force = false,
     copies = 1,
   ) =>
     request<PipelineRun>(`/slicer-pipelines/${pipelineId}/run`, {
       method: 'POST',
       body: JSON.stringify({
-        ...(source.kind === 'libraryFile'
-          ? { source_library_file_id: source.id }
-          : { source_archive_id: source.id }),
+        ...pipelineSourcePayload(source),
         force,
         copies,
       }),
@@ -9564,17 +8759,7 @@ export const api = {
   getLocalPresets: () =>
     request<LocalPresetsResponse>('/local-presets/'),
   importLocalPresets: (formData: FormData) =>
-    fetch(`${API_BASE}/local-presets/import`, {
-      method: 'POST',
-      headers: authToken ? { 'Authorization': `Bearer ${authToken}` } : {},
-      body: formData,
-    }).then(async (res) => {
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || `HTTP ${res.status}`);
-      }
-      return res.json() as Promise<ImportResponse>;
-    }),
+    postMultipart<ImportResponse>('/local-presets/import', formData),
   deleteLocalPreset: (id: number) =>
     request<{ success: boolean }>(`/local-presets/${id}`, { method: 'DELETE' }),
 };
@@ -9727,7 +8912,7 @@ export interface StorageUsageResponse {
 }
 
 // Library (File Manager) types
-export interface LibraryFolderTree {
+interface LibraryFolderSummary {
   id: number;
   name: string;
   parent_id: number | null;
@@ -9749,30 +8934,14 @@ export interface LibraryFolderTree {
   can_write: boolean;
   can_rename: boolean;
   can_delete: boolean;
+}
+
+export interface LibraryFolderTree extends LibraryFolderSummary {
   children: LibraryFolderTree[];
 }
 
-export interface LibraryFolder {
-  id: number;
-  name: string;
-  parent_id: number | null;
-  project_id: number | null;
-  archive_id: number | null;
-  project_name: string | null;
-  archive_name: string | null;
-  is_external: boolean;
-  external_path: string | null;
-  external_readonly: boolean;
+export interface LibraryFolder extends LibraryFolderSummary {
   external_show_hidden: boolean;
-  file_count: number;
-  latest_activity_at: string | null;
-  // Ownership (#3201). can_* are for the current user: what the File
-  // Manager may offer on this folder. The backend enforces the same rules.
-  created_by_id: number | null;
-  shared: boolean;
-  can_write: boolean;
-  can_rename: boolean;
-  can_delete: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -9851,28 +9020,15 @@ export interface LibraryTagSummary {
   name: string;
 }
 
-export interface LibraryFileListItem {
-  id: number;
-  clears_plate: boolean;
-  folder_id: number | null;
-  is_external: boolean;
-  filename: string;
-  file_type: string;
-  file_size: number;
-  thumbnail_path: string | null;
-  print_count: number;
-  duplicate_count: number;
-  // User tracking (Issue #206)
-  created_by_id: number | null;
-  created_by_username: string | null;
-  created_at: string;
+export interface LibraryFileListItem extends Pick<
+  LibraryFile,
+  | 'id' | 'clears_plate' | 'folder_id' | 'is_external' | 'filename' | 'file_type' | 'file_size'
+  | 'thumbnail_path' | 'print_count' | 'duplicate_count' | 'created_by_id' | 'created_by_username'
+  | 'created_at' | 'print_name' | 'print_time_seconds' | 'filament_used_grams' | 'sliced_for_model'
+> {
   // Real on-disk modification time (#2680). Null for managed uploads; the date
   // sort and "Modified" column use `fs_modified_at ?? created_at`.
   fs_modified_at: string | null;
-  print_name: string | null;
-  print_time_seconds: number | null;
-  filament_used_grams: number | null;
-  sliced_for_model: string | null;
   // Tags assigned to this file (#1268). The backend always emits an empty
   // array when a file has no tags, but the field is typed optional so any
   // legacy code path (or mock) that constructs a LibraryFileListItem without
@@ -10127,10 +9283,6 @@ export const discoveryApi = {
 };
 
 // Virtual Printer types
-// Canonical wire values: `archive`, `review`, `queue`, `proxy`. The legacy
-// `immediate` (→ archive) and `print_queue` (→ queue) names are still
-// accepted by the backend so older API clients keep working, but new code
-// should send the canonical names.
 // 'archive' and 'immediate' are older names of 'library', 'print_queue' of 'queue'.
 export type VirtualPrinterMode = 'library' | 'review' | 'queue' | 'proxy' | 'archive' | 'immediate' | 'print_queue';
 
@@ -10239,48 +9391,38 @@ export interface VirtualPrinterListResponse {
   model_serial_prefixes?: Record<string, string>;
 }
 
+interface VirtualPrinterWriteOptions {
+  name?: string;
+  enabled?: boolean;
+  mode?: string;
+  model?: string;
+  access_code?: string;
+  auto_dispatch?: boolean;
+  queue_force_color_match?: boolean;
+  save_ams_mapping?: boolean;
+  gcode_injection?: boolean;
+  bind_ip?: string;
+  remote_interface_ip?: string;
+}
+
 export const multiVirtualPrinterApi = {
   list: () => request<VirtualPrinterListResponse>('/virtual-printers'),
 
-  get: (id: number) => request<VirtualPrinterConfig>(`/virtual-printers/${id}`),
-
-  create: (data: {
-    name?: string;
-    enabled?: boolean;
-    mode?: string;
-    model?: string;
-    access_code?: string;
+  create: (data: VirtualPrinterWriteOptions & {
     target_printer_id?: number;
-    auto_dispatch?: boolean;
-    queue_force_color_match?: boolean;
-    save_ams_mapping?: boolean;
-    gcode_injection?: boolean;
-    bind_ip?: string;
-    remote_interface_ip?: string;
   }) =>
     request<VirtualPrinterConfig>('/virtual-printers', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
 
-  update: (id: number, data: {
-    name?: string;
-    enabled?: boolean;
-    mode?: string;
-    model?: string;
-    access_code?: string;
+  update: (id: number, data: VirtualPrinterWriteOptions & {
     // null clears the target (a queue VP then sends to any printer of its model).
     target_printer_id?: number | null;
     // null: back to the shared "Virtual Printer" folder.
     library_folder_id?: number | null;
     queue_remove_after_print?: boolean;
-    auto_dispatch?: boolean;
-    queue_force_color_match?: boolean;
-    save_ams_mapping?: boolean;
-    gcode_injection?: boolean;
     tailscale_disabled?: boolean;
-    bind_ip?: string;
-    remote_interface_ip?: string;
   }) =>
     request<VirtualPrinterConfig>(`/virtual-printers/${id}`, {
       method: 'PUT',
@@ -10381,8 +9523,6 @@ export const pendingUploadsApi = {
 
   getCount: () => request<{ count: number }>('/pending-uploads/count'),
 
-  get: (id: number) => request<PendingUpload>(`/pending-uploads/${id}`),
-
   // Approve: the file goes to its virtual printer's File Manager folder.
   archive: (id: number, data?: { tags?: string; notes?: string; project_id?: number }) =>
     request<{ id: number; filename: string; folder_id: number | null }>(`/pending-uploads/${id}/archive`, {
@@ -10446,9 +9586,6 @@ export interface FirmwareUploadStatus {
 
 // Firmware API
 export const firmwareApi = {
-  checkUpdates: () =>
-    request<{ updates: FirmwareUpdateInfo[]; updates_available: number }>('/firmware/updates'),
-
   checkPrinterUpdate: (printerId: number) => firmwareUpdateBatch(printerId),
 
   prepareUpload: (printerId: number, version?: string) =>
@@ -10497,31 +9634,8 @@ export const supportApi = {
       body: JSON.stringify({ enabled }),
     }),
 
-  downloadSupportBundle: async () => {
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/support/bundle`, { headers });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    // Get filename from Content-Disposition header or use default
-    const disposition = response.headers.get('Content-Disposition');
-    const filename = parseContentDispositionFilename(disposition) || 'bambuddy-support.zip';
-
-    // Download the blob
-    const blob = await response.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.URL.revokeObjectURL(url);
-  },
+  downloadSupportBundle: () =>
+    downloadFile('/support/bundle', 'bambuddy-support.zip'),
 
   getLogs: (params?: { limit?: number; level?: string; search?: string }) => {
     const searchParams = new URLSearchParams();
@@ -10658,7 +9772,6 @@ export const spoolbuddyApi = {
   getDiagnosticResult: (deviceId: string, type: 'nfc' | 'scale' | 'read_tag') =>
     request<{ diagnostic: string; success: boolean; output: string; exit_code: number }>(
       `/spoolbuddy/diagnostics/${deviceId}/result?diagnostic=${type}`,
-      { method: 'GET' }
     ),
 };
 

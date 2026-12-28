@@ -11,50 +11,21 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from backend.app.models.archive import PrintArchive
-from backend.app.models.library import LibraryFile
-from backend.app.models.print_queue import PrintQueueItem
 from backend.app.services.print_scheduler import PrintScheduler
-from backend.tests.unit.test_scheduler_model_mismatch import _get_item, _run_check_queue, queue_db  # noqa: F401
+from backend.tests.unit.test_scheduler_model_mismatch import (
+    _get_item,
+    _run_check_queue,
+    _seed_item,
+    queue_db,  # noqa: F401
+)
 
 
-async def _add_printer_item(ctx, *, sliced_for_model=None, library_meta=None):
-    """One pending job for printer 1 (an H2D), archive- or library-backed."""
-    async with ctx.session_maker() as db:
-        if library_meta is not None:
-            source = LibraryFile(
-                filename="job.3mf",
-                file_path="/library/job.3mf",
-                file_size=10,
-                file_type="3mf",
-                file_metadata=library_meta,
-            )
-            db.add(source)
-            await db.flush()
-            item = PrintQueueItem(library_file_id=source.id, printer_id=1, status="pending", position=1)
-        else:
-            source = PrintArchive(
-                filename="job.3mf",
-                file_path="archives/job.3mf",
-                file_size=10,
-                status="completed",
-                sliced_for_model=sliced_for_model,
-            )
-            db.add(source)
-            await db.flush()
-            item = PrintQueueItem(archive_id=source.id, printer_id=1, status="pending", position=1)
-        db.add(item)
-        await db.commit()
-        return item.id
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("sliced_for_model", "library_meta"),
     [("X1C", None), (None, {"sliced_for_model": "A1"})],
 )
 async def test_a_job_for_a_printer_of_another_model_is_held(queue_db, sliced_for_model, library_meta):  # noqa: F811
-    item_id = await _add_printer_item(queue_db, sliced_for_model=sliced_for_model, library_meta=library_meta)
+    item_id = await _seed_item(queue_db, printer_id=1, sliced_for_model=sliced_for_model, library_meta=library_meta)
     waiting = AsyncMock()
 
     await _run_check_queue(queue_db, PrintScheduler(), AsyncMock(), waiting)
@@ -69,12 +40,11 @@ async def test_a_job_for_a_printer_of_another_model_is_held(queue_db, sliced_for
     waiting.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("sliced_for_model", ["H2D", None])
 async def test_a_job_the_printer_can_run_goes_on(queue_db, sliced_for_model):  # noqa: F811
     """Same model, or a file that names none: on to the printer checks (here,
     not connected-and-idle, since the printer reports no status)."""
-    item_id = await _add_printer_item(queue_db, sliced_for_model=sliced_for_model)
+    item_id = await _seed_item(queue_db, printer_id=1, sliced_for_model=sliced_for_model)
 
     await _run_check_queue(queue_db, PrintScheduler(), AsyncMock(), AsyncMock())
 

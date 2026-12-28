@@ -23,7 +23,6 @@ from httpx import AsyncClient
 from backend.app.models.print_log import PrintLogEntry
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_stats_total_time_ignores_reconciled_but_keeps_real_runtime(async_client: AsyncClient, db_session):
     base = datetime(2026, 7, 15, 10, 0, 0)

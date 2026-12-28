@@ -68,47 +68,7 @@ class ForgejoBackend(GiteaBackend):
                     "permissions": None,
                 }
 
-            if repo_resp.status_code != 200:
-                return {
-                    "success": False,
-                    "message": f"API error: {repo_resp.status_code}",
-                    "repo_name": None,
-                    "permissions": None,
-                }
-
-            data = repo_resp.json()
-            permissions = data.get("permissions", {})
-            is_private = bool(data.get("private", False))
-
-            if not permissions.get("push", False):
-                return {
-                    "success": False,
-                    "message": "Token does not have push permission to this repository",
-                    "repo_name": data.get("full_name"),
-                    "permissions": permissions,
-                    "is_private": is_private,
-                }
-
-            return {
-                "success": True,
-                "message": "Connection successful",
-                "repo_name": data.get("full_name"),
-                "permissions": permissions,
-                "is_private": is_private,
-            }
-
+            return self._repository_access(repo_resp)
         except Exception as e:
             logger.exception("Forgejo connection test failed")
-            detail = str(e)[:200]
-            message = (
-                f"Connection failed: {type(e).__name__}: {detail}"
-                if detail
-                else f"Connection failed: {type(e).__name__}"
-            )
-            return {
-                "success": False,
-                "message": message,
-                "repo_name": None,
-                "permissions": None,
-                "is_private": None,
-            }
+            return self._connection_failure(e)

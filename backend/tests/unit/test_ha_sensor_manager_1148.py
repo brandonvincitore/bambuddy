@@ -154,21 +154,18 @@ class TestBlockedPrinters:
         db.execute.return_value = SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: sensors))
         return manager, db
 
-    @pytest.mark.asyncio
     async def test_reports_an_alerting_blocking_sensor(self):
         sensor = _sensor(block_print=True)
         manager, db = self._manager_with([sensor], {1: SensorReading("on", None, True, True)})
 
         assert await manager.blocked_printers(db) == {4: "Enclosure Door"}
 
-    @pytest.mark.asyncio
     async def test_silent_when_not_alerting(self):
         sensor = _sensor(block_print=True)
         manager, db = self._manager_with([sensor], {1: SensorReading("off", None, False, True)})
 
         assert await manager.blocked_printers(db) == {}
 
-    @pytest.mark.asyncio
     async def test_silent_when_home_assistant_is_unreachable(self):
         """The queue must keep running when HA is down, not seize up."""
         sensor = _sensor(block_print=True)
@@ -176,7 +173,6 @@ class TestBlockedPrinters:
 
         assert await manager.blocked_printers(db) == {}
 
-    @pytest.mark.asyncio
     async def test_silent_before_the_first_poll(self):
         """A cold cache is not evidence the door is open."""
         sensor = _sensor(block_print=True)
@@ -184,7 +180,6 @@ class TestBlockedPrinters:
 
         assert await manager.blocked_printers(db) == {}
 
-    @pytest.mark.asyncio
     async def test_names_every_blocking_sensor_on_a_printer(self):
         sensors = [
             _sensor(id=1, block_print=True, name="Front Door"),
@@ -210,7 +205,6 @@ class TestNotificationEdge:
         with patch("backend.app.services.notification_service.notification_service", notify):
             await manager._apply(db, [sensor], states)
 
-    @pytest.mark.asyncio
     async def test_fires_once_on_the_way_in(self):
         manager = HASensorManager()
         sensor = _sensor(notify_on_alert=True)
@@ -228,7 +222,6 @@ class TestNotificationEdge:
         await self._apply(manager, sensor, {sensor.entity_id: {"state": "on"}}, notify)
         assert notify.on_ha_sensor_alert.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_silent_on_the_first_poll_after_a_restart(self):
         """Cold cache. Re-announcing every pre-existing alert on every restart
         is how users learn to ignore the alert."""
@@ -241,7 +234,6 @@ class TestNotificationEdge:
         assert notify.on_ha_sensor_alert.await_count == 0
         assert manager.get_reading(sensor.id).alerting is True
 
-    @pytest.mark.asyncio
     async def test_silent_when_the_sensor_opts_out(self):
         manager = HASensorManager()
         sensor = _sensor(notify_on_alert=False)
@@ -252,7 +244,6 @@ class TestNotificationEdge:
 
         assert notify.on_ha_sensor_alert.await_count == 0
 
-    @pytest.mark.asyncio
     async def test_re_arms_after_the_alert_clears(self):
         manager = HASensorManager()
         sensor = _sensor(notify_on_alert=True)
@@ -263,7 +254,6 @@ class TestNotificationEdge:
 
         assert notify.on_ha_sensor_alert.await_count == 2
 
-    @pytest.mark.asyncio
     async def test_a_dropout_does_not_count_as_the_alert_clearing(self):
         """on -> unavailable -> on is one continuous alert, not two.
 
@@ -298,7 +288,6 @@ class TestLastStatePersistence:
         with patch("backend.app.services.notification_service.notification_service", AsyncMock()):
             await manager._apply(db, [sensor], {sensor.entity_id: {"state": state}})
 
-    @pytest.mark.asyncio
     async def test_a_long_text_state_is_cut_to_the_column_width(self):
         manager = HASensorManager()
         sensor = _numeric(last_changed=None, last_checked=None)
@@ -310,7 +299,6 @@ class TestLastStatePersistence:
         # The cache keeps the full state — only what is persisted is cut.
         assert manager.get_reading(sensor.id).state == long_state
 
-    @pytest.mark.asyncio
     async def test_an_unchanged_long_state_is_not_a_change_on_every_poll(self):
         manager = HASensorManager()
         sensor = _numeric(last_changed=None, last_checked=None)
@@ -324,7 +312,6 @@ class TestLastStatePersistence:
         # a difference on every poll and churn last_changed forever.
         assert sensor.last_changed == first_changed
 
-    @pytest.mark.asyncio
     async def test_refresh_one_cuts_it_too(self):
         """The single-sensor path a create or an edit takes, not just the loop."""
         manager = HASensorManager()

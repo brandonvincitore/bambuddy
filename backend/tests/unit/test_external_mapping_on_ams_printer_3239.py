@@ -74,25 +74,21 @@ async def _ensure(status):
     return json.loads(item.ams_mapping) if item.ams_mapping else None
 
 
-@pytest.mark.asyncio
 async def test_the_reporters_job_is_remapped_to_the_ams_tray():
     assert await _ensure(_status(A1_002_AMS, EMPTY_EXTERNAL)) == [0]
 
 
-@pytest.mark.asyncio
 async def test_the_printer_it_was_made_for_keeps_the_external_spool():
     """A1-018: no AMS, black PETG on the external spool."""
     assert await _ensure(_status([], LOADED_EXTERNAL)) == [254]
 
 
-@pytest.mark.asyncio
 async def test_an_external_spool_without_its_filament_set_keeps_printing():
     """No AMS, external spool loaded but never given a filament type: there is
     nothing else to feed from, so the job goes out as it always did."""
     assert await _ensure(_status([], EMPTY_EXTERNAL)) == [254]
 
 
-@pytest.mark.asyncio
 async def test_an_ams_without_the_filament_does_not_take_the_slot():
     """An empty external spool alone proves nothing when the AMS can't print the
     slot either; the mapping is left for the existing checks."""
@@ -106,7 +102,6 @@ async def test_an_ams_without_the_filament_does_not_take_the_slot():
     assert conflict is None
 
 
-@pytest.mark.asyncio
 async def test_another_colour_in_the_ams_does_not_take_the_slot():
     """A job for this very printer whose external spool is just empty for now:
     the printer asking for the spool beats printing it in white."""
@@ -120,7 +115,6 @@ async def test_another_colour_in_the_ams_does_not_take_the_slot():
     assert conflict is None
 
 
-@pytest.mark.asyncio
 async def test_the_conflict_names_the_empty_external_spool():
     scheduler = _scheduler()
     with patch("backend.app.services.print_scheduler.printer_manager") as pm:
@@ -131,7 +125,6 @@ async def test_the_conflict_names_the_empty_external_spool():
     assert "tray 0" in conflict
 
 
-@pytest.mark.asyncio
 async def test_print_anyway_still_keeps_the_users_mapping():
     scheduler = _scheduler()
     item = _item()
@@ -235,16 +228,9 @@ async def _mapping_after_a_pass(session_maker, item_id):
         return item.printer_id, json.loads(item.ams_mapping) if item.ams_mapping else None
 
 
-@pytest.mark.asyncio
-async def test_a_job_moved_to_a_location_is_mapped_for_the_printer_it_gets(session_maker):
-    item_id = await _location_job(session_maker, json.dumps([3]))
-
-    assert await _mapping_after_a_pass(session_maker, item_id) == (2, [0])
-
-
-@pytest.mark.asyncio
-async def test_a_location_job_without_a_mapping_is_matched_the_same(session_maker):
-    item_id = await _location_job(session_maker, None)
+@pytest.mark.parametrize("stored_mapping", [json.dumps([3]), None], ids=["previously-mapped", "unmapped"])
+async def test_a_job_moved_to_a_location_is_mapped_for_the_printer_it_gets(session_maker, stored_mapping):
+    item_id = await _location_job(session_maker, stored_mapping)
 
     assert await _mapping_after_a_pass(session_maker, item_id) == (2, [0])
 
@@ -263,7 +249,6 @@ async def _ensure_unmapped(status, model="A1", required=None):
     return (json.loads(item.ams_mapping) if item.ams_mapping else None), message
 
 
-@pytest.mark.asyncio
 async def test_a_printer_without_ams_prints_from_its_unset_external_spool():
     """A1-018 picks the job from the location: no AMS, and its external spool
     holds the black PETG without a filament set. Without a mapping the print
@@ -271,7 +256,6 @@ async def test_a_printer_without_ams_prints_from_its_unset_external_spool():
     assert await _ensure_unmapped(_status([], EMPTY_EXTERNAL)) == ([254], None)
 
 
-@pytest.mark.asyncio
 async def test_every_printed_filament_goes_to_the_external_spool():
     required = [
         {"slot_id": 1, "type": "PETG", "color": "#000000"},
@@ -280,12 +264,10 @@ async def test_every_printed_filament_goes_to_the_external_spool():
     assert await _ensure_unmapped(_status([], EMPTY_EXTERNAL), required=required) == ([254, -1, 254], None)
 
 
-@pytest.mark.asyncio
 async def test_a_set_external_spool_is_matched_as_before():
     assert await _ensure_unmapped(_status([], LOADED_EXTERNAL)) == ([254], None)
 
 
-@pytest.mark.asyncio
 async def test_an_external_spool_set_to_another_material_still_fails_the_job():
     """The matcher answered: the only spool holds PLA. That stays a failure
     with a message (#2771), not a print in the wrong material."""
@@ -295,19 +277,16 @@ async def test_an_external_spool_set_to_another_material_still_fails_the_job():
     assert message
 
 
-@pytest.mark.asyncio
 async def test_a_printer_with_an_ams_is_not_sent_to_the_external_spool():
     empty_ams = [{"id": "0", "tray": [{"id": "0", "tray_type": ""}]}]
     assert await _ensure_unmapped(_status(empty_ams, EMPTY_EXTERNAL)) == (None, None)
 
 
-@pytest.mark.asyncio
 async def test_a_printer_that_has_not_reported_its_ams_is_left_alone():
     status = SimpleNamespace(raw_data={"vt_tray": [EMPTY_EXTERNAL]}, nozzles=[], fila_switch=None)
     assert await _ensure_unmapped(status) == (None, None)
 
 
-@pytest.mark.asyncio
 async def test_a_dual_nozzle_printer_is_left_alone():
     """Its two external feeds steer the nozzles; which one is not ours to pick."""
     status = _status([], EMPTY_EXTERNAL)
@@ -315,7 +294,6 @@ async def test_a_dual_nozzle_printer_is_left_alone():
     assert await _ensure_unmapped(status, model="H2D") == (None, None)
 
 
-@pytest.mark.asyncio
 async def test_a_job_that_wants_its_colours_matched_strictly_is_left_alone():
     """Force colour match: a spool without a filament set has no colour to check."""
     scheduler = _scheduler()

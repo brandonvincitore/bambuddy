@@ -14,16 +14,9 @@ import pytest
 from backend.app.api.routes import camera
 from backend.app.services import external_camera
 from backend.app.services.camera_profiles import CameraProfile
+from backend.tests.unit.test_camera_ffmpeg_termination import FakeServer
 
 FRAME = b"\xff\xd8frame\xff\xd9"
-
-
-class _FakeServer:
-    def close(self) -> None:
-        pass
-
-    async def wait_closed(self) -> None:
-        pass
 
 
 class _Stdout:
@@ -73,7 +66,7 @@ def rtsp(monkeypatch):
         return _Proc(frames)
 
     async def _fake_proxy(_ip: str, _port: int):
-        return 48998, _FakeServer()
+        return 48998, FakeServer()
 
     async def _recording_sleep(seconds, *args, **kwargs):
         delays.append(seconds)

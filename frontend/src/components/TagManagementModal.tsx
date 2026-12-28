@@ -22,7 +22,6 @@ export function TagManagementModal({ onClose }: TagManagementModalProps) {
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<'count' | 'name'>('count');
 
-  // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -113,7 +112,6 @@ export function TagManagementModal({ onClose }: TagManagementModalProps) {
     }
   };
 
-  // Filter and sort tags
   const filteredTags = tags
     ?.filter(tag => tag.name.toLowerCase().includes(search.toLowerCase()))
     .sort((a, b) => {
@@ -129,7 +127,6 @@ export function TagManagementModal({ onClose }: TagManagementModalProps) {
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
       <Card className="w-full max-w-lg max-h-[80vh] flex flex-col">
         <CardContent className="p-0 flex flex-col min-h-0">
-          {/* Header */}
           <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary flex-shrink-0">
             <div className="flex items-center gap-2">
               <Tag className="w-5 h-5 text-bambu-green" />
@@ -143,7 +140,6 @@ export function TagManagementModal({ onClose }: TagManagementModalProps) {
             </button>
           </div>
 
-          {/* Search and sort */}
           <div className="p-4 border-b border-bambu-dark-tertiary flex-shrink-0">
             <div className="flex gap-2">
               <div className="relative flex-1">
@@ -175,7 +171,6 @@ export function TagManagementModal({ onClose }: TagManagementModalProps) {
             )}
           </div>
 
-          {/* Tags list */}
           <div className="flex-1 overflow-y-auto min-h-0 p-4">
             {isLoading ? (
               <div className="flex items-center justify-center py-8">
@@ -193,7 +188,6 @@ export function TagManagementModal({ onClose }: TagManagementModalProps) {
                     className="flex items-center gap-2 p-2 rounded-lg bg-bambu-dark hover:bg-bambu-dark-tertiary transition-colors group"
                   >
                     {editingTag === tag.name ? (
-                      // Edit mode
                       <div className="flex-1 flex items-center gap-2">
                         <input
                           type="text"
@@ -226,7 +220,6 @@ export function TagManagementModal({ onClose }: TagManagementModalProps) {
                         </Button>
                       </div>
                     ) : deleteConfirm === tag.name ? (
-                      // Delete confirmation
                       <div className="flex-1 flex items-center gap-2">
                         <AlertTriangle className="w-4 h-4 text-yellow-600 dark:text-yellow-400 flex-shrink-0" />
                         <span className="text-sm text-bambu-gray-light flex-1">
@@ -255,7 +248,6 @@ export function TagManagementModal({ onClose }: TagManagementModalProps) {
                         </Button>
                       </div>
                     ) : (
-                      // Normal display
                       <>
                         <Tag className="w-4 h-4 text-bambu-gray flex-shrink-0" />
                         <span className="text-white flex-1 truncate">{tag.name}</span>
@@ -286,7 +278,6 @@ export function TagManagementModal({ onClose }: TagManagementModalProps) {
             )}
           </div>
 
-          {/* Footer */}
           <div className="flex gap-3 p-4 border-t border-bambu-dark-tertiary flex-shrink-0">
             <Button variant="secondary" onClick={onClose} className="flex-1">
               {t('common.close')}

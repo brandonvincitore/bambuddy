@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useMemo } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { announcementsApi, type Announcement, type AnnouncementList, type AnnouncementText } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
@@ -58,7 +58,7 @@ export function useAnnouncements() {
   const visible = data?.visible ?? false;
   const announcements = useMemo(() => data?.announcements ?? [], [data]);
 
-  const markReadMutation = useMutation({
+  const { mutate: markRead } = useMutation({
     mutationFn: announcementsApi.markRead,
     onMutate: (id: string) => {
       queryClient.setQueryData<AnnouncementList>(['announcements'], (old) =>
@@ -67,8 +67,6 @@ export function useAnnouncements() {
     },
     onError: () => queryClient.invalidateQueries({ queryKey: ['announcements'] }),
   });
-  const { mutate } = markReadMutation;
-  const markRead = useCallback((id: string) => mutate(id), [mutate]);
 
   // History is never unread: it was current once, and either read then or missed.
   const unread = useMemo(() => announcements.filter((a) => !a.read && !a.archived), [announcements]);

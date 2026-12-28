@@ -78,7 +78,6 @@ async def _let_leader_start(capture: RecordingCapture) -> None:
     await asyncio.wait_for(capture.started.wait(), timeout=1)
 
 
-@pytest.mark.asyncio
 async def test_simultaneous_callers_share_one_capture(patch_capture):
     """The reported collision: two consumers, one connection, two frames."""
     gate = asyncio.Event()
@@ -95,7 +94,6 @@ async def test_simultaneous_callers_share_one_capture(patch_capture):
     assert capture.count == 1
 
 
-@pytest.mark.asyncio
 async def test_five_callers_one_capture(patch_capture):
     gate = asyncio.Event()
     capture = patch_capture(RecordingCapture(gate=gate))
@@ -110,7 +108,6 @@ async def test_five_callers_one_capture(patch_capture):
     assert capture.count == 1
 
 
-@pytest.mark.asyncio
 async def test_different_cameras_do_not_coalesce(patch_capture):
     """The one-connection limit is per camera, so the key must be too."""
     gate = asyncio.Event()
@@ -127,7 +124,6 @@ async def test_different_cameras_do_not_coalesce(patch_capture):
     assert {url for url, *_ in capture.calls} == {"/dev/video1", "/dev/video2"}
 
 
-@pytest.mark.asyncio
 async def test_different_snapshot_url_does_not_coalesce(patch_capture):
     """#1177's snapshot_url override routes to a different endpoint entirely -
     two printers sharing a camera_url but differing only in snapshot_url must
@@ -145,7 +141,6 @@ async def test_different_snapshot_url_does_not_coalesce(patch_capture):
     assert capture.count == 2
 
 
-@pytest.mark.asyncio
 async def test_coalescing_is_not_caching(patch_capture):
     """Sequential callers each capture fresh.
 
@@ -160,7 +155,6 @@ async def test_coalescing_is_not_caching(patch_capture):
     assert capture.count == 2
 
 
-@pytest.mark.asyncio
 async def test_registry_is_empty_after_a_capture_finishes(patch_capture):
     """No leak, and nothing left behind for the next caller to join."""
     patch_capture(RecordingCapture())
@@ -172,7 +166,6 @@ async def test_registry_is_empty_after_a_capture_finishes(patch_capture):
     assert capture_in_flight("/dev/video1", "usb") is False
 
 
-@pytest.mark.asyncio
 async def test_failed_leader_does_not_poison_its_followers(patch_capture):
     """A follower that never got its own attempt gets one when the leader fails.
 
@@ -194,7 +187,6 @@ async def test_failed_leader_does_not_poison_its_followers(patch_capture):
     assert capture.count == 2
 
 
-@pytest.mark.asyncio
 async def test_two_consecutive_failures_give_up(patch_capture):
     """Bounded retry: a follower doesn't chase failing captures forever.
 
@@ -220,7 +212,6 @@ async def test_two_consecutive_failures_give_up(patch_capture):
     assert capture.count == 2
 
 
-@pytest.mark.asyncio
 async def test_follower_timeout_does_not_sabotage_the_capture(patch_capture):
     """A follower giving up leaves the capture running for everyone else.
 
@@ -244,7 +235,6 @@ async def test_follower_timeout_does_not_sabotage_the_capture(patch_capture):
     assert capture.count == 1
 
 
-@pytest.mark.asyncio
 async def test_cancelled_leader_still_delivers_to_followers(patch_capture):
     """Snapshot/capture requests get cancelled routinely (client navigates
     away mid-request). The follower must not lose the frame because the
@@ -266,7 +256,6 @@ async def test_cancelled_leader_still_delivers_to_followers(patch_capture):
     assert capture.count == 1
 
 
-@pytest.mark.asyncio
 async def test_cancelling_a_follower_leaves_the_leader_alone(patch_capture):
     """The mirror case: the follower's cancellation is its own business."""
     gate = asyncio.Event()
@@ -286,7 +275,6 @@ async def test_cancelling_a_follower_leaves_the_leader_alone(patch_capture):
     assert capture.count == 1
 
 
-@pytest.mark.asyncio
 async def test_capture_in_flight_reports_the_window(patch_capture):
     """The predicate a diagnose-style caller would use to know it will join,
     not measure its own connection."""
@@ -321,26 +309,18 @@ async def test_capture_in_flight_reports_the_window(patch_capture):
 # in _capture_frame_uncoalesced's own blanket catch.
 
 
-@pytest.mark.asyncio
-async def test_an_unexpected_error_is_reported_as_a_failed_capture():
+async def test_an_unexpected_error_is_reported_as_a_failed_capture(monkeypatch):
     """Not every failure is an OSError. An IncompleteReadError is an EOFError,
     which none of the per-type helpers catch."""
 
     async def raising(url, timeout):
         raise asyncio.IncompleteReadError(partial=b"", expected=4)
 
-    import backend.app.services.external_camera as ec
-
-    original = ec._capture_snapshot
-    ec._capture_snapshot = raising
-    try:
-        result = await ec._capture_frame_uncoalesced("http://cam/snap", "snapshot", 5, None)
-    finally:
-        ec._capture_snapshot = original
+    monkeypatch.setattr(ec_module, "_capture_snapshot", raising)
+    result = await ec_module._capture_frame_uncoalesced("http://cam/snap", "snapshot", 5, None)
     assert result is None
 
 
-@pytest.mark.asyncio
 async def test_a_raising_leader_does_not_take_its_followers_down_with_it(monkeypatch):
     """The whole point of coalescing is that one caller's connection serves
     several. It must not also mean one caller's crash fails several.
@@ -381,7 +361,6 @@ async def test_a_raising_leader_does_not_take_its_followers_down_with_it(monkeyp
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_connection_reports_when_it_shared_someone_elses_capture(patch_capture):
     """A test landing while Obico is mid-poll gets that frame back. Reporting a
     bare success would credit a connection this test never made — and forcing
@@ -406,7 +385,6 @@ async def test_connection_reports_when_it_shared_someone_elses_capture(patch_cap
     assert capture.count == 1, "no second connection was opened"
 
 
-@pytest.mark.asyncio
 async def test_connection_reports_its_own_capture_as_not_coalesced(patch_capture):
     from backend.app.services.external_camera import test_connection
 
@@ -418,7 +396,6 @@ async def test_connection_reports_its_own_capture_as_not_coalesced(patch_capture
     assert capture.count == 1
 
 
-@pytest.mark.asyncio
 async def test_connection_reports_coalesced_on_the_failure_path_too(patch_capture):
     """The flag describes where the answer came from, not whether it was good."""
     from backend.app.services.external_camera import test_connection
@@ -442,7 +419,6 @@ async def test_connection_reports_coalesced_on_the_failure_path_too(patch_captur
 CREDENTIALED_URL = "rtsp://admin:hunter2@192.168.1.50:554/Streaming/Channels/101"
 
 
-@pytest.mark.asyncio
 async def test_the_reuse_log_line_redacts_the_password(patch_capture, caplog):
     gate = asyncio.Event()
     capture = patch_capture(RecordingCapture(frames=(FRAME_A,), gate=gate))
@@ -458,7 +434,6 @@ async def test_the_reuse_log_line_redacts_the_password(patch_capture, caplog):
     assert not [r.getMessage() for r in caplog.records if "hunter2" in r.getMessage()]
 
 
-@pytest.mark.asyncio
 async def test_the_gave_up_waiting_log_line_redacts_the_password(patch_capture, caplog):
     """This one is a warning, so it shows at the default level and lands in
     support bundles."""
@@ -477,7 +452,6 @@ async def test_the_gave_up_waiting_log_line_redacts_the_password(patch_capture, 
     assert not [m for m in messages if "hunter2" in m]
 
 
-@pytest.mark.asyncio
 async def test_the_failed_capture_log_line_redacts_the_password(patch_capture, caplog):
     gate = asyncio.Event()
     capture = patch_capture(RecordingCapture(frames=(None, FRAME_B), gate=gate))

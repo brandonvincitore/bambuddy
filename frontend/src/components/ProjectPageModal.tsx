@@ -52,7 +52,6 @@ export function ProjectPageModal({ archiveId, archiveName, onClose }: ProjectPag
     },
   });
 
-  // Handle escape key to close modal
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -69,7 +68,6 @@ export function ProjectPageModal({ archiveId, archiveName, onClose }: ProjectPag
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [selectedImageIndex, isEditing, onClose]);
 
-  // Combine all images for gallery
   const allImages = [
     ...(projectPage?.model_pictures || []),
     ...(projectPage?.profile_pictures || []),
@@ -113,7 +111,6 @@ export function ProjectPageModal({ archiveId, archiveName, onClose }: ProjectPag
     allImages.length > 0
   );
 
-  // Handle backdrop click to close modal
   const handleBackdropClick = (e: React.MouseEvent) => {
     if (e.target === e.currentTarget) {
       onClose();
@@ -126,7 +123,6 @@ export function ProjectPageModal({ archiveId, archiveName, onClose }: ProjectPag
       onClick={handleBackdropClick}
     >
       <div className="bg-bambu-dark-secondary rounded-xl max-w-4xl w-full max-h-[90vh] overflow-hidden flex flex-col">
-        {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
           <div className="flex items-center gap-3">
             <FileText className="w-5 h-5 text-bambu-green" />
@@ -167,7 +163,6 @@ export function ProjectPageModal({ archiveId, archiveName, onClose }: ProjectPag
           </div>
         </div>
 
-        {/* Content */}
         <div className="flex-1 overflow-y-auto p-6">
           {isLoading && (
             <div className="flex items-center justify-center py-12">
@@ -275,7 +270,6 @@ export function ProjectPageModal({ archiveId, archiveName, onClose }: ProjectPag
                 </div>
               </div>
 
-              {/* Description */}
               {(projectPage.description || isEditing) && (
                 <div className="space-y-2">
                   <h4 className="text-sm font-medium text-bambu-gray uppercase tracking-wide">
@@ -298,7 +292,6 @@ export function ProjectPageModal({ archiveId, archiveName, onClose }: ProjectPag
                 </div>
               )}
 
-              {/* Profile Info */}
               {(projectPage.profile_title || projectPage.profile_description || isEditing) && (
                 <div className="space-y-2 p-4 bg-bambu-dark rounded-lg">
                   <h4 className="text-sm font-medium text-bambu-gray uppercase tracking-wide">
@@ -342,7 +335,6 @@ export function ProjectPageModal({ archiveId, archiveName, onClose }: ProjectPag
                 </div>
               )}
 
-              {/* Image Gallery */}
               {allImages.length > 0 && (
                 <div className="space-y-2">
                   <h4 className="text-sm font-medium text-bambu-gray uppercase tracking-wide flex items-center gap-2">
@@ -367,7 +359,6 @@ export function ProjectPageModal({ archiveId, archiveName, onClose }: ProjectPag
                 </div>
               )}
 
-              {/* MakerWorld Link */}
               {projectPage.design_model_id && (
                 <div className="pt-4 border-t border-bambu-dark-tertiary">
                   <a
@@ -386,7 +377,6 @@ export function ProjectPageModal({ archiveId, archiveName, onClose }: ProjectPag
         </div>
       </div>
 
-      {/* Image Lightbox */}
       {selectedImageIndex !== null && allImages[selectedImageIndex] && (
         <div
           className="fixed inset-0 bg-black/90 flex items-center justify-center z-60"

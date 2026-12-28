@@ -129,7 +129,6 @@ function Test-Docker {
 }
 
 function Get-DefaultTimeZone {
-    if ($TimeZone) { return $TimeZone }
     try {
         $tz = (Get-TimeZone).Id
         # Get-TimeZone returns Windows IDs ("W. Europe Standard Time"). Docker

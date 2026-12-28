@@ -151,9 +151,7 @@ def _install_type() -> str:
 
 
 async def install_facts(db: AsyncSession) -> InstallFacts:
-    beta_setting = (
-        await db.execute(select(Settings.value).where(Settings.key == "include_beta_updates"))
-    ).scalar_one_or_none()
+    beta_setting = await _get(db, "include_beta_updates")
     # Beta testers are the installs that asked for betas, and the ones running one.
     prerelease = bool(re.search(r"[a-zA-Z]", APP_VERSION.lstrip("v")))
     beta = prerelease or (beta_setting or "").lower() == "true"
@@ -456,8 +454,6 @@ async def _loop() -> None:
         try:
             async with async_session() as db:
                 await refresh(db)
-        except asyncio.CancelledError:
-            raise
         except Exception:
             logger.exception("Announcements refresh failed")
         await asyncio.sleep(FETCH_INTERVAL_SECONDS + random.uniform(0, FETCH_JITTER_SECONDS))

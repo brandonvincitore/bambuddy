@@ -67,10 +67,7 @@ def test_linux_does_not_use_psutil(mock_sys):
 def test_psutil_path_filters_and_returns_bindable_ips():
     """The psutil path drops loopback/link-local/down ifaces, keeps real + VPN ones."""
     addrs, stats = _fake_psutil()
-    with (
-        patch("psutil.net_if_addrs", return_value=addrs),
-        patch("psutil.net_if_stats", return_value=stats),
-    ):
+    with _patch_psutil(addrs, stats):
         result = network_utils._get_network_interfaces_psutil()
 
     by_name = {i["name"]: i for i in result}

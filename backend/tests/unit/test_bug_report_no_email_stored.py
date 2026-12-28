@@ -20,7 +20,6 @@ def _relay(response=None, error=None):
     client = AsyncMock()
     client.post = AsyncMock(side_effect=error) if error else AsyncMock(return_value=response)
     client.__aenter__ = AsyncMock(return_value=client)
-    client.__aexit__ = AsyncMock(return_value=False)
     return client
 
 
@@ -30,7 +29,6 @@ def _response(status, body=None):
     return response
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "relay",
     [
@@ -46,7 +44,6 @@ async def test_the_stored_report_has_no_email(relay):
     db.add = MagicMock()
     session = MagicMock()
     session.return_value.__aenter__ = AsyncMock(return_value=db)
-    session.return_value.__aexit__ = AsyncMock(return_value=False)
 
     with (
         patch("backend.app.services.bug_report.httpx.AsyncClient", return_value=relay),
@@ -61,7 +58,6 @@ async def test_the_stored_report_has_no_email(relay):
     assert relay.post.await_args.kwargs["json"]["reporter_email"] == EMAIL
 
 
-@pytest.mark.asyncio
 async def test_emails_stored_before_are_cleared():
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import create_async_engine

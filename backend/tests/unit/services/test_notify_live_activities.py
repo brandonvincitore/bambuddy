@@ -1,5 +1,6 @@
 """Lifecycle protocol tests with real persistence and a fake Notify gateway."""
 
+import asyncio
 import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -63,31 +64,22 @@ async def setup(tmp_path, monkeypatch):
 
 
 def state(**values):
-    return (
-        SimpleNamespace(
-            connected=True,
-            state="RUNNING",
-            subtask_id="job1",
-            subtask_name="Test print",
-            current_print="test.3mf",
-            progress=42,
-            remaining_time=15,
-            layer_num=42,
-            total_layers=100,
-            raw_data={},
-            hms_errors=[],
-            temperatures={"nozzle": 210, "bed": 60},
-            stg_cur=-1,
-            **values,
-        )
-        if not values
-        else SimpleNamespace(
-            **{
-                **vars(state()),
-                **values,
-            }
-        )
-    )
+    defaults = {
+        "connected": True,
+        "state": "RUNNING",
+        "subtask_id": "job1",
+        "subtask_name": "Test print",
+        "current_print": "test.3mf",
+        "progress": 42,
+        "remaining_time": 15,
+        "layer_num": 42,
+        "total_layers": 100,
+        "raw_data": {},
+        "hms_errors": [],
+        "temperatures": {"nozzle": 210, "bed": 60},
+        "stg_cur": -1,
+    }
+    return SimpleNamespace(**(defaults | values))
 
 
 async def rows(factory):
@@ -102,15 +94,26 @@ async def start(setup):
     return service, api, factory, clock
 
 
-@pytest.mark.asyncio
-async def test_start_independent_of_push_digest_and_group_thread(setup):
-    service, api, factory, clock = setup
+async def update_provider_config(factory, **values):
     async with factory() as db:
         provider = await db.get(NotificationProvider, 1)
         config = json.loads(provider.config)
-        config["group_type"] = "Workshop"
+        config.update(values)
         provider.config = json.dumps(config)
         await db.commit()
+    return config
+
+
+async def set_provider_enabled(factory, enabled):
+    async with factory() as db:
+        provider = await db.get(NotificationProvider, 1)
+        provider.enabled = enabled
+        await db.commit()
+
+
+async def test_start_independent_of_push_digest_and_group_thread(setup):
+    service, api, factory, clock = setup
+    await update_provider_config(factory, group_type="Workshop")
     await start(setup)
     assert api.start_activity.await_count == 1
     assert (await rows(factory))[0].activity_id == "LA123456"
@@ -118,7 +121,6 @@ async def test_start_independent_of_push_digest_and_group_thread(setup):
     assert api.start_activity.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_startup_drops_rows_of_provider_deleted_before_cleanup_drained(setup):
     service, api, factory, clock = await start(setup)
     assert len(await rows(factory)) == 1
@@ -133,7 +135,6 @@ async def test_startup_drops_rows_of_provider_deleted_before_cleanup_drained(set
     assert await rows(factory) == []
 
 
-@pytest.mark.asyncio
 async def test_restart_reuses_exact_id_without_new_start(setup, monkeypatch):
     service, api, factory, clock = await start(setup)
     clock[0] += timedelta(minutes=2)
@@ -146,7 +147,6 @@ async def test_restart_reuses_exact_id_without_new_start(setup, monkeypatch):
     assert api.update_activity.call_args.args[0] == "LA123456"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("phase,connected,expected", [("PAUSE", True, "Paused"), ("RUNNING", False, "Printer offline")])
 async def test_pause_disconnect_clear_countdown_then_resume(setup, phase, connected, expected):
     service, api, factory, clock = await start(setup)
@@ -161,7 +161,6 @@ async def test_pause_disconnect_clear_countdown_then_resume(setup, phase, connec
     assert api.start_activity.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_frozen_eta_does_not_drift(setup):
     service, api, factory, clock = await start(setup)
     clock[0] += timedelta(minutes=2)
@@ -173,7 +172,6 @@ async def test_frozen_eta_does_not_drift(setup):
     assert api.update_activity.call_args.args[2]["endsIn"] == 600
 
 
-@pytest.mark.asyncio
 async def test_quiet_hours_block_starts_but_not_updates_or_ends(setup, monkeypatch):
     service, api, factory, clock = setup
     monkeypatch.setattr(service, "_quiet", lambda provider: True)
@@ -191,7 +189,6 @@ async def test_quiet_hours_block_starts_but_not_updates_or_ends(setup, monkeypat
     assert api.end_activity.call_args.args[2]["progress"] == 100
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["dismissed", "dead-token", "never-started", "script"])
 async def test_terminal_suppression_survives_restart(setup, monkeypatch, reason):
     service, api, factory, clock = await start(setup)
@@ -209,7 +206,6 @@ async def test_terminal_suppression_survives_restart(setup, monkeypatch, reason)
     assert api.start_activity.await_count == 2
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["expired", "overdue", "abandoned"])
 async def test_expiry_rolls_over_only_for_live_print(setup, reason):
     service, api, factory, clock = await start(setup)
@@ -221,7 +217,6 @@ async def test_expiry_rolls_over_only_for_live_print(setup, reason):
     assert (await rows(factory))[0].activity_id == "LA654321"
 
 
-@pytest.mark.asyncio
 async def test_eight_hour_ceiling_polls_before_rollover(setup):
     service, api, factory, clock = await start(setup)
     clock[0] += timedelta(hours=8)
@@ -231,7 +226,6 @@ async def test_eight_hour_ceiling_polls_before_rollover(setup):
     assert api.start_activity.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_ambiguous_start_with_id_is_reconciled_without_duplication(setup):
     service, api, factory, clock = setup
     api.start_activity.side_effect = NotifyError(
@@ -245,7 +239,6 @@ async def test_ambiguous_start_with_id_is_reconciled_without_duplication(setup):
     assert api.start_activity.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_ambiguous_start_without_id_never_repeats(setup):
     service, api, factory, clock = setup
     api.start_activity.side_effect = NotifyError("timeout", delivery_state="unknown")
@@ -256,7 +249,6 @@ async def test_ambiguous_start_without_id_never_repeats(setup):
     assert (await rows(factory))[0].state == "suppressed"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error",
     [
@@ -278,7 +270,6 @@ async def test_retryable_starts_honor_backoff(setup, error):
     assert api.start_activity.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_end_intent_survives_failure_restart_and_next_job(setup, monkeypatch):
     service, api, factory, clock = await start(setup)
     api.end_activity.side_effect = NotifyError("timeout", delivery_state="unknown")
@@ -298,7 +289,6 @@ async def test_end_intent_survives_failure_restart_and_next_job(setup, monkeypat
     assert (await rows(factory))[0].state == "ended"
 
 
-@pytest.mark.asyncio
 async def test_late_complete_does_not_end_new_job(setup):
     service, api, factory, clock = await start(setup)
     service.observe(1, state(subtask_id="job2"))
@@ -309,7 +299,6 @@ async def test_late_complete_does_not_end_new_job(setup):
     api.end_activity.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_fallback_survives_delta_and_late_job_id(setup):
     service, api, factory, clock = setup
     service.print_started(1, state(subtask_id=None, raw_data={"gcode_start_time": 12345}))
@@ -324,19 +313,14 @@ async def test_fallback_survives_delta_and_late_job_id(setup):
     assert api.end_activity.await_count == 0
 
 
-@pytest.mark.asyncio
 async def test_scope_and_disabled_provider_end_tiles(setup):
     service, api, factory, clock = await start(setup)
-    async with factory() as db:
-        provider = await db.get(NotificationProvider, 1)
-        provider.enabled = False
-        await db.commit()
+    await set_provider_enabled(factory, False)
     await service.tick()
     assert api.end_activity.await_count == 1
     assert (await rows(factory))[0].state == "ended"
 
 
-@pytest.mark.asyncio
 async def test_delete_printer_retains_id_until_remote_end(setup):
     service, api, factory, clock = await start(setup)
     async with factory() as db:
@@ -347,7 +331,6 @@ async def test_delete_printer_retains_id_until_remote_end(setup):
     assert (await rows(factory))[0].state == "ended"
 
 
-@pytest.mark.asyncio
 async def test_cleanup_uses_old_token_and_removes_ownership(setup):
     service, api, factory, clock = await start(setup)
     await service.cleanup_provider(1, {"device_id": "ABC12345", "token": "secret"})
@@ -355,29 +338,13 @@ async def test_cleanup_uses_old_token_and_removes_ownership(setup):
     assert await rows(factory) == []
 
 
-@pytest.mark.asyncio
-async def test_http_never_holds_database_session_and_concurrent_ticks_deduplicate(setup):
-    import asyncio
-
+async def test_http_never_holds_database_session_and_concurrent_ticks_deduplicate(setup, track_sessions):
     service, api, factory, clock = setup
-    entered = 0
-
-    class TrackedSession:
-        async def __aenter__(self):
-            nonlocal entered
-            entered += 1
-            self.db = factory()
-            return await self.db.__aenter__()
-
-        async def __aexit__(self, *args):
-            nonlocal entered
-            await self.db.__aexit__(*args)
-            entered -= 1
-
-    service._session = TrackedSession
+    tracked_session = track_sessions(factory)
+    service._session = tracked_session
 
     async def send(*args):
-        assert entered == 0
+        assert tracked_session.open_count == 0
         await asyncio.sleep(0)
         return {"activityId": "LA123456"}
 
@@ -405,7 +372,6 @@ def test_advanced_content_and_utf8_budget():
     assert snapshot.content("P1", {"live_activity_style": "none"})["progress"] is None
 
 
-@pytest.mark.asyncio
 async def test_fallback_dismissal_follows_late_id_across_restart(setup, monkeypatch):
     service, api, factory, clock = setup
     service.print_started(1, state(subtask_id=None))
@@ -423,7 +389,6 @@ async def test_fallback_dismissal_follows_late_id_across_restart(setup, monkeypa
     assert api.start_activity.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_end_retry_without_any_printer_snapshot(setup):
     service, api, factory, clock = await start(setup)
     api.end_activity.side_effect = NotifyError("unavailable", status_code=503)
@@ -437,7 +402,6 @@ async def test_end_retry_without_any_printer_snapshot(setup):
     assert (await rows(factory))[0].state == "ended"
 
 
-@pytest.mark.asyncio
 async def test_printer_scope_new_provider_separate_ownership(setup):
     service, api, factory, clock = setup
     async with factory() as db:
@@ -463,7 +427,6 @@ async def test_printer_scope_new_provider_separate_ownership(setup):
     assert {r.provider_id for r in await rows(factory)} == {1, 2}
 
 
-@pytest.mark.asyncio
 async def test_unknown_start_record_after_process_crash_is_never_restarted(setup):
     service, api, factory, clock = await start(setup)
     async with factory() as db:
@@ -477,7 +440,6 @@ async def test_unknown_start_record_after_process_crash_is_never_restarted(setup
     assert (await rows(factory))[0].state == "suppressed"
 
 
-@pytest.mark.asyncio
 async def test_410_is_polled_for_reason_before_any_rollover(setup):
     service, api, factory, clock = await start(setup)
     api.update_activity.side_effect = NotifyError("gone", status_code=410)
@@ -494,15 +456,9 @@ def fault(description="Nozzle temperature malfunction", severity=2, full_code="0
     return SimpleNamespace(description=description, severity=severity, full_code=full_code, actions=actions)
 
 
-@pytest.mark.asyncio
 async def test_running_printer_fault_replaces_counter_and_restores_after_clear(setup):
     service, api, factory, clock = await start(setup)
-    async with factory() as db:
-        provider = await db.get(NotificationProvider, 1)
-        config = json.loads(provider.config)
-        config.update(live_activity_metrics=["progress", "eta"], live_activity_stage=True)
-        provider.config = json.dumps(config)
-        await db.commit()
+    await update_provider_config(factory, live_activity_metrics=["progress", "eta"], live_activity_stage=True)
     service.observe(1, state(hms_errors=[fault()]))
     await service.tick()
     content = api.update_activity.call_args.args[2]
@@ -545,22 +501,15 @@ def test_advisory_does_not_interrupt_live_countdown(error):
     assert content["endsIn"] == 900
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("device_id", ["GRP12345", "WB123456", "MC123456"])
 async def test_non_ios_devices_never_start_activity(setup, device_id):
     service, api, factory, clock = setup
-    async with factory() as db:
-        provider = await db.get(NotificationProvider, 1)
-        config = json.loads(provider.config)
-        config["device_id"] = device_id
-        provider.config = json.dumps(config)
-        await db.commit()
+    await update_provider_config(factory, device_id=device_id)
     service.observe(1, state())
     await service.tick()
     api.start_activity.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_new_start_resets_previous_progress_and_eta_until_fresh_telemetry(setup):
     service, api, factory, clock = setup
     service.print_started(1, state(progress=99, remaining_time=1))
@@ -579,7 +528,6 @@ async def test_new_start_resets_previous_progress_and_eta_until_fresh_telemetry(
     assert api.update_activity.call_args.args[2]["endsIn"] == 3000
 
 
-@pytest.mark.asyncio
 async def test_old_tile_must_end_before_starting_next_job(setup):
     service, api, factory, clock = await start(setup)
     api.end_activity.side_effect = NotifyError("unavailable", status_code=503)
@@ -593,7 +541,6 @@ async def test_old_tile_must_end_before_starting_next_job(setup):
     assert api.start_activity.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_complete_matches_learned_job_id_for_fallback_row(setup):
     service, api, factory, clock = setup
     service.print_started(1, state(subtask_id=None))
@@ -614,19 +561,12 @@ def test_preparation_does_not_display_previous_print_progress():
     assert content["metrics"][0]["value"] == "0%"
 
 
-@pytest.mark.asyncio
 async def test_reenable_resumes_current_print_after_successful_cleanup(setup):
     service, api, factory, clock = await start(setup)
-    async with factory() as db:
-        provider = await db.get(NotificationProvider, 1)
-        provider.enabled = False
-        await db.commit()
+    await set_provider_enabled(factory, False)
     await service.tick()
     assert (await rows(factory))[0].end_reason == "disabled"
-    async with factory() as db:
-        provider = await db.get(NotificationProvider, 1)
-        provider.enabled = True
-        await db.commit()
+    await set_provider_enabled(factory, True)
     await service.tick()
     assert api.start_activity.await_count == 1  # Wait for fresh telemetry after dormant time.
     service.observe(1, state())
@@ -634,19 +574,12 @@ async def test_reenable_resumes_current_print_after_successful_cleanup(setup):
     assert api.start_activity.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_reenable_waits_for_failed_cleanup_before_restarting(setup):
     service, api, factory, clock = await start(setup)
-    async with factory() as db:
-        provider = await db.get(NotificationProvider, 1)
-        provider.enabled = False
-        await db.commit()
+    await set_provider_enabled(factory, False)
     api.end_activity.side_effect = NotifyError("unavailable", status_code=503)
     await service.tick()
-    async with factory() as db:
-        provider = await db.get(NotificationProvider, 1)
-        provider.enabled = True
-        await db.commit()
+    await set_provider_enabled(factory, True)
     await service.tick()
     assert api.start_activity.await_count == 1
     api.end_activity.side_effect = None
@@ -665,15 +598,9 @@ def test_default_tile_uses_native_timer_without_metric_chips(config):
     assert content["trailing"] is None
 
 
-@pytest.mark.asyncio
 async def test_disabling_optional_metrics_clears_chips_and_preserves_timer(setup):
     service, api, factory, clock = setup
-    async with factory() as db:
-        provider = await db.get(NotificationProvider, 1)
-        config = json.loads(provider.config)
-        config["live_activity_metrics"] = ["progress", "eta"]
-        provider.config = json.dumps(config)
-        await db.commit()
+    config = await update_provider_config(factory, live_activity_metrics=["progress", "eta"])
     await start(setup)
     content = api.start_activity.call_args.args[2]
     assert content["endsIn"] == 900
@@ -691,17 +618,9 @@ async def test_disabling_optional_metrics_clears_chips_and_preserves_timer(setup
     assert api.start_activity.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_dormant_worker_has_no_periodic_sql_or_mqtt_wakeups(setup):
-    import asyncio
-
-    from sqlalchemy import event
-
     service, api, factory, clock = setup
-    async with factory() as db:
-        provider = await db.get(NotificationProvider, 1)
-        provider.enabled = False
-        await db.commit()
+    await set_provider_enabled(factory, False)
     queries = []
     engine = factory.kw["bind"]
 
@@ -729,7 +648,6 @@ async def test_dormant_worker_has_no_periodic_sql_or_mqtt_wakeups(setup):
         event.remove(engine.sync_engine, "before_cursor_execute", record)
 
 
-@pytest.mark.asyncio
 async def test_startup_waits_for_real_status_before_touching_existing_activity(setup):
     service, api, factory, clock = await start(setup)
     clock[0] += timedelta(minutes=2)
@@ -744,7 +662,6 @@ async def test_startup_waits_for_real_status_before_touching_existing_activity(s
     api.get_activity.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("connected", [None, False, True])
 async def test_startup_grace_expires_without_real_status_and_reconnect_resumes(setup, connected):
     service, api, factory, clock = await start(setup)
@@ -788,7 +705,6 @@ async def test_startup_grace_expires_without_real_status_and_reconnect_resumes(s
     assert api.start_activity.await_count == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["expired", "dismissed"])
 async def test_startup_grace_never_restarts_an_offline_printers_activity(setup, reason):
     service, api, factory, clock = await start(setup)
@@ -804,15 +720,9 @@ async def test_startup_grace_never_restarts_an_offline_printers_activity(setup, 
     assert (await rows(factory))[0].state == ("pending" if reason == "expired" else "suppressed")
 
 
-@pytest.mark.asyncio
 async def test_startup_offline_clears_saved_eta_labels(setup):
     service, api, factory, clock = setup
-    async with factory() as db:
-        provider = await db.get(NotificationProvider, 1)
-        config = json.loads(provider.config)
-        config["live_activity_metrics"] = ["progress", "eta", "nozzle"]
-        provider.config = json.dumps(config)
-        await db.commit()
+    await update_provider_config(factory, live_activity_metrics=["progress", "eta", "nozzle"])
     service.observe(1, state(remaining_time=25 * 60))
     await service.tick()
     original = api.start_activity.call_args.args[2]
@@ -831,10 +741,7 @@ async def test_startup_offline_clears_saved_eta_labels(setup):
     assert content["progress"] == 42
 
 
-@pytest.mark.asyncio
 async def test_scheduled_cleanup_does_not_wait_for_create_and_keeps_late_handle(setup):
-    import asyncio
-
     service, api, factory, clock = setup
     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -864,12 +771,7 @@ async def test_scheduled_cleanup_does_not_wait_for_create_and_keeps_late_handle(
         await service.close()
 
 
-@pytest.mark.asyncio
 async def test_boot_cleans_disabled_activity_without_printer_queries_or_pruning(setup):
-    import asyncio
-
-    from sqlalchemy import event
-
     service, api, factory, clock = await start(setup)
     async with factory() as db:
         (await db.get(NotificationProvider, 1)).enabled = False

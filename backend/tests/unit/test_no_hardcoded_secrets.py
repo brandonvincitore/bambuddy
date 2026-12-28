@@ -15,10 +15,7 @@ whether the call site happens to enforce env-var presence today. The
 goal is to keep that string class out of the codebase entirely so
 future code paths cannot re-introduce the same vulnerability shape.
 
-If you need one of these strings as a test input (e.g. asserting that
-a forged token signed with the old leaked secret is *rejected*), use
-the ``ALLOWED_TEST_INPUT_PATTERNS`` allowlist below — never the
-production source.
+Test fixtures are outside the production source scanned here.
 """
 
 from __future__ import annotations
@@ -63,9 +60,7 @@ def _python_files_under(root: Path) -> list[Path]:
 def _string_literals_in(file_path: Path) -> list[tuple[int, str]]:
     """Return (lineno, value) for every string literal in ``file_path``.
 
-    Uses ``ast`` to avoid false positives from comments / docstrings;
-    docstrings are ``ast.Constant`` too but we explicitly include them
-    because a docstring is not a safe place to put a credential either.
+    The AST excludes comments and includes docstrings as string literals.
     Returns an empty list on syntax-error files rather than crashing —
     a parse failure means the file has a separate bug and we don't want
     this test to mask it.

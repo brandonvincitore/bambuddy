@@ -97,7 +97,6 @@ def test_a_normal_print_is_unchanged():
     assert _run(frames) == [25, 50, 75]
 
 
-@pytest.mark.asyncio
 async def test_a_new_print_starts_its_milestones_from_zero():
     """A printer can go from FINISH at 100% straight into the next print.
 

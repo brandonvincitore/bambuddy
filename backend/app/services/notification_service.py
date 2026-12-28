@@ -314,10 +314,8 @@ class NotificationService:
 
             # Handle overnight quiet hours (e.g., 22:00 to 07:00)
             if start_minutes > end_minutes:
-                # Quiet hours span midnight
                 return current_time >= start_minutes or current_time < end_minutes
             else:
-                # Same day quiet hours
                 return start_minutes <= current_time < end_minutes
         except (ValueError, TypeError, AttributeError):
             logger.warning("Invalid quiet hours format for provider %s", provider.name)
@@ -330,7 +328,6 @@ class NotificationService:
         this read runs before the provider is contacted, and must not be the
         thing that opens a write transaction on the caller's session (#2770).
         """
-        # Check cache first
         if event_type in self._template_cache:
             return self._template_cache[event_type]
 
@@ -422,7 +419,6 @@ class NotificationService:
 
         # Strip path prefix (e.g., /data/Metadata/plate_5.gcode -> plate_5.gcode)
         filename = os.path.basename(filename)
-        # Remove common extensions
         if filename.endswith(".gcode.3mf"):
             return filename[:-10]
         elif filename.endswith(".gcode"):
@@ -431,11 +427,16 @@ class NotificationService:
             return filename[:-4]
         return filename
 
+    def _print_event_filename(self, data: dict) -> str:
+        subtask_name = data.get("subtask_name")
+        if subtask_name:
+            return subtask_name.replace("_", " ")
+        return self._clean_filename(data.get("filename", "Unknown"))
+
     async def _build_message_from_template(
         self, db: AsyncSession, event_type: str, variables: dict[str, Any]
     ) -> tuple[str, str]:
         """Build notification title and body from template."""
-        # Add common variables
         variables["timestamp"] = datetime.now().strftime("%Y-%m-%d %H:%M")
         variables["app_name"] = "Bambuddy"
 
@@ -916,7 +917,6 @@ class NotificationService:
 
         async def _post(with_buttons: bool):
             if image_data:
-                # Use sendPhoto to attach the thumbnail with the caption
                 url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
                 form: dict[str, Any] = {"chat_id": chat_id, "caption": message, "parse_mode": "Markdown"}
                 if message_thread_id is not None:
@@ -1103,10 +1103,6 @@ class NotificationService:
             if inline_photo:
                 # multipart/related → (multipart/alternative → text, html) + inline image
                 msg = MIMEMultipart("related")
-                msg["From"] = from_email
-                msg["To"] = to_email
-                msg["Subject"] = f"[Bambuddy] {subject}"
-
                 alt = MIMEMultipart("alternative")
                 alt.attach(MIMEText(body, "plain"))
                 # Build HTML body: escape the rendered body, then swap the
@@ -1132,11 +1128,11 @@ class NotificationService:
                 msg.attach(img)
             else:
                 msg = MIMEMultipart()
-                msg["From"] = from_email
-                msg["To"] = to_email
-                msg["Subject"] = f"[Bambuddy] {subject}"
                 msg.attach(MIMEText(body, "plain"))
 
+            msg["From"] = from_email
+            msg["To"] = to_email
+            msg["Subject"] = f"[Bambuddy] {subject}"
             add_required_headers(msg, from_email)
 
             # smtplib is synchronous and blocking: a wedged / greylisting /
@@ -1200,7 +1196,6 @@ class NotificationService:
         ):
             return False, "Invalid Discord webhook URL"
 
-        # Discord embed format for nicer messages
         embed = {
             "title": title,
             "description": message,
@@ -1253,7 +1248,6 @@ class NotificationService:
         if url_error:
             return False, url_error
 
-        # Build payload based on format
         if payload_format == "slack":
             # Incoming webhooks can't take a byte upload, so a photo has to
             # be a URL Slack/Mattermost fetch themselves.
@@ -1276,7 +1270,6 @@ class NotificationService:
             if image_url:
                 data["attachments"] = [{"fallback": title, "image_url": image_url}]
         else:
-            # Generic format with custom field names
             custom_field_title = config.get("field_title", "title").strip() or "title"
             custom_field_message = config.get("field_message", "message").strip() or "message"
             data = {
@@ -1286,8 +1279,7 @@ class NotificationService:
                 "source": "Bambuddy",
             }
 
-        # For generic format, include structured event data for automation tools
-        if payload_format != "slack":
+            # Include structured event data for automation tools.
             if event_type:
                 data["event"] = event_type
             if variables:
@@ -1295,11 +1287,10 @@ class NotificationService:
                     if key not in data:  # Don't overwrite title/message/timestamp/source
                         data[key] = value
 
-        # Attach base64-encoded image when available (generic format only)
-        if image_data and payload_format != "slack":
-            import base64
+            if image_data:
+                import base64
 
-            data["image"] = base64.b64encode(image_data).decode("ascii")
+                data["image"] = base64.b64encode(image_data).decode("ascii")
 
         headers = {"Content-Type": "application/json"}
         if auth_header:
@@ -1344,7 +1335,6 @@ class NotificationService:
         if action_mode and not (config.get("service") or "").strip():
             return False, "Action mode needs a Home Assistant service, e.g. light.turn_off or script.turn_on."
 
-        # Get HA connection settings from global config
         ha_url = ""
         ha_token = ""
 
@@ -1523,7 +1513,6 @@ class NotificationService:
         photo URL (see _get_or_build_photo_url). *bypass_quiet_hours* is for
         the daily digest, which goes out at the time chosen for it.
         """
-        # Check quiet hours
         if not bypass_quiet_hours and self._is_in_quiet_hours(provider):
             logger.info("Skipping notification to %s - quiet hours active", provider.name)
             return True, "Skipped - quiet hours"
@@ -1540,6 +1529,12 @@ class NotificationService:
             image_data = None
 
         try:
+            confirm_url = None
+            if event_type == "print_confirm_request" and provider.provider_type in ("pushover", "bark", "gotify"):
+                candidate_url = (variables or {}).get("confirm_url")
+                if candidate_url and candidate_url.startswith("http"):
+                    confirm_url = candidate_url
+
             if provider.provider_type == "callmebot":
                 return await self._send_callmebot(config, f"{title}\n{message}")
             elif provider.provider_type == "ntfy":
@@ -1573,14 +1568,13 @@ class NotificationService:
                 # Outcome confirmation (#1898): Pushover has no arbitrary
                 # buttons, but supports one supplementary URL — deep-link into
                 # the archive's confirmation dialog.
-                supplement_url = None
-                supplement_url_title = None
-                _confirm_url = (variables or {}).get("confirm_url")
-                if event_type == "print_confirm_request" and _confirm_url and _confirm_url.startswith("http"):
-                    supplement_url = _confirm_url
-                    supplement_url_title = "Confirm print outcome"
                 return await self._send_pushover(
-                    config, title, message, image_data=image_data, url=supplement_url, url_title=supplement_url_title
+                    config,
+                    title,
+                    message,
+                    image_data=image_data,
+                    url=confirm_url,
+                    url_title="Confirm print outcome" if confirm_url else None,
                 )
             elif provider.provider_type == "telegram":
                 if event_type == "print_confirm_request":
@@ -1662,16 +1656,12 @@ class NotificationService:
             elif provider.provider_type == "bark":
                 # Outcome confirmation (#1898): Bark opens one URL on tap —
                 # deep-link into the confirmation dialog, like Pushover.
-                bark_url = None
-                _bark_confirm = (variables or {}).get("confirm_url")
-                if event_type == "print_confirm_request" and _bark_confirm and _bark_confirm.startswith("http"):
-                    bark_url = _bark_confirm
                 photo_url = (
                     await self._get_or_build_photo_url(db, image_data, event_type, photo_cache)
                     if attach_photo
                     else None
                 )
-                return await self._send_bark(config, title, message, url=bark_url, image_url=photo_url)
+                return await self._send_bark(config, title, message, url=confirm_url, image_url=photo_url)
             elif provider.provider_type == "notify":
                 photo_url = (
                     await self._get_or_build_photo_url(db, image_data, event_type, photo_cache)
@@ -1684,17 +1674,13 @@ class NotificationService:
             elif provider.provider_type == "gotify":
                 # Outcome confirmation (#1898): like Bark, Gotify opens one URL
                 # on tap -- deep-link into the confirmation dialog.
-                gotify_url = None
-                _gotify_confirm = (variables or {}).get("confirm_url")
-                if event_type == "print_confirm_request" and _gotify_confirm and _gotify_confirm.startswith("http"):
-                    gotify_url = _gotify_confirm
                 photo_url = (
                     await self._get_or_build_photo_url(db, image_data, event_type, photo_cache)
                     if attach_photo
                     else None
                 )
                 return await self._send_gotify(
-                    config, title, message, event_type=event_type, url=gotify_url, image_url=photo_url
+                    config, title, message, event_type=event_type, url=confirm_url, image_url=photo_url
                 )
             else:
                 return False, f"Unknown provider type: {provider.provider_type}"
@@ -1744,7 +1730,6 @@ class NotificationService:
         Deferring the flush costs nothing here: providers are committed rows, so
         a pending change in the caller's session cannot be one this query wants.
         """
-        # Build the query dynamically based on event field
         query = select(NotificationProvider).where(
             NotificationProvider.enabled.is_(True),
             getattr(NotificationProvider, event_field).is_(True),
@@ -1791,6 +1776,31 @@ class NotificationService:
             logger.warning("Failed to log notification: %s", e)
             # Don't fail the notification just because logging failed
 
+    async def _send_templated_notification(
+        self,
+        providers: list[NotificationProvider],
+        db: AsyncSession,
+        event_type: str,
+        variables: dict,
+        printer_id: int | None,
+        printer_name: str | None,
+        *,
+        image_data: bytes | None = None,
+        template_key: str | None = None,
+    ) -> None:
+        title, message = await self._build_message_from_template(db, template_key or event_type, variables)
+        await self._send_to_providers(
+            providers,
+            title,
+            message,
+            db,
+            event_type,
+            printer_id,
+            printer_name,
+            image_data=image_data,
+            variables=variables,
+        )
+
     async def _send_to_providers(
         self,
         providers: list[NotificationProvider],
@@ -1811,7 +1821,6 @@ class NotificationService:
         photo_cache: dict = {}
         for provider in providers:
             try:
-                # Always send notification immediately
                 success, error = await self._send_to_provider(
                     provider,
                     title,
@@ -1918,13 +1927,7 @@ class NotificationService:
             logger.info("No notification providers configured for print_start event on printer %s", printer_id)
             return
 
-        # Use subtask_name (project name) if available, otherwise use filename
-        subtask_name = data.get("subtask_name")
-        if subtask_name:
-            # Replace underscores with spaces for readability
-            filename = subtask_name.replace("_", " ")
-        else:
-            filename = self._clean_filename(data.get("filename", "Unknown"))
+        filename = self._print_event_filename(data)
 
         # Priority for estimated_time:
         # 1. Archive's print_time_seconds from 3MF parsing (most reliable)
@@ -1962,9 +1965,7 @@ class NotificationService:
         await self._add_submitter(db, variables, archive_data)
 
         # Extract image data for providers that support attachments (e.g. Pushover)
-        image_data = None
-        if archive_data:
-            image_data = archive_data.get("image_data")
+        image_data = archive_data.get("image_data") if archive_data else None
 
         logger.info("Found %s providers for print_start: %s", len(providers), [p.name for p in providers])
         title, message = await self._build_message_from_template(db, "print_start", variables)
@@ -1992,7 +1993,6 @@ class NotificationService:
         """Handle print complete event - send notifications to relevant providers."""
         logger.info("on_print_complete called for printer %s (%s), status=%s", printer_id, printer_name, status)
 
-        # Determine event type based on status
         if status == "completed":
             event_field = "on_print_complete"
             event_type = "print_complete"
@@ -2012,12 +2012,7 @@ class NotificationService:
             logger.info("No notification providers configured for %s event on printer %s", event_field, printer_id)
             return
 
-        # Use subtask_name (project name) if available, otherwise use filename
-        subtask_name = data.get("subtask_name")
-        if subtask_name:
-            filename = subtask_name.replace("_", " ")
-        else:
-            filename = self._clean_filename(data.get("filename", "Unknown"))
+        filename = self._print_event_filename(data)
 
         variables = {
             "printer": printer_name,
@@ -2074,9 +2069,7 @@ class NotificationService:
                 variables["progress"] = str(archive_data["progress"])
 
         # Extract image data for providers that support attachments (e.g. Pushover)
-        image_data = None
-        if archive_data:
-            image_data = archive_data.get("image_data")
+        image_data = archive_data.get("image_data") if archive_data else None
 
         logger.info("Found %s providers for %s: %s", len(providers), event_field, [p.name for p in providers])
         title, message = await self._build_message_from_template(db, event_type, variables)
@@ -2119,13 +2112,9 @@ class NotificationService:
         if not providers:
             return
 
-        subtask_name = data.get("subtask_name")
-        if subtask_name:
-            filename = subtask_name.replace("_", " ")
-        else:
-            filename = self._clean_filename(data.get("filename", "Unknown"))
+        filename = self._print_event_filename(data)
 
-        variables = {"printer": printer_name, "filename": filename}
+        variables: dict[str, Any] = {"printer": printer_name, "filename": filename}
         if good_url:
             variables["good_url"] = good_url
         if reject_url:
@@ -2223,16 +2212,8 @@ class NotificationService:
             "missing_slot_details": missing_profile_details,
         }
 
-        title, message = await self._build_message_from_template(db, "print_missing_spool_assignment", variables)
-        await self._send_to_providers(
-            providers,
-            title,
-            message,
-            db,
-            "print_missing_spool_assignment",
-            printer_id,
-            printer_name,
-            variables=variables,
+        await self._send_templated_notification(
+            providers, db, "print_missing_spool_assignment", variables, printer_id, printer_name
         )
 
     async def on_billing_charge_failed(
@@ -2255,16 +2236,8 @@ class NotificationService:
             "archive_id": str(archive_id) if archive_id is not None else "Unknown",
             "error": error,
         }
-        title, message = await self._build_message_from_template(db, "billing_charge_failed", variables)
-        await self._send_to_providers(
-            providers,
-            title,
-            message,
-            db,
-            "billing_charge_failed",
-            printer_id,
-            printer_name,
-            variables=variables,
+        await self._send_templated_notification(
+            providers, db, "billing_charge_failed", variables, printer_id, printer_name
         )
 
     async def on_filament_out_of_stock(
@@ -2290,17 +2263,7 @@ class NotificationService:
             "target_model": target_model or "",
             "filament": filament,
         }
-        title, message = await self._build_message_from_template(db, "filament_out_of_stock", variables)
-        await self._send_to_providers(
-            providers,
-            title,
-            message,
-            db,
-            "filament_out_of_stock",
-            printer_id,
-            None,
-            variables=variables,
-        )
+        await self._send_templated_notification(providers, db, "filament_out_of_stock", variables, printer_id, None)
 
     async def on_printer_offline(self, printer_id: int, printer_name: str, db: AsyncSession):
         """Handle printer offline event."""
@@ -2335,17 +2298,8 @@ class NotificationService:
             "error_detail": error_detail or "No details available",
         }
 
-        title, message = await self._build_message_from_template(db, "printer_error", variables)
-        await self._send_to_providers(
-            providers,
-            title,
-            message,
-            db,
-            "printer_error",
-            printer_id,
-            printer_name,
-            image_data=image_data,
-            variables=variables,
+        await self._send_templated_notification(
+            providers, db, "printer_error", variables, printer_id, printer_name, image_data=image_data
         )
 
     async def on_ai_failure_detection(
@@ -2377,17 +2331,8 @@ class NotificationService:
             "print_quality": f"{print_quality}/10" if print_quality is not None else "N/A",
         }
 
-        title, message = await self._build_message_from_template(db, "ai_failure_detection", variables)
-        await self._send_to_providers(
-            providers,
-            title,
-            message,
-            db,
-            "ai_failure_detection",
-            printer_id,
-            printer_name,
-            image_data=image_data,
-            variables=variables,
+        await self._send_templated_notification(
+            providers, db, "ai_failure_detection", variables, printer_id, printer_name, image_data=image_data
         )
 
     async def on_plate_not_empty(
@@ -2408,17 +2353,8 @@ class NotificationService:
             "difference_percent": f"{difference_percent:.1f}" if difference_percent else "N/A",
         }
 
-        title, message = await self._build_message_from_template(db, "plate_not_empty", variables)
-        await self._send_to_providers(
-            providers,
-            title,
-            message,
-            db,
-            "plate_not_empty",
-            printer_id,
-            printer_name,
-            image_data=image_data,
-            variables=variables,
+        await self._send_templated_notification(
+            providers, db, "plate_not_empty", variables, printer_id, printer_name, image_data=image_data
         )
 
     async def on_plate_clear_required(
@@ -2442,16 +2378,8 @@ class NotificationService:
 
         variables = {"printer": printer_name}
 
-        title, message = await self._build_message_from_template(db, "plate_clear_required", variables)
-        await self._send_to_providers(
-            providers,
-            title,
-            message,
-            db,
-            "plate_clear_required",
-            printer_id,
-            printer_name,
-            variables=variables,
+        await self._send_templated_notification(
+            providers, db, "plate_clear_required", variables, printer_id, printer_name
         )
 
     async def on_plate_changer_empty(
@@ -2535,7 +2463,6 @@ class NotificationService:
             logger.info("No notification providers configured for maintenance_due event on printer %s", printer_id)
             return
 
-        # Format maintenance items list
         items_list = []
         for item in maintenance_items:
             status = "OVERDUE" if item.get("is_due") else "Soon"
@@ -2553,6 +2480,35 @@ class NotificationService:
             providers, title, message, db, "maintenance_due", printer_id, printer_name, variables=variables
         )
 
+    async def _send_ams_threshold_alert(
+        self,
+        db: AsyncSession,
+        printer_id: int,
+        printer_name: str,
+        ams_label: str,
+        *,
+        provider_flag: str,
+        event_type: str,
+        template_key: str,
+        measurement: str,
+        value: float,
+        threshold: float,
+        format_spec: str,
+    ) -> None:
+        providers = await self._get_providers_for_event(db, provider_flag, printer_id)
+        if not providers:
+            return
+
+        variables = {
+            "printer": printer_name,
+            "ams_label": ams_label,
+            measurement: format(value, format_spec),
+            "threshold": format(threshold, format_spec),
+        }
+        await self._send_templated_notification(
+            providers, db, event_type, variables, printer_id, printer_name, template_key=template_key
+        )
+
     async def on_ams_humidity_high(
         self,
         printer_id: int,
@@ -2563,27 +2519,18 @@ class NotificationService:
         db: AsyncSession,
     ):
         """Handle AMS high humidity alarm event. Sent immediately, and also in the daily digest if enabled."""
-        providers = await self._get_providers_for_event(db, "on_ams_humidity_high", printer_id)
-        if not providers:
-            return
-
-        variables = {
-            "printer": printer_name,
-            "ams_label": ams_label,
-            "humidity": f"{humidity:.0f}",
-            "threshold": f"{threshold:.0f}",
-        }
-
-        title, message = await self._build_message_from_template(db, "ams_humidity_high", variables)
-        await self._send_to_providers(
-            providers,
-            title,
-            message,
+        await self._send_ams_threshold_alert(
             db,
-            "ams_humidity_high",
             printer_id,
             printer_name,
-            variables=variables,
+            ams_label,
+            provider_flag="on_ams_humidity_high",
+            event_type="ams_humidity_high",
+            template_key="ams_humidity_high",
+            measurement="humidity",
+            value=humidity,
+            threshold=threshold,
+            format_spec=".0f",
         )
 
     async def on_ams_temperature_high(
@@ -2596,27 +2543,18 @@ class NotificationService:
         db: AsyncSession,
     ):
         """Handle AMS high temperature alarm event. Sent immediately, and also in the daily digest if enabled."""
-        providers = await self._get_providers_for_event(db, "on_ams_temperature_high", printer_id)
-        if not providers:
-            return
-
-        variables = {
-            "printer": printer_name,
-            "ams_label": ams_label,
-            "temperature": f"{temperature:.1f}",
-            "threshold": f"{threshold:.1f}",
-        }
-
-        title, message = await self._build_message_from_template(db, "ams_temperature_high", variables)
-        await self._send_to_providers(
-            providers,
-            title,
-            message,
+        await self._send_ams_threshold_alert(
             db,
-            "ams_temperature_high",
             printer_id,
             printer_name,
-            variables=variables,
+            ams_label,
+            provider_flag="on_ams_temperature_high",
+            event_type="ams_temperature_high",
+            template_key="ams_temperature_high",
+            measurement="temperature",
+            value=temperature,
+            threshold=threshold,
+            format_spec=".1f",
         )
 
     async def on_ams_drying_complete(
@@ -2663,11 +2601,6 @@ class NotificationService:
         ``never_heated`` sends the message for a unit whose printer accepted
         the drying commands but never heated (#3478). Same provider switch:
         either way Bambuddy has stopped drying that unit.
-
-        Worth sending immediately (as every notification is; a daily digest only
-        repeats it): it reports that
-        Bambuddy has STOPPED doing something, and a report of inaction that
-        arrives with tomorrow's summary has already cost the user a day.
         """
         providers = await self._get_providers_for_event(db, "on_ams_drying_suspended", printer_id)
         if not providers:
@@ -2704,28 +2637,18 @@ class NotificationService:
         db: AsyncSession,
     ):
         """Handle AMS-HT high humidity alarm event. Sent immediately, and also in the daily digest if enabled."""
-        providers = await self._get_providers_for_event(db, "on_ams_ht_humidity_high", printer_id)
-        if not providers:
-            return
-
-        variables = {
-            "printer": printer_name,
-            "ams_label": ams_label,
-            "humidity": f"{humidity:.0f}",
-            "threshold": f"{threshold:.0f}",
-        }
-
-        # Use the same template as regular AMS (can create separate templates later if needed)
-        title, message = await self._build_message_from_template(db, "ams_humidity_high", variables)
-        await self._send_to_providers(
-            providers,
-            title,
-            message,
+        await self._send_ams_threshold_alert(
             db,
-            "ams_ht_humidity_high",
             printer_id,
             printer_name,
-            variables=variables,
+            ams_label,
+            provider_flag="on_ams_ht_humidity_high",
+            event_type="ams_ht_humidity_high",
+            template_key="ams_humidity_high",
+            measurement="humidity",
+            value=humidity,
+            threshold=threshold,
+            format_spec=".0f",
         )
 
     async def on_ams_ht_temperature_high(
@@ -2738,28 +2661,18 @@ class NotificationService:
         db: AsyncSession,
     ):
         """Handle AMS-HT high temperature alarm event. Sent immediately, and also in the daily digest if enabled."""
-        providers = await self._get_providers_for_event(db, "on_ams_ht_temperature_high", printer_id)
-        if not providers:
-            return
-
-        variables = {
-            "printer": printer_name,
-            "ams_label": ams_label,
-            "temperature": f"{temperature:.1f}",
-            "threshold": f"{threshold:.1f}",
-        }
-
-        # Use the same template as regular AMS (can create separate templates later if needed)
-        title, message = await self._build_message_from_template(db, "ams_temperature_high", variables)
-        await self._send_to_providers(
-            providers,
-            title,
-            message,
+        await self._send_ams_threshold_alert(
             db,
-            "ams_ht_temperature_high",
             printer_id,
             printer_name,
-            variables=variables,
+            ams_label,
+            provider_flag="on_ams_ht_temperature_high",
+            event_type="ams_ht_temperature_high",
+            template_key="ams_temperature_high",
+            measurement="temperature",
+            value=temperature,
+            threshold=threshold,
+            format_spec=".1f",
         )
 
     async def on_bed_cooled(
@@ -2796,13 +2709,7 @@ class NotificationService:
         state: str,
         db: AsyncSession,
     ):
-        """A Home Assistant sensor bound to a printer entered its alert state (#1148).
-
-        Worth sending immediately (as every notification is; a daily digest only
-        repeats it): the case this exists
-        for is an enclosure door left open, which is only worth telling someone
-        about while they can still act on it.
-        """
+        """A Home Assistant sensor bound to a printer entered its alert state (#1148)."""
         providers = await self._get_providers_for_event(db, "on_ha_sensor_alert", printer_id)
         if not providers:
             return
@@ -2813,17 +2720,7 @@ class NotificationService:
             "state": state,
         }
 
-        title, message = await self._build_message_from_template(db, "ha_sensor_alert", variables)
-        await self._send_to_providers(
-            providers,
-            title,
-            message,
-            db,
-            "ha_sensor_alert",
-            printer_id,
-            printer_name,
-            variables=variables,
-        )
+        await self._send_templated_notification(providers, db, "ha_sensor_alert", variables, printer_id, printer_name)
 
     async def on_location_ha_sensor_alert(
         self,
@@ -2832,12 +2729,7 @@ class NotificationService:
         state: str,
         db: AsyncSession,
     ):
-        """A Home Assistant sensor bound to a storage location entered its alert state (#2824).
-
-        Worth sending immediately, for the same reason
-        as on_ha_sensor_alert above: this is the "drybox went stale" case, only
-        worth acting on while the humidity/temperature is still climbing.
-        """
+        """A Home Assistant sensor bound to a storage location entered its alert state (#2824)."""
         # Own column, not on_ha_sensor_alert (#2824): that one can be scoped to
         # a single printer via provider.printer_id, and a location alert has no
         # printer to scope by, so sharing it would leak drybox alerts to a
@@ -2882,17 +2774,8 @@ class NotificationService:
             "total_layers": str(total_layers),
         }
 
-        title, message = await self._build_message_from_template(db, "first_layer_complete", variables)
-        await self._send_to_providers(
-            providers,
-            title,
-            message,
-            db,
-            "first_layer_complete",
-            printer_id,
-            printer_name,
-            image_data=image_data,
-            variables=variables,
+        await self._send_templated_notification(
+            providers, db, "first_layer_complete", variables, printer_id, printer_name, image_data=image_data
         )
 
     async def on_print_pause_upcoming(
@@ -2921,16 +2804,8 @@ class NotificationService:
             "total_layers": str(total_layers),
         }
 
-        title, message = await self._build_message_from_template(db, "print_pause_upcoming", variables)
-        await self._send_to_providers(
-            providers,
-            title,
-            message,
-            db,
-            "print_pause_upcoming",
-            printer_id,
-            printer_name,
-            variables=variables,
+        await self._send_templated_notification(
+            providers, db, "print_pause_upcoming", variables, printer_id, printer_name
         )
 
     def clear_template_cache(self):
@@ -2991,7 +2866,6 @@ class NotificationService:
                 logger.debug("[EMAIL] Skipping user print email (%s): SMTP settings not configured", event_type)
                 return
 
-            # Load user preferences
             from backend.app.models.user import User
             from backend.app.models.user_email_pref import UserEmailPreference
 
@@ -3005,13 +2879,11 @@ class NotificationService:
                 )
                 return
 
-            # Load user's notification preferences
             pref_result = await db.execute(
                 select(UserEmailPreference).where(UserEmailPreference.user_id == created_by_id)
             )
             pref = pref_result.scalar_one_or_none()
 
-            # Determine if this event type should be sent
             should_send = False
             if event_type == "user_print_start":
                 should_send = pref is None or pref.notify_print_start
@@ -3039,7 +2911,6 @@ class NotificationService:
                 filename,
             )
 
-            # Build variables
             variables = {
                 "printer": printer_name,
                 "filename": self._clean_filename(filename),
@@ -3047,7 +2918,6 @@ class NotificationService:
             if finish_photo_url:
                 variables["finish_photo_url"] = finish_photo_url
 
-            # Send the email
             await send_user_print_notification(
                 db=db,
                 event_type=event_type,
@@ -3055,6 +2925,7 @@ class NotificationService:
                 username=user.username,
                 variables=variables,
                 image_data=image_data,
+                smtp_settings=smtp_settings,
             )
             logger.info("[EMAIL] User print email sent: event=%s → %s", event_type, user.email)
         except Exception as e:
@@ -3337,7 +3208,6 @@ class NotificationService:
         from backend.app.core.database import async_session
 
         async with async_session() as db:
-            # Get the provider
             result = await db.execute(select(NotificationProvider).where(NotificationProvider.id == provider_id))
             provider = result.scalar_one_or_none()
 
@@ -3354,7 +3224,6 @@ class NotificationService:
                 await db.commit()
                 return
 
-            # Get all queued notifications for this provider
             result = await db.execute(
                 select(NotificationDigestQueue)
                 .where(NotificationDigestQueue.provider_id == provider_id)
@@ -3378,17 +3247,14 @@ class NotificationService:
                 logger.debug("No queued notifications for provider %s", provider.name)
                 return
 
-            # Build digest message
             title = f"Daily Digest - {len(queue_entries)} Events"
 
-            # Group by event type
             events_by_type: dict[str, list] = {}
             for entry in queue_entries:
                 if entry.event_type not in events_by_type:
                     events_by_type[entry.event_type] = []
                 events_by_type[entry.event_type].append(entry)
 
-            # Format the digest body
             body_parts = []
             for event_type, entries in events_by_type.items():
                 event_label = event_type.replace("_", " ").title()
@@ -3410,7 +3276,6 @@ class NotificationService:
             # there, it was logged as sent and its events deleted (FO-C4).
             success, error = await self._send_to_provider(provider, title, body, db, bypass_quiet_hours=True)
 
-            # Log the digest
             await self._log_notification(
                 db=db,
                 provider_id=provider.id,
@@ -3486,5 +3351,4 @@ class NotificationService:
             await asyncio.sleep(60)
 
 
-# Global instance
 notification_service = NotificationService()

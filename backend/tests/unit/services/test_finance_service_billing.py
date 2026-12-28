@@ -24,7 +24,6 @@ async def enable_billing(db_session):
 
 
 class TestFinanceBilling:
-    @pytest.mark.asyncio
     async def test_run_context_charges_initiator_and_consumes_only_its_reservation(self, db_session):
         """Concurrent reprints of one archive keep owner, center and hold run-scoped."""
         await enable_billing(db_session)
@@ -111,7 +110,6 @@ class TestFinanceBilling:
         assert first_reservation.status == "consumed"
         assert second_reservation.status == "active"
 
-    @pytest.mark.asyncio
     async def test_run_id_collision_with_another_archive_is_loud(self, db_session):
         await enable_billing(db_session)
         user = User(username="collision", role="user", is_active=True)
@@ -154,7 +152,6 @@ class TestFinanceBilling:
         assert len(transactions) == 1
         assert transactions[0].print_archive_id == first.id
 
-    @pytest.mark.asyncio
     async def test_concurrent_charge_conflict_preserves_callers_pending_changes(self, db_session, monkeypatch):
         await enable_billing(db_session)
         user = User(username="concurrent_charge", role="user", is_active=True)
@@ -205,7 +202,6 @@ class TestFinanceBilling:
             is None
         )
 
-    @pytest.mark.asyncio
     async def test_apply_print_charge_uses_print_run_id_and_cost_center_override(self, db_session):
         await enable_billing(db_session)
         user = User(username="printer", role="user", is_active=True)
@@ -213,9 +209,6 @@ class TestFinanceBilling:
         override_cost_center = CostCenter(name="Override CC", is_active=True, is_private=False)
         db_session.add_all([user, archive_cost_center, override_cost_center])
         await db_session.commit()
-        await db_session.refresh(user)
-        await db_session.refresh(archive_cost_center)
-        await db_session.refresh(override_cost_center)
 
         archive = PrintArchive(
             printer_id=None,
@@ -230,7 +223,6 @@ class TestFinanceBilling:
         )
         db_session.add(archive)
         await db_session.commit()
-        await db_session.refresh(archive)
 
         changed = await apply_print_charge_for_archive(
             db_session,
@@ -281,15 +273,12 @@ class TestFinanceBilling:
         assert len(rows) == 2
         assert {row.print_run_id for row in rows} == {"run-1", "run-2"}
 
-    @pytest.mark.asyncio
     async def test_apply_print_charge_consumes_matching_budget_reservation(self, db_session):
         await enable_billing(db_session)
         user = User(username="reserved", role="user", is_active=True)
         cost_center = CostCenter(name="Reserved CC", is_active=True, is_private=False)
         db_session.add_all([user, cost_center])
         await db_session.commit()
-        await db_session.refresh(user)
-        await db_session.refresh(cost_center)
 
         archive = PrintArchive(
             printer_id=None,
@@ -304,7 +293,6 @@ class TestFinanceBilling:
         )
         db_session.add(archive)
         await db_session.commit()
-        await db_session.refresh(archive)
 
         reservation = BudgetReservation(
             cost_center_id=cost_center.id,
@@ -316,7 +304,6 @@ class TestFinanceBilling:
         )
         db_session.add(reservation)
         await db_session.commit()
-        await db_session.refresh(reservation)
 
         changed = await apply_print_charge_for_archive(db_session, archive.id, print_run_id="run-reserved")
         await db_session.commit()
@@ -326,13 +313,11 @@ class TestFinanceBilling:
         assert reservation.status == "consumed"
         assert reservation.released_at is not None
 
-    @pytest.mark.asyncio
     async def test_apply_print_charge_rejects_ineligible_archive(self, db_session):
         await enable_billing(db_session)
         user = User(username="skipped", role="user", is_active=True)
         db_session.add(user)
         await db_session.commit()
-        await db_session.refresh(user)
 
         # Reject print with unknown status
         archive = PrintArchive(
@@ -347,19 +332,15 @@ class TestFinanceBilling:
         )
         db_session.add(archive)
         await db_session.commit()
-        await db_session.refresh(archive)
 
         changed = await apply_print_charge_for_archive(db_session, archive.id, print_run_id="run-unknown")
         assert changed is False
 
-    @pytest.mark.asyncio
     async def test_apply_print_charge_skips_when_billing_disabled(self, db_session):
         user = User(username="billing_disabled", role="user", is_active=True)
         cost_center = CostCenter(name="Disabled Billing CC", is_active=True, is_private=False)
         db_session.add_all([user, cost_center])
         await db_session.commit()
-        await db_session.refresh(user)
-        await db_session.refresh(cost_center)
 
         archive = PrintArchive(
             printer_id=None,
@@ -374,7 +355,6 @@ class TestFinanceBilling:
         )
         db_session.add(archive)
         await db_session.commit()
-        await db_session.refresh(archive)
         reservation = BudgetReservation(
             cost_center_id=cost_center.id,
             amount=7.5,
@@ -385,7 +365,6 @@ class TestFinanceBilling:
         )
         db_session.add(reservation)
         await db_session.commit()
-        await db_session.refresh(reservation)
 
         changed = await apply_print_charge_for_archive(db_session, archive.id, print_run_id="run-disabled")
         await db_session.commit()
@@ -403,7 +382,6 @@ class TestFinanceBilling:
 class TestPartialPrintCharges:
     """Tests for proportional charge calculation on aborted/failed/cancelled prints."""
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("status", ["cancelled", "aborted", "failed"])
     async def test_terminal_partial_print_uses_per_run_consumption_and_consumes_reservation(
         self,
@@ -416,8 +394,6 @@ class TestPartialPrintCharges:
         cost_center = CostCenter(name=f"Partial {status} CC", is_active=True, is_private=False)
         db_session.add_all([user, cost_center])
         await db_session.commit()
-        await db_session.refresh(user)
-        await db_session.refresh(cost_center)
 
         archive = PrintArchive(
             printer_id=None,
@@ -437,7 +413,6 @@ class TestPartialPrintCharges:
         )
         db_session.add(archive)
         await db_session.commit()
-        await db_session.refresh(archive)
 
         reservation = BudgetReservation(
             cost_center_id=cost_center.id,
@@ -449,7 +424,6 @@ class TestPartialPrintCharges:
         )
         db_session.add(reservation)
         await db_session.commit()
-        await db_session.refresh(reservation)
 
         changed = await apply_print_charge_for_archive(
             db_session,
@@ -476,15 +450,12 @@ class TestPartialPrintCharges:
         assert reservation.status == "consumed"
         assert reservation.released_at is not None
 
-    @pytest.mark.asyncio
     async def test_partial_print_with_missing_planned_filament_is_skipped(self, db_session):
         await enable_billing(db_session)
         user = User(username="missing_plan", role="user", is_active=True)
         cost_center = CostCenter(name="Missing Plan CC", is_active=True, is_private=False)
         db_session.add_all([user, cost_center])
         await db_session.commit()
-        await db_session.refresh(user)
-        await db_session.refresh(cost_center)
 
         archive = PrintArchive(
             printer_id=None,
@@ -500,7 +471,6 @@ class TestPartialPrintCharges:
         )
         db_session.add(archive)
         await db_session.commit()
-        await db_session.refresh(archive)
 
         changed = await apply_print_charge_for_archive(db_session, archive.id)
         await db_session.commit()
@@ -509,21 +479,14 @@ class TestPartialPrintCharges:
         wallet = await db_session.scalar(select(UserWallet).where(UserWallet.user_id == user.id))
         assert wallet is None
 
-    @pytest.mark.asyncio
-    async def test_invalid_transaction_type_is_rejected(self, db_session):
-        user = User(username="invalid_tx", role="user", is_active=True)
-        db_session.add(user)
-        await db_session.commit()
-        await db_session.refresh(user)
-
+    def test_invalid_transaction_type_is_rejected(self):
         with pytest.raises(ValueError, match="Invalid transaction type"):
             WalletTransaction(
-                user_id=user.id,
+                user_id=1,
                 transaction_type="not-a-real-type",
                 amount=1.0,
             )
 
-    @pytest.mark.asyncio
     async def test_aborted_print_with_partial_filament_charges_proportionally(self, db_session):
         """Verify aborted print charges proportionally based on filament used."""
         await enable_billing(db_session)
@@ -531,8 +494,6 @@ class TestPartialPrintCharges:
         cost_center = CostCenter(name="Abort CC", is_active=True, is_private=False)
         db_session.add_all([user, cost_center])
         await db_session.commit()
-        await db_session.refresh(user)
-        await db_session.refresh(cost_center)
 
         # Archive with 100g planned, but only 50g used (50% filament)
         archive = PrintArchive(
@@ -550,7 +511,6 @@ class TestPartialPrintCharges:
         )
         db_session.add(archive)
         await db_session.commit()
-        await db_session.refresh(archive)
 
         changed = await apply_print_charge_for_archive(db_session, archive.id)
         await db_session.commit()
@@ -571,7 +531,6 @@ class TestPartialPrintCharges:
         assert "aborted" in tx.description.lower()
         assert "50.0" in tx.description  # filament used
 
-    @pytest.mark.asyncio
     async def test_cancelled_print_with_zero_run_usage_is_not_charged(self, db_session):
         """A slicer estimate alone is not mistaken for actual run consumption."""
         await enable_billing(db_session)
@@ -579,8 +538,6 @@ class TestPartialPrintCharges:
         cost_center = CostCenter(name="Cancel No Data CC", is_active=True, is_private=False)
         db_session.add_all([user, cost_center])
         await db_session.commit()
-        await db_session.refresh(user)
-        await db_session.refresh(cost_center)
 
         archive = PrintArchive(
             printer_id=None,
@@ -597,7 +554,6 @@ class TestPartialPrintCharges:
         )
         db_session.add(archive)
         await db_session.commit()
-        await db_session.refresh(archive)
         reservation = BudgetReservation(
             cost_center_id=cost_center.id,
             amount=5.0,
@@ -608,7 +564,6 @@ class TestPartialPrintCharges:
         )
         db_session.add(reservation)
         await db_session.commit()
-        await db_session.refresh(reservation)
 
         changed = await apply_print_charge_for_archive(
             db_session,
@@ -624,7 +579,6 @@ class TestPartialPrintCharges:
         assert reservation.status == "released"
         assert reservation.released_at is not None
 
-    @pytest.mark.asyncio
     async def test_failed_print_with_minimal_filament_charges_small_amount(self, db_session):
         """Verify failed print with minimal filament usage charges proportionally."""
         await enable_billing(db_session)
@@ -632,8 +586,6 @@ class TestPartialPrintCharges:
         cost_center = CostCenter(name="Fail Min CC", is_active=True, is_private=False)
         db_session.add_all([user, cost_center])
         await db_session.commit()
-        await db_session.refresh(user)
-        await db_session.refresh(cost_center)
 
         # 5% filament used out of 100g planned
         archive = PrintArchive(
@@ -652,7 +604,6 @@ class TestPartialPrintCharges:
         )
         db_session.add(archive)
         await db_session.commit()
-        await db_session.refresh(archive)
 
         changed = await apply_print_charge_for_archive(db_session, archive.id)
         await db_session.commit()
@@ -663,7 +614,6 @@ class TestPartialPrintCharges:
         assert wallet is not None
         assert wallet.balance == 0.0
 
-    @pytest.mark.asyncio
     async def test_completed_print_still_charges_full_cost(self, db_session):
         """Verify completed prints ignore filament ratio and charge full cost."""
         await enable_billing(db_session)
@@ -671,8 +621,6 @@ class TestPartialPrintCharges:
         cost_center = CostCenter(name="Completed Full CC", is_active=True, is_private=False)
         db_session.add_all([user, cost_center])
         await db_session.commit()
-        await db_session.refresh(user)
-        await db_session.refresh(cost_center)
 
         archive = PrintArchive(
             printer_id=None,
@@ -689,7 +637,6 @@ class TestPartialPrintCharges:
         )
         db_session.add(archive)
         await db_session.commit()
-        await db_session.refresh(archive)
 
         changed = await apply_print_charge_for_archive(db_session, archive.id)
         await db_session.commit()
@@ -699,7 +646,6 @@ class TestPartialPrintCharges:
         wallet = await db_session.scalar(select(UserWallet).where(UserWallet.user_id == user.id))
         assert wallet.balance == 0.0
 
-    @pytest.mark.asyncio
     async def test_partial_charge_with_cost_center_override(self, db_session):
         """Verify partial charges respect cost_center_id override."""
         await enable_billing(db_session)
@@ -708,9 +654,6 @@ class TestPartialPrintCharges:
         override_cc = CostCenter(name="Override", is_active=True, is_private=False)
         db_session.add_all([user, default_cc, override_cc])
         await db_session.commit()
-        await db_session.refresh(user)
-        await db_session.refresh(default_cc)
-        await db_session.refresh(override_cc)
 
         archive = PrintArchive(
             printer_id=None,
@@ -727,7 +670,6 @@ class TestPartialPrintCharges:
         )
         db_session.add(archive)
         await db_session.commit()
-        await db_session.refresh(archive)
 
         changed = await apply_print_charge_for_archive(db_session, archive.id, cost_center_id=override_cc.id)
         await db_session.commit()

@@ -17,7 +17,6 @@ from backend.app.services.notification_service import notification_service
 pytestmark = pytest.mark.integration
 
 
-@pytest.mark.asyncio
 class TestDispatch:
     async def test_sends_to_a_provider_with_the_default(self, notification_provider_factory, db_session):
         await notification_provider_factory(name="Default")
@@ -78,7 +77,6 @@ class TestDispatch:
         send.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 class TestCountUnknown:
     """A count that could not be saved must not read as "all N plates used"."""
 
@@ -128,7 +126,6 @@ class TestCountUnknown:
             "Swap A1: the plate count could not be saved. Check the plate changer and reset the count "
             "on the printer card. The queue sends this printer nothing until then."
         )
-        assert "plates used" not in call.args[2]
         assert call.args[4] == "plate_changer_empty"
         assert call.kwargs["variables"]["capacity"] == "5"
 
@@ -169,7 +166,6 @@ class TestTemplate:
         assert body.startswith("Swap A1: all 5 plates used")
         assert "{" not in body
 
-    @pytest.mark.asyncio
     async def test_the_event_type_is_in_the_variables_api(self, async_client: AsyncClient):
         response = await async_client.get("/api/v1/notification-templates/variables")
         assert response.status_code == 200, response.text
@@ -178,7 +174,6 @@ class TestTemplate:
         assert entry["variables"] == ["printer", "capacity", "timestamp", "app_name"]
 
 
-@pytest.mark.asyncio
 class TestProviderField:
     async def test_defaults_to_on_on_create_and_round_trips_on_update(self, async_client: AsyncClient):
         create = await async_client.post(

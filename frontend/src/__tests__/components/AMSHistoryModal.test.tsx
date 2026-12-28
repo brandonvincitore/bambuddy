@@ -1,14 +1,9 @@
-/**
- * Tests for the AMSHistoryModal component.
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor, fireEvent } from '@testing-library/react';
 import { render } from '../utils';
 import { AMSHistoryModal } from '../../components/AMSHistoryModal';
 import { api } from '../../api/client';
 
-// Mock the API client
 vi.mock('../../api/client', () => ({
   api: {
     getAMSHistory: vi.fn(),
@@ -53,7 +48,6 @@ const defaultProps = {
   printerName: 'Test Printer',
   amsId: 0,
   amsLabel: 'AMS-A',
-  initialMode: 'humidity' as const,
   thresholds: {
     humidityGood: 40,
     humidityFair: 60,
@@ -71,7 +65,6 @@ describe('AMSHistoryModal', () => {
   it('renders nothing visible when closed', () => {
     render(<AMSHistoryModal {...defaultProps} isOpen={false} />);
 
-    // The modal content should not be visible when closed
     expect(screen.queryByText('AMS-A History')).not.toBeInTheDocument();
   });
 
@@ -83,27 +76,6 @@ describe('AMSHistoryModal', () => {
     });
 
     expect(screen.getByText('Test Printer')).toBeInTheDocument();
-  });
-
-  it('displays humidity mode by default', async () => {
-    render(<AMSHistoryModal {...defaultProps} />);
-
-    await waitFor(() => {
-      expect(screen.getByText('Humidity')).toBeInTheDocument();
-    });
-
-    // Should show humidity stats - the Average value
-    await waitFor(() => {
-      expect(screen.getByText('Average')).toBeInTheDocument();
-    });
-  });
-
-  it('displays temperature mode when initialMode is temperature', async () => {
-    render(<AMSHistoryModal {...defaultProps} initialMode="temperature" />);
-
-    await waitFor(() => {
-      expect(screen.getByText('Temperature')).toBeInTheDocument();
-    });
   });
 
   it('shows time range buttons', async () => {
@@ -121,20 +93,11 @@ describe('AMSHistoryModal', () => {
   it('switches between humidity and temperature modes', async () => {
     render(<AMSHistoryModal {...defaultProps} />);
 
-    await waitFor(() => {
-      expect(screen.getByText('Humidity')).toBeInTheDocument();
-    });
+    await screen.findAllByText('44%');
+    fireEvent.click(screen.getByRole('button', { name: 'Temperature' }));
 
-    // Click temperature button
-    const tempButton = screen.getByText('Temperature');
-    fireEvent.click(tempButton);
-
-    // Should now show temperature mode is active (button styling changes)
-    await waitFor(() => {
-      // Temperature stats should be visible - checking the labels
-      expect(screen.getByText('Min')).toBeInTheDocument();
-      expect(screen.getByText('Max')).toBeInTheDocument();
-    });
+    await screen.findAllByText('27°C');
+    expect(screen.queryByText('44%')).not.toBeInTheDocument();
   });
 
   it('displays statistics cards', async () => {
@@ -185,11 +148,8 @@ describe('AMSHistoryModal', () => {
       expect(screen.getByText('AMS-A History')).toBeInTheDocument();
     });
 
-    // Find and click close button (X icon)
-    const closeButton = document.querySelector('button');
-    if (closeButton) {
-      fireEvent.click(closeButton);
-    }
+    fireEvent.click(screen.getByRole('button', { name: '' }));
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it('calls onClose when clicking backdrop', async () => {
@@ -200,12 +160,10 @@ describe('AMSHistoryModal', () => {
       expect(screen.getByText('AMS-A History')).toBeInTheDocument();
     });
 
-    // Click on backdrop (the fixed overlay)
     const backdrop = document.querySelector('.fixed.inset-0');
-    if (backdrop) {
-      fireEvent.click(backdrop);
-      expect(onClose).toHaveBeenCalled();
-    }
+    if (!backdrop) throw new Error('Expected the modal backdrop');
+    fireEvent.click(backdrop);
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it('does not close when clicking modal content', async () => {
@@ -216,12 +174,8 @@ describe('AMSHistoryModal', () => {
       expect(screen.getByText('AMS-A History')).toBeInTheDocument();
     });
 
-    // Click on modal content (should not close)
-    const modalContent = document.querySelector('.rounded-xl');
-    if (modalContent) {
-      fireEvent.click(modalContent);
-      expect(onClose).not.toHaveBeenCalled();
-    }
+    fireEvent.click(screen.getByText('AMS-A History'));
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('shows loading state', async () => {
@@ -274,7 +228,6 @@ describe('AMSHistoryModal', () => {
       expect(screen.getByText('6h')).toBeInTheDocument();
     });
 
-    // Click 7d button
     fireEvent.click(screen.getByText('7d'));
 
     // API should be called with 168 hours (7 days)
@@ -325,56 +278,26 @@ describe('AMSHistoryModal trend calculation', () => {
     vi.clearAllMocks();
   });
 
-  it('shows stable trend when values are similar', async () => {
-    const stableData = {
-      data: Array.from({ length: 20 }, (_, i) => ({
-        recorded_at: new Date(Date.now() - i * 5 * 60 * 1000).toISOString(),
-        humidity: 45, // Same value
+  it.each([
+    { step: 0, current: '30%', icon: 'lucide-minus' },
+    { step: 2, current: '68%', icon: 'lucide-trending-up' },
+  ])('renders the $icon humidity trend', async ({ step, current, icon }) => {
+    vi.mocked(api.getAMSHistory).mockResolvedValue({
+      ...mockHistoryData,
+      printer_id: defaultProps.printerId,
+      ams_id: defaultProps.amsId,
+      data: Array.from({ length: 20 }, (_, index) => ({
+        recorded_at: new Date(Date.UTC(2024, 11, 11, 10, index * 5)).toISOString(),
+        humidity: 30 + index * step,
         temperature: 28,
       })),
-      avg_humidity: 45,
-      min_humidity: 45,
-      max_humidity: 45,
-      avg_temperature: 28,
-      min_temperature: 28,
-      max_temperature: 28,
-    };
-
-    (api.getAMSHistory as ReturnType<typeof vi.fn>).mockResolvedValue(stableData);
-
+    });
     render(<AMSHistoryModal {...defaultProps} />);
 
     await waitFor(() => {
-      expect(screen.getByText('Current')).toBeInTheDocument();
+      const currentCard = screen.getByText('Current').parentElement;
+      expect(currentCard).toHaveTextContent(current);
+      expect(currentCard?.querySelector(`svg.${icon}`)).toBeInTheDocument();
     });
-
-    // Should show stable trend icon (horizontal line)
-    // The Minus icon indicates stable trend
-  });
-
-  it('shows upward trend when values increase', async () => {
-    const increasingData = {
-      data: Array.from({ length: 20 }, (_, i) => ({
-        recorded_at: new Date(Date.now() - (20 - i) * 5 * 60 * 1000).toISOString(),
-        humidity: 30 + i * 2, // Increasing values
-        temperature: 28,
-      })),
-      avg_humidity: 50,
-      min_humidity: 30,
-      max_humidity: 68,
-      avg_temperature: 28,
-      min_temperature: 28,
-      max_temperature: 28,
-    };
-
-    (api.getAMSHistory as ReturnType<typeof vi.fn>).mockResolvedValue(increasingData);
-
-    render(<AMSHistoryModal {...defaultProps} />);
-
-    await waitFor(() => {
-      expect(screen.getByText('Current')).toBeInTheDocument();
-    });
-
-    // Should show upward trend icon (TrendingUp)
   });
 });

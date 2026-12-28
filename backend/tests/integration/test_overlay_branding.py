@@ -10,16 +10,20 @@ from backend.tests.overlay_helpers import mint_token, setup_admin
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 
+@pytest.fixture(autouse=True)
+def _base_dir(monkeypatch, tmp_path):
+    from backend.app.core.config import settings
+
+    monkeypatch.setattr(settings, "base_dir", tmp_path)
+
+
 def logo_bytes(fmt="PNG"):
     output = io.BytesIO()
     Image.new("RGBA", (80, 40), (255, 0, 0, 128)).save(output, format=fmt)
     return output.getvalue()
 
 
-async def test_logo_upload_read_remove(async_client, tmp_path, monkeypatch):
-    from backend.app.core.config import settings
-
-    monkeypatch.setattr(settings, "base_dir", tmp_path)
+async def test_logo_upload_read_remove(async_client):
     response = await async_client.post(
         "/api/v1/settings/overlay-logo", files={"file": ("logo.webp", logo_bytes("WEBP"), "image/webp")}
     )
@@ -39,10 +43,7 @@ async def test_logo_upload_read_remove(async_client, tmp_path, monkeypatch):
     [(b"<svg></svg>", 400), (b"invalid", 400), (b"x" * (2 * 1024 * 1024 + 1), 413)],
     ids=["svg", "invalid", "oversized"],
 )
-async def test_rejects_invalid_uploads(async_client, tmp_path, monkeypatch, content, status):
-    from backend.app.core.config import settings
-
-    monkeypatch.setattr(settings, "base_dir", tmp_path)
+async def test_rejects_invalid_uploads(async_client, tmp_path, content, status):
     response = await async_client.post(
         "/api/v1/settings/overlay-logo", files={"file": ("logo.png", content, "image/png")}
     )
@@ -50,10 +51,7 @@ async def test_rejects_invalid_uploads(async_client, tmp_path, monkeypatch, cont
     assert not (tmp_path / "overlay-branding" / "logo.png").exists()
 
 
-async def test_logo_auth_and_token_scope(async_client, tmp_path, monkeypatch):
-    from backend.app.core.config import settings
-
-    monkeypatch.setattr(settings, "base_dir", tmp_path)
+async def test_logo_auth_and_token_scope(async_client):
     jwt = await setup_admin(async_client, suffix="_branding")
     headers = {"Authorization": f"Bearer {jwt}"}
     response = await async_client.post(
@@ -73,10 +71,7 @@ async def test_logo_auth_and_token_scope(async_client, tmp_path, monkeypatch):
     assert (await async_client.get("/api/v1/overlay-branding/logo?token=invalid")).status_code == 401
 
 
-async def test_invalid_replacement_preserves_logo(async_client, tmp_path, monkeypatch):
-    from backend.app.core.config import settings
-
-    monkeypatch.setattr(settings, "base_dir", tmp_path)
+async def test_invalid_replacement_preserves_logo(async_client):
     await async_client.post("/api/v1/settings/overlay-logo", files={"file": ("logo.png", logo_bytes(), "image/png")})
     before = (await async_client.get("/api/v1/overlay-branding/logo")).content
     output = io.BytesIO()

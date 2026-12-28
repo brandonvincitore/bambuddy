@@ -3,6 +3,7 @@
 import io
 import json
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,13 +11,12 @@ from backend.app.services.print_scheduler import PrintScheduler
 from backend.app.utils.threemf_tools import extract_nozzle_mapping_from_3mf
 
 
+@pytest.fixture
+def scheduler():
+    return PrintScheduler()
+
+
 class TestSchedulerAmsMappingHelpers:
-    """Test the AMS mapping helper methods in PrintScheduler."""
-
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
     def test_normalize_color_with_hash(self, scheduler):
         """Color with hash should return #RRGGBB format."""
         result = scheduler._normalize_color("#FF5500")
@@ -53,32 +53,22 @@ class TestSchedulerAmsMappingHelpers:
         assert result == "ff5500"
 
     def test_colors_are_similar_exact_match(self, scheduler):
-        """Exact same colors should be similar."""
         assert scheduler._colors_are_similar("#FF5500", "#FF5500") is True
 
     def test_colors_are_similar_within_threshold(self, scheduler):
-        """Colors within threshold should be similar."""
         # Red difference of 10, well within default threshold of 40
         assert scheduler._colors_are_similar("#FF5500", "#F55500") is True
 
     def test_colors_are_similar_outside_threshold(self, scheduler):
-        """Colors outside threshold should not be similar."""
         # Red: FF (255) vs 00 (0) = 255 difference
         assert scheduler._colors_are_similar("#FF0000", "#00FF00") is False
 
     def test_colors_are_similar_none_colors(self, scheduler):
-        """None colors should not be similar."""
         assert scheduler._colors_are_similar(None, "#FF5500") is False
         assert scheduler._colors_are_similar("#FF5500", None) is False
 
 
 class TestBuildLoadedFilaments:
-    """Test the _build_loaded_filaments method."""
-
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
     def test_build_loaded_filaments_empty_status(self, scheduler):
         """Empty status should return empty list."""
 
@@ -107,14 +97,12 @@ class TestBuildLoadedFilaments:
         result = scheduler._build_loaded_filaments(MockStatus())
         assert len(result) == 2
 
-        # First filament
         assert result[0]["type"] == "PLA"
         assert result[0]["color"] == "#FF0000"
         assert result[0]["ams_id"] == 0
         assert result[0]["tray_id"] == 0
         assert result[0]["global_tray_id"] == 0  # 0 * 4 + 0
 
-        # Second filament
         assert result[1]["type"] == "PETG"
         assert result[1]["global_tray_id"] == 1  # 0 * 4 + 1
 
@@ -147,6 +135,7 @@ class TestBuildLoadedFilaments:
         assert result[0]["type"] == "TPU"
         assert result[0]["is_external"] is True
         assert result[0]["global_tray_id"] == 254
+        assert result[0]["extruder_id"] is None
 
     def test_build_loaded_filaments_skips_empty_trays(self, scheduler):
         """Trays without tray_type should be skipped."""
@@ -171,12 +160,6 @@ class TestBuildLoadedFilaments:
 
 
 class TestMatchFilamentsToSlots:
-    """Test the _match_filaments_to_slots method."""
-
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
     def test_match_empty_required(self, scheduler):
         """Empty required list should return None."""
         result = scheduler._match_filaments_to_slots([], [])
@@ -224,7 +207,6 @@ class TestMatchFilamentsToSlots:
         assert result == [-1]
 
     def test_match_multiple_filaments(self, scheduler):
-        """Should match multiple filaments correctly."""
         required = [
             {"slot_id": 1, "type": "PLA", "color": "#FF0000"},
             {"slot_id": 2, "type": "PETG", "color": "#00FF00"},
@@ -248,7 +230,6 @@ class TestMatchFilamentsToSlots:
         ]
 
         result = scheduler._match_filaments_to_slots(required, loaded)
-        # First slot gets the match, second slot gets -1
         assert result == [0, -1]
 
     def test_match_h2d_pro_ams_ids(self, scheduler):
@@ -272,7 +253,6 @@ class TestMatchFilamentsToSlots:
         assert result == [254]
 
     def test_match_by_tray_info_idx_priority(self, scheduler):
-        """tray_info_idx match should have highest priority over color match."""
         required = [{"slot_id": 1, "type": "PLA", "color": "#000000", "tray_info_idx": "GFA00"}]
         loaded = [
             {
@@ -411,7 +391,6 @@ class TestMatchFilamentsToSlots:
         ]
 
         result = scheduler._match_filaments_to_slots(required, loaded)
-        # Both have same color, so first is used
         assert result == [-1, 3]
 
     def test_unique_tray_info_idx_of_another_colour_loses_to_the_colour(self, scheduler):
@@ -466,10 +445,6 @@ class TestMatchFilamentsToSlots:
 
 class TestPreferLowestFilament:
     """Test prefer_lowest_filament sorting in _match_filaments_to_slots."""
-
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
 
     def test_prefer_lowest_picks_lower_remain(self, scheduler):
         """When enabled, should pick the spool with lower remaining filament."""
@@ -565,9 +540,16 @@ class TestPreferLowestInventoryOverride:
     ``print_scheduler._prefer_lowest_sort_key`` for the rationale.
     """
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
+    @staticmethod
+    def _red_pla_slot(*, tray_id, global_tray_id, remain):
+        return {
+            "type": "PLA",
+            "color": "#FF0000",
+            "ams_id": 0,
+            "tray_id": tray_id,
+            "global_tray_id": global_tray_id,
+            "remain": remain,
+        }
 
     def test_inventory_override_beats_mqtt_remain(self, scheduler):
         """Slot 4's inventory shows 50 g remaining; slot 1's clone has 950 g.
@@ -578,22 +560,8 @@ class TestPreferLowestInventoryOverride:
         """
         required = [{"slot_id": 1, "type": "PLA", "color": "#FF0000"}]
         loaded = [
-            {
-                "type": "PLA",
-                "color": "#FF0000",
-                "ams_id": 0,
-                "tray_id": 0,
-                "global_tray_id": 0,
-                "remain": -1,
-            },
-            {
-                "type": "PLA",
-                "color": "#FF0000",
-                "ams_id": 0,
-                "tray_id": 3,
-                "global_tray_id": 3,
-                "remain": -1,
-            },
+            self._red_pla_slot(tray_id=0, global_tray_id=0, remain=-1),
+            self._red_pla_slot(tray_id=3, global_tray_id=3, remain=-1),
         ]
         # Slot 1 (gtid 0) is the fresh clone at 950 g; slot 4 (gtid 3) is the
         # nearly-empty original at 50 g.
@@ -611,22 +579,8 @@ class TestPreferLowestInventoryOverride:
         """
         required = [{"slot_id": 1, "type": "PLA", "color": "#FF0000"}]
         loaded = [
-            {
-                "type": "PLA",
-                "color": "#FF0000",
-                "ams_id": 0,
-                "tray_id": 0,
-                "global_tray_id": 0,
-                "remain": -1,
-            },
-            {
-                "type": "PLA",
-                "color": "#FF0000",
-                "ams_id": 0,
-                "tray_id": 1,
-                "global_tray_id": 1,
-                "remain": -1,
-            },
+            self._red_pla_slot(tray_id=0, global_tray_id=0, remain=-1),
+            self._red_pla_slot(tray_id=1, global_tray_id=1, remain=-1),
         ]
         overrides = {0: 500.0, 1: 0.0}
         result = scheduler._match_filaments_to_slots(
@@ -643,22 +597,8 @@ class TestPreferLowestInventoryOverride:
         """
         required = [{"slot_id": 1, "type": "PLA", "color": "#FF0000"}]
         loaded = [
-            {
-                "type": "PLA",
-                "color": "#FF0000",
-                "ams_id": 0,
-                "tray_id": 0,
-                "global_tray_id": 0,
-                "remain": 10,
-            },
-            {
-                "type": "PLA",
-                "color": "#FF0000",
-                "ams_id": 0,
-                "tray_id": 1,
-                "global_tray_id": 1,
-                "remain": -1,
-            },
+            self._red_pla_slot(tray_id=0, global_tray_id=0, remain=10),
+            self._red_pla_slot(tray_id=1, global_tray_id=1, remain=-1),
         ]
         overrides = {1: 800.0}  # only slot 2 has an inventory binding
         result = scheduler._match_filaments_to_slots(
@@ -673,22 +613,8 @@ class TestPreferLowestInventoryOverride:
         """
         required = [{"slot_id": 1, "type": "PLA", "color": "#FF0000"}]
         loaded = [
-            {
-                "type": "PLA",
-                "color": "#FF0000",
-                "ams_id": 0,
-                "tray_id": 1,
-                "global_tray_id": 1,
-                "remain": -1,
-            },
-            {
-                "type": "PLA",
-                "color": "#FF0000",
-                "ams_id": 0,
-                "tray_id": 0,
-                "global_tray_id": 0,
-                "remain": -1,
-            },
+            self._red_pla_slot(tray_id=1, global_tray_id=1, remain=-1),
+            self._red_pla_slot(tray_id=0, global_tray_id=0, remain=-1),
         ]
         overrides = {0: 500.0, 1: 500.0}
         result = scheduler._match_filaments_to_slots(
@@ -703,22 +629,8 @@ class TestPreferLowestInventoryOverride:
         """
         required = [{"slot_id": 1, "type": "PLA", "color": "#FF0000"}]
         loaded = [
-            {
-                "type": "PLA",
-                "color": "#FF0000",
-                "ams_id": 0,
-                "tray_id": 0,
-                "global_tray_id": 0,
-                "remain": 80,
-            },
-            {
-                "type": "PLA",
-                "color": "#FF0000",
-                "ams_id": 0,
-                "tray_id": 1,
-                "global_tray_id": 1,
-                "remain": 30,
-            },
+            self._red_pla_slot(tray_id=0, global_tray_id=0, remain=80),
+            self._red_pla_slot(tray_id=1, global_tray_id=1, remain=30),
         ]
         result = scheduler._match_filaments_to_slots(
             required, loaded, prefer_lowest=True, inventory_remain_overrides={}
@@ -732,22 +644,8 @@ class TestPreferLowestInventoryOverride:
         """
         required = [{"slot_id": 1, "type": "PLA", "color": "#FF0000"}]
         loaded = [
-            {
-                "type": "PLA",
-                "color": "#FF0000",
-                "ams_id": 0,
-                "tray_id": 0,
-                "global_tray_id": 0,
-                "remain": -1,
-            },
-            {
-                "type": "PLA",
-                "color": "#FF0000",
-                "ams_id": 0,
-                "tray_id": 1,
-                "global_tray_id": 1,
-                "remain": 50,
-            },
+            self._red_pla_slot(tray_id=0, global_tray_id=0, remain=-1),
+            self._red_pla_slot(tray_id=1, global_tray_id=1, remain=50),
         ]
         result = scheduler._match_filaments_to_slots(
             required, loaded, prefer_lowest=True, inventory_remain_overrides=None
@@ -819,12 +717,6 @@ class TestPreferLowestInventoryOverride:
 
 
 class TestBuildLoadedFilamentsTrayInfoIdx:
-    """Test tray_info_idx extraction in _build_loaded_filaments."""
-
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
     def test_build_loaded_filaments_includes_tray_info_idx(self, scheduler):
         """Should extract tray_info_idx from AMS trays."""
 
@@ -864,6 +756,7 @@ class TestBuildLoadedFilamentsTrayInfoIdx:
         result = scheduler._build_loaded_filaments(MockStatus())
         assert len(result) == 1
         assert result[0]["tray_info_idx"] == ""
+        assert result[0]["extruder_id"] is None
 
     def test_build_loaded_filaments_external_spool_tray_info_idx(self, scheduler):
         """Should extract tray_info_idx from external spool."""
@@ -893,8 +786,6 @@ def _make_3mf_zip(
 
 
 class TestExtractNozzleMappingFrom3mf:
-    """Test the extract_nozzle_mapping_from_3mf utility."""
-
     def test_group_id_priority_over_filament_nozzle_map(self):
         """group_id from slice_info should override filament_nozzle_map from project_settings.
 
@@ -967,7 +858,6 @@ class TestExtractNozzleMappingFrom3mf:
         zf.close()
 
     def test_missing_project_settings_returns_none(self):
-        """Missing project_settings.config should return None."""
         zf = _make_3mf_zip(None)
         result = extract_nozzle_mapping_from_3mf(zf)
         assert result is None
@@ -1135,12 +1025,6 @@ class TestExtractNozzleMappingFrom3mf:
 
 
 class TestNozzleAwareMapping:
-    """Test nozzle-aware filament matching in the print scheduler."""
-
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
     def test_dual_nozzle_matching(self, scheduler):
         """Filaments assigned to different nozzles should match to correct AMS units."""
         required = [
@@ -1200,20 +1084,6 @@ class TestNozzleAwareMapping:
         assert result[0]["extruder_id"] == 0
         assert result[1]["extruder_id"] == 1
 
-    def test_extruder_id_none_without_map(self, scheduler):
-        """extruder_id should be None when ams_extruder_map is absent."""
-
-        class MockStatus:
-            raw_data = {
-                "ams": [
-                    {"id": 0, "tray": [{"id": 0, "tray_type": "PLA", "tray_color": "FF0000"}]},
-                ]
-            }
-
-        result = scheduler._build_loaded_filaments(MockStatus())
-        assert len(result) == 1
-        assert result[0]["extruder_id"] is None
-
     def test_external_spool_extruder_id(self, scheduler):
         """External spool 254 (Ext-L) should have extruder_id=1 (LEFT) when ams_extruder_map exists."""
 
@@ -1228,16 +1098,6 @@ class TestNozzleAwareMapping:
         # Default vt_tray id=254 → Ext-L → LEFT nozzle (extruder 1)
         assert result[0]["extruder_id"] == 1
         assert result[0]["is_external"] is True
-
-    def test_external_spool_no_extruder_map(self, scheduler):
-        """External spool extruder_id should be None without ams_extruder_map."""
-
-        class MockStatus:
-            raw_data = {"vt_tray": [{"tray_type": "TPU", "tray_color": "0000FF"}]}
-
-        result = scheduler._build_loaded_filaments(MockStatus())
-        assert len(result) == 1
-        assert result[0]["extruder_id"] is None
 
     def test_dual_nozzle_with_tray_info_idx(self, scheduler):
         """Nozzle filtering should work together with tray_info_idx matching."""
@@ -1350,17 +1210,10 @@ def _x1c_raw_data():
 class TestH2DModel:
     """H2D-specific tests with real printer data (dual nozzle, AMS-HT)."""
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
     def test_build_loaded_filaments_h2d(self, scheduler):
         """H2D: correct extruder_id, global_tray_id, AMS-HT handling."""
 
-        class MockStatus:
-            raw_data = _h2d_raw_data()
-
-        result = scheduler._build_loaded_filaments(MockStatus())
+        result = scheduler._build_loaded_filaments(SimpleNamespace(raw_data=_h2d_raw_data()))
 
         # Should have 13 loaded filaments (4 + 4 + 0 + 4 + 1 external)
         assert len(result) == 13
@@ -1390,10 +1243,7 @@ class TestH2DModel:
     def test_external_spool_extruder_h2d(self, scheduler):
         """H2D: Ext-L (254) = LEFT (extruder 1), Ext-R (255) = RIGHT (extruder 0)."""
 
-        class MockStatus:
-            raw_data = _h2d_raw_data()
-
-        result = scheduler._build_loaded_filaments(MockStatus())
+        result = scheduler._build_loaded_filaments(SimpleNamespace(raw_data=_h2d_raw_data()))
         ext = [f for f in result if f["is_external"]]
         assert len(ext) == 1  # Only 254 has filament
         assert ext[0]["global_tray_id"] == 254
@@ -1403,10 +1253,7 @@ class TestH2DModel:
     def test_match_left_nozzle_only(self, scheduler):
         """H2D: left-nozzle requirement only matches left-nozzle AMS."""
 
-        class MockStatus:
-            raw_data = _h2d_raw_data()
-
-        loaded = scheduler._build_loaded_filaments(MockStatus())
+        loaded = scheduler._build_loaded_filaments(SimpleNamespace(raw_data=_h2d_raw_data()))
         required = [
             {"slot_id": 1, "type": "PLA", "color": "#000000", "nozzle_id": 1},  # LEFT
         ]
@@ -1417,10 +1264,7 @@ class TestH2DModel:
     def test_match_right_nozzle_only(self, scheduler):
         """H2D: right-nozzle requirement only matches right-nozzle AMS."""
 
-        class MockStatus:
-            raw_data = _h2d_raw_data()
-
-        loaded = scheduler._build_loaded_filaments(MockStatus())
+        loaded = scheduler._build_loaded_filaments(SimpleNamespace(raw_data=_h2d_raw_data()))
         required = [
             {"slot_id": 1, "type": "PLA", "color": "#FFFFFF", "nozzle_id": 0},  # RIGHT
         ]
@@ -1431,10 +1275,7 @@ class TestH2DModel:
     def test_reject_cross_nozzle(self, scheduler):
         """H2D: hard filter rejects cross-nozzle assignment."""
 
-        class MockStatus:
-            raw_data = _h2d_raw_data()
-
-        loaded = scheduler._build_loaded_filaments(MockStatus())
+        loaded = scheduler._build_loaded_filaments(SimpleNamespace(raw_data=_h2d_raw_data()))
         # PLA-S only exists on AMS 2 T1 (LEFT), require on RIGHT
         required = [
             {"slot_id": 1, "type": "PLA-S", "color": "#FFFFFF", "nozzle_id": 0},
@@ -1445,10 +1286,7 @@ class TestH2DModel:
     def test_dual_nozzle_multi_filament(self, scheduler):
         """H2D: multi-filament print maps to correct nozzles."""
 
-        class MockStatus:
-            raw_data = _h2d_raw_data()
-
-        loaded = scheduler._build_loaded_filaments(MockStatus())
+        loaded = scheduler._build_loaded_filaments(SimpleNamespace(raw_data=_h2d_raw_data()))
         required = [
             {"slot_id": 1, "type": "PETG", "color": "#FFFFFF", "nozzle_id": 1, "tray_info_idx": "GFG02"},
             {"slot_id": 2, "type": "PLA", "color": "#FFFFFF", "nozzle_id": 0, "tray_info_idx": "GFA00"},
@@ -1461,10 +1299,7 @@ class TestH2DModel:
     def test_external_spool_matches_on_correct_nozzle(self, scheduler):
         """H2D: external spool on left nozzle matches left-nozzle requirement."""
 
-        class MockStatus:
-            raw_data = _h2d_raw_data()
-
-        loaded = scheduler._build_loaded_filaments(MockStatus())
+        loaded = scheduler._build_loaded_filaments(SimpleNamespace(raw_data=_h2d_raw_data()))
         required = [
             {"slot_id": 1, "type": "PLA", "color": "#000000", "nozzle_id": 1, "tray_info_idx": "P4d64437"},
         ]
@@ -1475,32 +1310,20 @@ class TestH2DModel:
 class TestX1CModel:
     """X1C-specific tests with real printer data (single nozzle, 2x regular AMS)."""
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
     def test_build_loaded_filaments_x1c(self, scheduler):
         """X1C: all filaments on extruder 0, correct global_tray_id."""
 
-        class MockStatus:
-            raw_data = _x1c_raw_data()
-
-        result = scheduler._build_loaded_filaments(MockStatus())
+        result = scheduler._build_loaded_filaments(SimpleNamespace(raw_data=_x1c_raw_data()))
 
         # Only 3 loaded (AMS 1 trays 1-3)
         assert len(result) == 3
-        # All on extruder 0
         assert all(f["extruder_id"] == 0 for f in result)
-        # Correct global tray IDs
         assert [f["global_tray_id"] for f in result] == [5, 6, 7]
 
     def test_single_nozzle_no_filtering(self, scheduler):
         """X1C: single-nozzle 3MF has no nozzle_id, all trays available."""
 
-        class MockStatus:
-            raw_data = _x1c_raw_data()
-
-        loaded = scheduler._build_loaded_filaments(MockStatus())
+        loaded = scheduler._build_loaded_filaments(SimpleNamespace(raw_data=_x1c_raw_data()))
         required = [
             {"slot_id": 1, "type": "PLA", "color": "#0066FF"},  # No nozzle_id
         ]
@@ -1511,10 +1334,7 @@ class TestX1CModel:
     def test_tray_info_idx_matching_x1c(self, scheduler):
         """X1C: tray_info_idx matching works across AMS units."""
 
-        class MockStatus:
-            raw_data = _x1c_raw_data()
-
-        loaded = scheduler._build_loaded_filaments(MockStatus())
+        loaded = scheduler._build_loaded_filaments(SimpleNamespace(raw_data=_x1c_raw_data()))
         required = [
             {"slot_id": 1, "type": "PLA", "color": "#EBCFA6", "tray_info_idx": "PFUS22b2"},
         ]
@@ -1525,10 +1345,7 @@ class TestX1CModel:
     def test_non_unique_tray_info_idx_color_match_x1c(self, scheduler):
         """X1C: non-unique tray_info_idx falls back to color matching."""
 
-        class MockStatus:
-            raw_data = _x1c_raw_data()
-
-        loaded = scheduler._build_loaded_filaments(MockStatus())
+        loaded = scheduler._build_loaded_filaments(SimpleNamespace(raw_data=_x1c_raw_data()))
         # P4d64437 appears in AMS 1 T3 and T4
         required = [
             {"slot_id": 1, "type": "PLA", "color": "#FCECD6", "tray_info_idx": "P4d64437"},
@@ -1540,10 +1357,7 @@ class TestX1CModel:
     def test_multi_filament_x1c(self, scheduler):
         """X1C: multi-filament print matches freely across AMS units."""
 
-        class MockStatus:
-            raw_data = _x1c_raw_data()
-
-        loaded = scheduler._build_loaded_filaments(MockStatus())
+        loaded = scheduler._build_loaded_filaments(SimpleNamespace(raw_data=_x1c_raw_data()))
         required = [
             {"slot_id": 1, "type": "PLA", "color": "#EBCFA6"},
             {"slot_id": 2, "type": "PLA", "color": "#0066FF"},
@@ -1558,10 +1372,6 @@ class TestFtsNozzleBypass:
     nozzle's AMS can be routed to the requested nozzle. Without an FTS the filter
     still applies (cross-nozzle assignment fails on the printer).
     """
-
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
 
     def _repro_loaded(self):
         # Mirrors the reporter's H2C: AMS-A (id 0) on the LEFT extruder (1) holds

@@ -13,7 +13,6 @@ on:
       - 'docker-compose*.yml'
       - 'requirements.txt'
       - 'requirements.lock'
-      - 'frontend/package*.json'
       - '.github/workflows/security.yml'
   pull_request:
     paths:
@@ -24,16 +23,13 @@ on:
       - 'docker-compose*.yml'
       - 'requirements.txt'
       - 'requirements.lock'
-      - 'frontend/package*.json'
       - '.github/workflows/security.yml'
   workflow_dispatch:
-    # Allow manual trigger
 
 env:
   PYTHON_VERSION: '3.11'
   NODE_VERSION: '22'
 
-# Default permissions for all jobs
 permissions:
   contents: read
 
@@ -176,7 +172,6 @@ jobs:
           script: |
             const fs = require('fs');
 
-            // Check for existing open issue
             const existingIssues = await github.rest.issues.listForRepo({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -213,7 +208,6 @@ jobs:
               return;
             }
 
-            // Build vulnerability table
             let table = '| Package | Version | Vulnerability | Fix Version |\n';
             table += '|---------|---------|---------------|-------------|\n';
 
@@ -384,7 +378,6 @@ jobs:
           script: |
             const fs = require('fs');
 
-            // Check for existing open issue
             const existingIssues = await github.rest.issues.listForRepo({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -444,7 +437,6 @@ jobs:
               return;
             }
 
-            // Build vulnerability table
             let table = '| Package | Severity | Via | Fix |\n';
             table += '|---------|----------|-----|-----|\n';
 

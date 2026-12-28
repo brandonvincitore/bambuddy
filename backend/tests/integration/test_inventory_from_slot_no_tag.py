@@ -19,7 +19,6 @@ def _mock_status_for_tray(ams_id: int, tray_id: int, tray: dict) -> MagicMock:
     return status
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_from_slot_rejects_no_tag(async_client: AsyncClient, printer_factory):
     printer = await printer_factory(name="X1C-no-tag")
@@ -44,7 +43,6 @@ async def test_from_slot_rejects_no_tag(async_client: AsyncClient, printer_facto
     assert "RFID tag" in resp.json()["detail"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_from_slot_rejects_empty_tag_strings(async_client: AsyncClient, printer_factory):
     """Empty strings (not zero-filled) must also be refused."""

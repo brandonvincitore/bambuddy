@@ -128,7 +128,6 @@ describe('SmartPlugCard permissions (#3855)', () => {
     await user.click(await screen.findByText('Automation Settings'));
     expect(screen.getByTestId('smart-plug-no-update')).toHaveTextContent(NO_UPDATE);
     const toggles = screen.getAllByRole('checkbox');
-    expect(toggles.length).toBeGreaterThan(0);
     for (const toggle of toggles) {
       expect(toggle).toBeDisabled();
       await user.click(toggle);

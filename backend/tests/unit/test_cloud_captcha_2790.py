@@ -57,7 +57,6 @@ def _response(status_code: int, body: object | None = None, *, text: str | None 
 def _service(response) -> BambuCloudService:
     svc = BambuCloudService(client=MagicMock(spec=httpx.AsyncClient))
     svc._client.post = AsyncMock(return_value=response)
-    svc._client.get = AsyncMock(return_value=response)
     return svc
 
 
@@ -89,7 +88,6 @@ class TestChallengeIsRecognisedByShape:
 
 
 class TestSignInReportsTheChallenge:
-    @pytest.mark.asyncio
     async def test_login_explains_instead_of_echoing_bambu(self):
         svc = _service(_response(418, _CAPTCHA_BODY))
 
@@ -105,7 +103,6 @@ class TestSignInReportsTheChallenge:
         assert "password" in result["message"].lower()
         assert "access token" in result["message"].lower()
 
-    @pytest.mark.asyncio
     async def test_email_code_verification_reports_it_too(self):
         svc = _service(_response(418, _CAPTCHA_BODY))
 
@@ -114,7 +111,6 @@ class TestSignInReportsTheChallenge:
         assert result["reason"] == "captcha"
         assert result["message"] != _CAPTCHA_BODY["error"]
 
-    @pytest.mark.asyncio
     async def test_totp_verification_reports_it_too(self):
         svc = _service(_response(418, _CAPTCHA_BODY))
         with patch.object(svc, "_fetch_csrf_token", AsyncMock(return_value="csrf-token")):
@@ -123,7 +119,6 @@ class TestSignInReportsTheChallenge:
         assert result["reason"] == "captcha"
         assert result["message"] != _CAPTCHA_BODY["error"]
 
-    @pytest.mark.asyncio
     async def test_an_ordinary_rejection_is_unchanged(self):
         """Wrong password still says what Bambu said, and carries no reason --
         the UI must keep toasting those rather than showing the CAPTCHA panel."""
@@ -137,7 +132,6 @@ class TestSignInReportsTheChallenge:
 
 
 class TestRetriesAreHeldBack:
-    @pytest.mark.asyncio
     async def test_a_second_attempt_is_not_sent_to_bambu(self):
         """The reporter's log shows four attempts in eighteen seconds. Every one
         of them is more evidence for the thing that flagged us."""
@@ -150,7 +144,6 @@ class TestRetriesAreHeldBack:
         assert svc._client.post.await_count == 1
         assert result["reason"] == "captcha"
 
-    @pytest.mark.asyncio
     async def test_the_cooloff_covers_a_fresh_service_instance(self):
         """Services are built per request, so the cool-off has to outlive one."""
         await _service(_response(418, _CAPTCHA_BODY)).login_request("user@example.com", "pw")
@@ -161,7 +154,6 @@ class TestRetriesAreHeldBack:
         second._client.post.assert_not_awaited()
         assert result["reason"] == "captcha"
 
-    @pytest.mark.asyncio
     async def test_the_cooloff_expires(self):
         svc = _service(_response(418, _CAPTCHA_BODY))
         await svc.login_request("user@example.com", "pw")
@@ -173,7 +165,6 @@ class TestRetriesAreHeldBack:
         assert result["needs_verification"] is True
         assert bc._captcha_blocked_until == {}, "the expired entry should be dropped on the way past"
 
-    @pytest.mark.asyncio
     async def test_a_challenge_on_the_api_host_does_not_strand_a_totp_sign_in(self):
         """TOTP verification goes to bambulab.com, everything else to
         api.bambulab.com. Blocking one on the other's behalf would leave a user
@@ -187,7 +178,6 @@ class TestRetriesAreHeldBack:
 
         assert result["success"] is True
 
-    @pytest.mark.asyncio
     async def test_the_china_region_is_tracked_separately(self):
         """The block lives at the edge in front of one region."""
         await _service(_response(418, _CAPTCHA_BODY)).login_request("user@example.com", "pw")
@@ -201,7 +191,6 @@ class TestRetriesAreHeldBack:
 
 
 class TestMakerWorldSharesTheDetector:
-    @pytest.mark.asyncio
     async def test_a_challenge_worded_differently_is_still_named(self):
         """MakerWorld used to require the literal word "robot" in the error text
         and reported anything else as an unexplained block."""

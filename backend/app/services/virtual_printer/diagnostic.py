@@ -14,14 +14,11 @@ id + status.
 """
 
 import asyncio
-import logging
 import os
 
 from backend.app.models.virtual_printer import VirtualPrinter
 from backend.app.schemas.printer import DiagnosticCheck
 from backend.app.schemas.virtual_printer import VPDiagnosticResult
-
-logger = logging.getLogger(__name__)
 
 # Server-mode listening ports — see virtual_printer/manager.py start_server().
 PORT_FTPS = 990  # implicit FTPS — slicer file upload
@@ -93,10 +90,8 @@ async def run_vp_diagnostic(vp: VirtualPrinter, instance) -> VPDiagnosticResult:
     is_proxy = vp.mode == "proxy"
     running = bool(instance and instance.is_running)
 
-    # --- VP enabled ---
     checks.append(DiagnosticCheck(id="enabled", status="pass" if vp.enabled else "fail"))
 
-    # --- Instance running ---
     if not vp.enabled:
         checks.append(DiagnosticCheck(id="running", status="skip"))
     else:
@@ -119,13 +114,11 @@ async def run_vp_diagnostic(vp: VirtualPrinter, instance) -> VPDiagnosticResult:
             )
         )
 
-    # --- Access code (non-proxy modes only) ---
     if is_proxy:
         checks.append(DiagnosticCheck(id="access_code", status="skip"))
     else:
         checks.append(DiagnosticCheck(id="access_code", status="pass" if vp.access_code else "fail"))
 
-    # --- Target printer (proxy mode only) ---
     if not is_proxy:
         checks.append(DiagnosticCheck(id="target_printer", status="skip"))
     elif not vp.target_printer_id:

@@ -110,7 +110,6 @@ class TestOnPrintStart:
         yield
         _active_sessions.clear()
 
-    @pytest.mark.asyncio
     async def test_captures_remain_data(self):
         """Captures AMS remain% at print start."""
         printer_manager = MagicMock()
@@ -126,7 +125,6 @@ class TestOnPrintStart:
         assert session.print_name == "Benchy"
         assert session.tray_remain_start == {(0, 0): 80, (0, 1): 50}
 
-    @pytest.mark.asyncio
     async def test_captures_tray_now_at_start(self):
         """Captures tray_now at print start for later use in usage tracking."""
         printer_manager = MagicMock()
@@ -139,7 +137,6 @@ class TestOnPrintStart:
 
         assert _active_sessions[1].tray_now_at_start == 9
 
-    @pytest.mark.asyncio
     async def test_tray_now_at_start_255_when_unloaded(self):
         """Captures tray_now=255 when printer has no filament loaded at start."""
         printer_manager = MagicMock()
@@ -152,7 +149,6 @@ class TestOnPrintStart:
 
         assert _active_sessions[1].tray_now_at_start == 255
 
-    @pytest.mark.asyncio
     async def test_creates_session_without_remain(self):
         """Creates session even without valid remain data (for 3MF tracking)."""
         printer_manager = MagicMock()
@@ -185,7 +181,6 @@ class TestOnPrintComplete:
         ):
             yield
 
-    @pytest.mark.asyncio
     async def test_bl_spool_uses_3mf(self):
         """BL spool (with tag_uid) is tracked via 3MF, not just AMS delta."""
         spool = _make_spool(spool_id=1, tag_uid="AABB1122", label_weight=1000)
@@ -239,7 +234,6 @@ class TestOnPrintComplete:
         assert results[0]["spool_id"] == 1
         assert results[0]["weight_used"] == 15.0
 
-    @pytest.mark.asyncio
     async def test_ams_delta_fallback_no_archive(self):
         """AMS delta tracks consumption when archive_id is None."""
         spool = _make_spool(spool_id=2, label_weight=1000)
@@ -277,7 +271,6 @@ class TestOnPrintComplete:
         assert results[0]["weight_used"] == 100.0
         assert results[0]["percent_used"] == 10
 
-    @pytest.mark.asyncio
     async def test_no_double_tracking(self):
         """When 3MF handles a tray, AMS delta skips it."""
         spool = _make_spool(spool_id=1, label_weight=1000)
@@ -333,7 +326,6 @@ class TestOnPrintComplete:
 class TestTrackFrom3mf:
     """Tests for _track_from_3mf() — per-layer, linear scaling, and slot mapping."""
 
-    @pytest.mark.asyncio
     async def test_prefers_live_assignment_when_reassigned_mid_print(self):
         """If tray assignment changed during print, track usage on the new spool."""
         spool_old = _make_spool(spool_id=1, label_weight=1000)
@@ -384,7 +376,6 @@ class TestTrackFrom3mf:
         assert len(results) == 1
         assert results[0]["spool_id"] == spool_new.id
 
-    @pytest.mark.asyncio
     async def test_keeps_snapshot_when_live_assignment_predates_print(self):
         """If live assignment predates print start, preserve snapshot spool mapping."""
         spool_old = _make_spool(spool_id=1, label_weight=1000)
@@ -434,7 +425,6 @@ class TestTrackFrom3mf:
         assert len(results) == 1
         assert results[0]["spool_id"] == spool_old.id
 
-    @pytest.mark.asyncio
     async def test_linear_fallback_for_partial_print(self):
         """Falls back to linear scaling when gcode layer data unavailable."""
         spool = _make_spool(spool_id=1, label_weight=1000)
@@ -486,7 +476,6 @@ class TestTrackFrom3mf:
         # Tray should be marked as handled
         assert (0, 0) in handled_trays
 
-    @pytest.mark.asyncio
     async def test_per_layer_partial_print(self):
         """Failed print at layer N uses gcode cumulative data."""
         spool = _make_spool(spool_id=1, label_weight=1000)
@@ -552,7 +541,6 @@ class TestTrackFrom3mf:
         # not the linear progress scale (10.0g), nor the G-code's grams (99.0g).
         assert results[0]["weight_used"] == 12.0
 
-    @pytest.mark.asyncio
     async def test_completed_print_uses_full_weight(self):
         """Completed print uses full 3MF weight (scale=1.0)."""
         spool = _make_spool(spool_id=1, label_weight=1000)
@@ -597,7 +585,6 @@ class TestTrackFrom3mf:
         assert len(results) == 1
         assert results[0]["weight_used"] == 20.0
 
-    @pytest.mark.asyncio
     async def test_tray_now_override_for_single_filament(self):
         """Single-filament non-queue print uses tray_now instead of slot_id mapping."""
         # Spool 2 is at AMS1-T3 (global_tray_id=7)
@@ -649,7 +636,6 @@ class TestTrackFrom3mf:
         assert results[0]["weight_used"] == 10.6
         assert (1, 3) in handled_trays
 
-    @pytest.mark.asyncio
     async def test_queue_ams_mapping_overrides_default(self):
         """Queue item ams_mapping overrides default slot_id mapping."""
         # Spool at AMS1-T3 (global_tray_id=7)
@@ -700,7 +686,6 @@ class TestTrackFrom3mf:
         assert results[0]["tray_id"] == 3
         assert results[0]["weight_used"] == 25.0
 
-    @pytest.mark.asyncio
     async def test_multi_filament_uses_queue_mapping(self):
         """Multi-filament queue prints use ams_mapping for each slot."""
         spool_a = _make_spool(spool_id=1, label_weight=1000)
@@ -759,7 +744,6 @@ class TestTrackFrom3mf:
         assert results[1]["tray_id"] == 2
         assert results[1]["weight_used"] == 5.0
 
-    @pytest.mark.asyncio
     async def test_no_tray_now_override_for_multi_filament(self):
         """Multi-filament non-queue prints fall back to default mapping, not tray_now."""
         spool = _make_spool(spool_id=1, label_weight=1000)
@@ -810,7 +794,6 @@ class TestTrackFrom3mf:
         assert results[0]["ams_id"] == 0
         assert results[0]["tray_id"] == 0
 
-    @pytest.mark.asyncio
     async def test_stored_ams_mapping_overrides_all(self):
         """Stored ams_mapping from print command takes priority over queue and tray_now."""
         # Spool at AMS2-T1 (global_tray_id=9)
@@ -863,7 +846,6 @@ class TestTrackFrom3mf:
         assert results[0]["tray_id"] == 1
         assert results[0]["weight_used"] == 1.6  # rounded
 
-    @pytest.mark.asyncio
     async def test_last_loaded_tray_fallback(self):
         """Falls back to last_loaded_tray when tray_now_at_start and current tray_now are both 255."""
         # Spool at AMS2-T1 (global_tray_id=9)
@@ -914,7 +896,6 @@ class TestTrackFrom3mf:
         assert results[0]["ams_id"] == 2
         assert results[0]["tray_id"] == 1
 
-    @pytest.mark.asyncio
     async def test_tray_now_at_start_preferred_over_last_loaded(self):
         """tray_now_at_start is used before last_loaded_tray fallback."""
         spool = _make_spool(spool_id=3, label_weight=1000)
@@ -966,7 +947,6 @@ class TestTrackFrom3mf:
 class TestTrayChangeSplit:
     """Tests for mid-print tray switch weight splitting in _track_from_3mf()."""
 
-    @pytest.mark.asyncio
     async def test_tray_switch_splits_weight_with_gcode(self):
         """Two-tray runout: weight split using per-layer gcode data."""
         spool_a = _make_spool(spool_id=10, label_weight=1000)
@@ -1046,7 +1026,6 @@ class TestTrayChangeSplit:
         assert (0, 1) in handled_trays
         assert (0, 0) in handled_trays
 
-    @pytest.mark.asyncio
     async def test_tray_switch_linear_fallback(self):
         """Two-tray runout without per-layer gcode: linear split by layer ratio."""
         spool_a = _make_spool(spool_id=10, label_weight=1000)
@@ -1107,7 +1086,6 @@ class TestTrayChangeSplit:
         assert results[1]["tray_id"] == 1
         assert results[1]["weight_used"] == 30.0
 
-    @pytest.mark.asyncio
     async def test_tray_switch_overrides_print_cmd_mapping(self):
         """tray_change_log evidence overrides slot_to_tray captured at print start.
 
@@ -1186,7 +1164,6 @@ class TestTrayChangeSplit:
         assert (0, 0) in handled_trays
         assert (0, 1) in handled_trays
 
-    @pytest.mark.asyncio
     async def test_no_tray_change_uses_normal_path(self):
         """Single-entry tray_change_log falls through to normal tray_now_at_start logic."""
         spool = _make_spool(spool_id=1, label_weight=1000)
@@ -1238,7 +1215,6 @@ class TestTrayChangeSplit:
         assert results[0]["ams_id"] == 0
         assert results[0]["tray_id"] == 2
 
-    @pytest.mark.asyncio
     async def test_empty_tray_change_log_uses_normal_path(self):
         """Empty tray_change_log (e.g. server restart) falls through to existing logic."""
         spool = _make_spool(spool_id=1, label_weight=1000)
@@ -1287,7 +1263,6 @@ class TestTrayChangeSplit:
         assert len(results) == 1
         assert results[0]["weight_used"] == 10.0
 
-    @pytest.mark.asyncio
     async def test_tray_switch_segment_no_spool(self):
         """Segment with no spool assignment is skipped; other segments still tracked."""
         spool_b = _make_spool(spool_id=20, label_weight=1000)
@@ -1343,7 +1318,6 @@ class TestTrayChangeSplit:
         assert results[0]["tray_id"] == 3
         assert results[0]["spool_id"] == 20
 
-    @pytest.mark.asyncio
     async def test_tray_switch_three_segments(self):
         """Three-segment switch (rare): A→B→C split by linear fallback."""
         spool_a = _make_spool(spool_id=1, label_weight=1000)
@@ -1421,7 +1395,6 @@ class TestTrayChangeSplit:
         assert results[2]["ams_id"] == 0
         assert results[2]["tray_id"] == 2
 
-    @pytest.mark.asyncio
     async def test_tray_switch_uses_last_layer_num_when_total_layers_reset(self):
         """#1771 regression: P1S firmware resets `total_layer_num` to 0 at print
         end; without the cascade the linear fallback collapsed to `0.0` per
@@ -1495,7 +1468,6 @@ class TestTrayChangeSplit:
         assert results[1]["tray_id"] == 1
         assert results[1]["weight_used"] == 80.0
 
-    @pytest.mark.asyncio
     async def test_tray_switch_equal_split_when_no_layer_info_at_all(self):
         """Defensive fence: when neither `state.total_layers` nor `last_layer_num`
         survives (older firmware / edge case), equal-split across segments is the
@@ -1761,7 +1733,6 @@ class TestMatchSlotsByColor:
 class TestMqttMappingIntegration:
     """Integration tests: MQTT mapping field used in _track_from_3mf."""
 
-    @pytest.mark.asyncio
     async def test_h2c_multi_filament_uses_mqtt_mapping(self):
         """H2C: 3 filaments resolved via MQTT mapping field (no ams_mapping, no queue)."""
         # AMS0-T1 (White PLA), AMS0-T0 (Black PLA), AMS128-T0 (Red PLA)
@@ -1848,7 +1819,6 @@ class TestMqttMappingIntegration:
         assert results[2]["tray_id"] == 0
         assert results[2]["weight_used"] == 18.5
 
-    @pytest.mark.asyncio
     async def test_print_cmd_mapping_takes_priority_over_mqtt(self):
         """ams_mapping from print command is used even when MQTT mapping exists."""
         spool = _make_spool(spool_id=1, label_weight=1000)
@@ -1905,7 +1875,6 @@ class TestPositionBasedFallbackEmptyAmsSlot:
     OrcaSlicer compact their filament-assignment UI by hiding unloaded AMS
     slots, so the 3MF slot list is dense even when the AMS itself has gaps."""
 
-    @pytest.mark.asyncio
     async def test_external_routed_correctly_when_ams_has_empty_middle_slot(self):
         """Reporter's scenario: AMS trays 0-2 loaded, tray 3 empty, external
         loaded. Slicer emits 4 filaments — slot 4 = external. Without the fix
@@ -1985,7 +1954,6 @@ class TestPositionBasedFallbackEmptyAmsSlot:
         # Critical assertion: AMS0-T3 (the empty slot) was NOT charged.
         assert (0, 3) not in handled_trays
 
-    @pytest.mark.asyncio
     async def test_dense_ams_unchanged_no_empty_slots(self):
         """Sanity check: when every AMS slot is loaded, the position-based
         fallback still works for the slicer's external = last slot case."""
@@ -2127,7 +2095,6 @@ class TestOnPrintStartAmsMapping:
         yield
         _active_sessions.clear()
 
-    @pytest.mark.asyncio
     async def test_captures_ams_mapping_from_data(self):
         """on_print_start captures ams_mapping from the data dict into the session."""
         printer_manager = MagicMock()
@@ -2140,7 +2107,6 @@ class TestOnPrintStartAmsMapping:
 
         assert _active_sessions[1].ams_mapping == [3, -1, -1, 2]
 
-    @pytest.mark.asyncio
     async def test_ams_mapping_none_when_not_in_data(self):
         """Session ams_mapping is None when data dict has no ams_mapping."""
         printer_manager = MagicMock()
@@ -2153,7 +2119,6 @@ class TestOnPrintStartAmsMapping:
 
         assert _active_sessions[1].ams_mapping is None
 
-    @pytest.mark.asyncio
     async def test_captures_queue_plate_id(self):
         """on_print_start records the queue item's plate_id onto the session (#1697)."""
         printer_manager = MagicMock()
@@ -2175,7 +2140,6 @@ class TestOnPrintStartAmsMapping:
 
         assert _active_sessions[1].plate_id == 2
 
-    @pytest.mark.asyncio
     async def test_plate_id_none_when_no_queue_item(self):
         """Direct/library prints with no queue item leave session.plate_id = None."""
         printer_manager = MagicMock()
@@ -2199,7 +2163,6 @@ class TestOnPrintStartAmsMapping:
 class TestFindThreemfByFilename:
     """Tests for _find_3mf_by_filename() — library/archive search without archive_id."""
 
-    @pytest.mark.asyncio
     async def test_finds_library_file(self):
         """Finds a 3MF from library files matching filename."""
         from pathlib import Path
@@ -2224,7 +2187,6 @@ class TestFindThreemfByFilename:
 
         assert result == candidate
 
-    @pytest.mark.asyncio
     async def test_returns_none_for_empty_filename(self):
         """Returns None when filename is empty or just extensions."""
         db = AsyncMock()
@@ -2236,7 +2198,6 @@ class TestFindThreemfByFilename:
         result = await _find_3mf_by_filename(1, "", db, base_dir)
         assert result is None
 
-    @pytest.mark.asyncio
     async def test_falls_through_to_archive_search(self):
         """Falls back to previous archives when library search returns no results."""
         from pathlib import Path
@@ -2266,7 +2227,6 @@ class TestFindThreemfByFilename:
         assert result == candidate
         assert db.execute.call_count == 2
 
-    @pytest.mark.asyncio
     async def test_returns_none_when_nothing_found(self):
         """Returns None when neither library nor archives have a matching 3MF."""
         empty_result = MagicMock()
@@ -2281,7 +2241,6 @@ class TestFindThreemfByFilename:
 
         assert result is None
 
-    @pytest.mark.asyncio
     async def test_strips_path_and_extensions(self):
         """Correctly strips path components and extensions for search."""
         empty_result = MagicMock()
@@ -2302,7 +2261,6 @@ class TestFindThreemfByFilename:
 class TestTrackFrom3mfWithPreresolvedPath:
     """Tests for _track_from_3mf() with threemf_path (no archive needed)."""
 
-    @pytest.mark.asyncio
     async def test_uses_preresolved_path_without_archive(self):
         """When threemf_path is provided with archive_id=None, uses the path directly."""
         spool = _make_spool(spool_id=1, label_weight=1000)
@@ -2348,7 +2306,6 @@ class TestTrackFrom3mfWithPreresolvedPath:
         assert results[0]["spool_id"] == 1
         assert results[0]["weight_used"] == 5.0
 
-    @pytest.mark.asyncio
     async def test_skips_queue_lookup_without_archive_id(self):
         """When archive_id is None, queue item lookup is skipped."""
         spool = _make_spool(spool_id=1, label_weight=1000)
@@ -2399,7 +2356,6 @@ class TestTrackFrom3mfPlateId:
     3MF parser, so multi-plate files dispatched for one plate only count that
     plate's filament (#1697)."""
 
-    @pytest.mark.asyncio
     async def test_passes_plate_id_to_3mf_extract(self):
         spool = _make_spool(spool_id=1, label_weight=1000)
         assignment = _make_assignment(spool_id=1, ams_id=0, tray_id=0)
@@ -2441,7 +2397,6 @@ class TestTrackFrom3mfPlateId:
         assert extract_mock.call_count == 1
         assert extract_mock.call_args.args[1] == 2
 
-    @pytest.mark.asyncio
     async def test_plate_id_none_for_non_queue_print(self):
         spool = _make_spool(spool_id=1, label_weight=1000)
         assignment = _make_assignment(spool_id=1, ams_id=0, tray_id=0)

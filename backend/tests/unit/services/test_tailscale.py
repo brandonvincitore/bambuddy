@@ -9,17 +9,14 @@ informational (surfacing the host's Tailscale IP/FQDN to guide the user).
 import json
 from unittest.mock import AsyncMock, patch
 
-import pytest
+from backend.app.services.virtual_printer.tailscale import TailscaleService
 
 
 class TestTailscaleService:
     """Tests for TailscaleService CLI wrapper — get_status only."""
 
-    @pytest.mark.asyncio
     async def test_get_status_binary_not_found(self):
         """Returns available=False when the tailscale binary is absent from PATH."""
-        from backend.app.services.virtual_printer.tailscale import TailscaleService
-
         svc = TailscaleService()
         with patch("shutil.which", return_value=None):
             status = await svc.get_status()
@@ -28,11 +25,8 @@ class TestTailscaleService:
         assert status.error is not None
         assert "not found" in status.error
 
-    @pytest.mark.asyncio
     async def test_get_status_command_fails(self):
         """Returns available=False when `tailscale status` exits non-zero."""
-        from backend.app.services.virtual_printer.tailscale import TailscaleService
-
         svc = TailscaleService()
         with (
             patch("shutil.which", return_value="/usr/bin/tailscale"),
@@ -43,11 +37,8 @@ class TestTailscaleService:
         assert status.available is False
         assert "permission denied" in (status.error or "")
 
-    @pytest.mark.asyncio
     async def test_get_status_success(self):
         """Parses FQDN, hostname, tailnet_name, and IP list from JSON output."""
-        from backend.app.services.virtual_printer.tailscale import TailscaleService
-
         payload = {
             "Self": {
                 "DNSName": "myhost.example.ts.net.",
@@ -69,11 +60,8 @@ class TestTailscaleService:
         assert status.tailnet_name == "example.ts.net"
         assert "100.1.2.3" in status.tailscale_ips
 
-    @pytest.mark.asyncio
     async def test_get_status_empty_dnsname(self):
         """Returns available=False when Tailscale daemon reports no DNSName (not connected)."""
-        from backend.app.services.virtual_printer.tailscale import TailscaleService
-
         payload = {"Self": {"DNSName": "", "TailscaleIPs": []}}
         svc = TailscaleService()
         with (
@@ -87,11 +75,8 @@ class TestTailscaleService:
         assert status.available is False
         assert "no DNSName" in (status.error or "")
 
-    @pytest.mark.asyncio
     async def test_get_status_malformed_json(self):
         """Returns available=False with a parse-error reason when stdout is not JSON."""
-        from backend.app.services.virtual_printer.tailscale import TailscaleService
-
         svc = TailscaleService()
         with (
             patch("shutil.which", return_value="/usr/bin/tailscale"),

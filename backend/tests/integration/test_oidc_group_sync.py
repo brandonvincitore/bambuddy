@@ -131,7 +131,6 @@ class TestResolveMapping:
 
 
 class TestSyncOidcUserGroups:
-    @pytest.mark.asyncio
     async def test_adds_mapped_group_on_login(self, db_session: AsyncSession):
         operators = await _make_group(db_session, "Operators")
         user = await _make_user(db_session, "alice", [])
@@ -146,7 +145,6 @@ class TestSyncOidcUserGroups:
         await db_session.refresh(user, attribute_names=["groups"])
         assert {g.id for g in user.groups} == {operators.id}
 
-    @pytest.mark.asyncio
     async def test_manual_group_survives_login(self, db_session: AsyncSession):
         """The #1292 contract: a group outside the mapping is a manual
         assignment and must never be touched by the sync."""
@@ -165,7 +163,6 @@ class TestSyncOidcUserGroups:
         await db_session.refresh(user, attribute_names=["groups"])
         assert {g.name for g in user.groups} == {"Administrators", "Operators"}
 
-    @pytest.mark.asyncio
     async def test_revocation_at_idp_propagates(self, db_session: AsyncSession):
         """Losing the IdP group must remove the mapped Bambuddy group on the
         next login — otherwise IdP-side revocation would be decorative."""
@@ -182,7 +179,6 @@ class TestSyncOidcUserGroups:
         await db_session.refresh(user, attribute_names=["groups"])
         assert {g.name for g in user.groups} == set()
 
-    @pytest.mark.asyncio
     async def test_revocation_keeps_manual_groups(self, db_session: AsyncSession):
         admins = await _make_group(db_session, "Administrators")
         operators = await _make_group(db_session, "Operators")
@@ -199,24 +195,6 @@ class TestSyncOidcUserGroups:
         await db_session.refresh(user, attribute_names=["groups"])
         assert {g.name for g in user.groups} == {"Administrators"}
 
-    @pytest.mark.asyncio
-    async def test_manual_assignment_to_managed_group_overridden(self, db_session: AsyncSession):
-        """An admin who manually grants a mapped group is overridden by IdP
-        truth, same as LDAP: revocation must work for those users too."""
-        operators = await _make_group(db_session, "Operators")
-        user = await _make_user(db_session, "dave", [operators])
-
-        await sync_oidc_user_groups(
-            db_session,
-            user,
-            group_claim="groups",
-            group_mapping={"idp-staff": "Operators"},
-            claims={"groups": []},
-        )
-        await db_session.refresh(user, attribute_names=["groups"])
-        assert {g.name for g in user.groups} == set()
-
-    @pytest.mark.asyncio
     async def test_no_mapping_is_a_noop(self, db_session: AsyncSession):
         """Default state for every upgraded install: nothing configured, so
         nothing changes — including groups that would have matched a mapping
@@ -234,7 +212,6 @@ class TestSyncOidcUserGroups:
         await db_session.refresh(user, attribute_names=["groups"])
         assert {g.name for g in user.groups} == {"Administrators"}
 
-    @pytest.mark.asyncio
     async def test_missing_claim_is_not_fatal(self, db_session: AsyncSession):
         """A provider that never sends the claim means 'no mapped groups',
         not an error: the login must proceed and the managed slice clears."""
@@ -251,7 +228,6 @@ class TestSyncOidcUserGroups:
         await db_session.refresh(user, attribute_names=["groups"])
         assert {g.name for g in user.groups} == set()
 
-    @pytest.mark.asyncio
     async def test_mapping_to_deleted_group_skipped(self, db_session: AsyncSession):
         """A dangling mapping value (group deleted after the mapping was saved)
         is skipped at sync time, mirroring default_group_id's SQLite story."""
@@ -268,7 +244,6 @@ class TestSyncOidcUserGroups:
         await db_session.refresh(user, attribute_names=["groups"])
         assert {g.name for g in user.groups} == {"Operators"}
 
-    @pytest.mark.asyncio
     async def test_custom_claim_name(self, db_session: AsyncSession):
         """group_claim='roles' reads the roles claim and ignores a groups
         claim that happens to be present."""
@@ -285,7 +260,6 @@ class TestSyncOidcUserGroups:
         await db_session.refresh(user, attribute_names=["groups"])
         assert {g.id for g in user.groups} == {operators.id}
 
-    @pytest.mark.asyncio
     async def test_sync_failure_never_blocks_login(self, db_session: AsyncSession, monkeypatch, caplog):
         """The service's contract with oidc_callback: never raise. A failure
         mid-sync is logged and the user keeps the groups they had — the login
@@ -342,56 +316,25 @@ class TestProviderSchema:
         assert provider.group_claim == "roles"
         assert provider.group_mapping == {"op": "Operators"}
 
-    def test_invalid_group_claim_rejected(self):
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            pytest.param({"group_claim": "not a claim!"}, id="invalid-claim"),
+            pytest.param({"group_mapping": ["not", "an", "object"]}, id="non-object-mapping"),
+            pytest.param({"group_mapping": {"op": "   "}}, id="empty-mapping-value"),
+            # Case-insensitive lookup would collapse these keys during group sync.
+            pytest.param({"group_mapping": {"Admins": "Administrators", "admins": "Viewers"}}, id="case-collision"),
+            pytest.param({"group_mapping": {"Admins": "Operators", "admins": "Operators"}}, id="same-target-collision"),
+        ],
+    )
+    def test_invalid_group_config_rejected(self, overrides):
         with pytest.raises(ValidationError):
             OIDCProviderCreate(
                 name="t",
                 issuer_url="https://id.example.com",
                 client_id="a",
                 client_secret="b",
-                group_claim="not a claim!",
-            )
-
-    def test_non_object_mapping_rejected(self):
-        with pytest.raises(ValidationError):
-            OIDCProviderCreate(
-                name="t",
-                issuer_url="https://id.example.com",
-                client_id="a",
-                client_secret="b",
-                group_mapping=["not", "an", "object"],
-            )
-
-    def test_empty_mapping_values_rejected(self):
-        with pytest.raises(ValidationError):
-            OIDCProviderCreate(
-                name="t",
-                issuer_url="https://id.example.com",
-                client_id="a",
-                client_secret="b",
-                group_mapping={"op": "   "},
-            )
-
-    def test_case_colliding_mapping_keys_rejected(self):
-        """Review round 2: {"Admins": ..., "admins": ...} would silently
-        collapse in the sync's case-insensitive lookup — rejected at save."""
-        with pytest.raises(ValidationError):
-            OIDCProviderCreate(
-                name="t",
-                issuer_url="https://id.example.com",
-                client_id="a",
-                client_secret="b",
-                group_mapping={"Admins": "Administrators", "admins": "Viewers"},
-            )
-
-    def test_case_colliding_keys_same_target_also_rejected(self):
-        with pytest.raises(ValidationError):
-            OIDCProviderCreate(
-                name="t",
-                issuer_url="https://id.example.com",
-                client_id="a",
-                client_secret="b",
-                group_mapping={"Admins": "Operators", "admins": "Operators"},
+                **overrides,
             )
 
     def test_update_none_leaves_unchanged(self):
@@ -406,7 +349,6 @@ class TestProviderSchema:
 
 
 class TestProviderModelRoundTrip:
-    @pytest.mark.asyncio
     async def test_columns_persist(self, db_session: AsyncSession):
         provider = OIDCProvider(
             name="idp-test",

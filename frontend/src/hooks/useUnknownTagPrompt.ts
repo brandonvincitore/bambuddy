@@ -60,9 +60,6 @@ export function useUnknownTagPrompt() {
 
   const buildPrompt = useCallback(
     (detail: UnknownTagDetail): UnknownSpoolPrompt | null => {
-      // The backend only broadcasts unknown_tag for slots with real tray data,
-      // and includes the relevant fields in the payload — no need to fall
-      // back to the (often stale) cached printerStatus query for these.
       if (!detail.tray_type) return null;
       const printers = queryClient.getQueryData<Printer[]>(['printers']);
       const printer = printers?.find(p => p.id === detail.printer_id);

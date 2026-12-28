@@ -13,9 +13,11 @@ import re
 import shutil
 import uuid
 import zipfile
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse as FastAPIFileResponse
@@ -25,6 +27,14 @@ from sqlalchemy.orm import selectinload
 
 from backend.app.api.model_preview import PreviewView, preview_response
 from backend.app.api.routes import workshop_history, workshop_make
+from backend.app.api.routes._three_mf import (
+    discover_plates,
+    read_filament_requirements,
+    read_plate_json_objects,
+    read_plate_objects,
+    read_slice_plate_metadata,
+    try_preview_slice_filaments as _try_preview_slice_filaments,
+)
 from backend.app.api.routes.cloud import resolve_api_key_cloud_owner
 from backend.app.api.routes.library_variants import (
     changeable_group_ids,
@@ -102,7 +112,6 @@ from backend.app.services.design_settings import (
     record_filament_changes,
     record_process_changes,
 )
-from backend.app.services.filament_requirements import annotate_rack_groups
 from backend.app.services.filament_setting_overrides import (
     SlotSettings,
     apply_filament_setting_overrides,
@@ -157,9 +166,6 @@ from backend.app.utils.filename import (
 )
 from backend.app.utils.library_paths import library_photos_dir, remove_library_photos_dir
 from backend.app.utils.mixed_filaments import (
-    extract_mixed_filaments_from_3mf,
-    has_layer_height_profile,
-    mark_used_through_mixes,
     mixed_slot_ids,
     plate_mixed_filaments,
 )
@@ -171,20 +177,19 @@ from backend.app.utils.threemf_tools import (
     SUPPORT_SLOT_KEYS,
     carries_gcode,
     default_plate_gcode_name,
-    expand_to_project_slots,
     extract_build_volume_from_3mf,
     extract_embedded_presets_from_3mf,
-    extract_nozzle_mapping_from_3mf,
     extract_project_filaments_from_3mf,
     is_unsliced_3mf,
     process_slots_in_config,
-    read_model_settings,
     repair_3mf_model_settings,
     sanitize_project_settings_sentinels,
     select_plate_gcode_name,
-    slice_filament_is_used,
     supports_enabled_in_config,
 )
+
+if TYPE_CHECKING:
+    from backend.app.services.slicer_api import SliceResult
 
 logger = logging.getLogger(__name__)
 
@@ -222,6 +227,32 @@ def _ensure_library_file_visible(
     if library_file.created_by_id is None or library_file.created_by_id != user.id:
         raise HTTPException(404, "File not found")
     return library_file
+
+
+async def _get_visible_file(
+    db: AsyncSession, file_id: int, auth_result: tuple[User | ApiKeyActor | None, bool]
+) -> LibraryFile:
+    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
+    return _ensure_library_file_visible(result.scalar_one_or_none(), *auth_result)
+
+
+async def _get_editable_file(
+    db: AsyncSession,
+    file_id: int,
+    auth_result: tuple[User | ApiKeyActor | None, bool],
+    *,
+    action: str = "update",
+) -> LibraryFile:
+    user, can_modify_all = auth_result
+    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
+    file = result.scalar_one_or_none()
+    if not file:
+        raise HTTPException(status_code=404, detail="File not found")
+    if not can_modify_all:
+        assert user is not None  # The ownership dependency supplies an actor for OWN.
+        if file.created_by_id != user.id:
+            raise HTTPException(status_code=403, detail=f"You can only {action} your own files")
+    return file
 
 
 async def _linkable_archives(
@@ -284,6 +315,52 @@ def _folder_access_fields(index: FolderIndex, folder: LibraryFolder, user: User 
         "can_rename": can_rename_folder(folder, user),
         "can_delete": folder_delete_blocker(index, folder, user) is None,
     }
+
+
+async def _folder_file_activity(
+    db: AsyncSession, folder: LibraryFolder, file_filters: list, *, use_disk_mtime: bool = False
+) -> tuple[int, datetime]:
+    if use_disk_mtime:
+        file_activity = func.coalesce(LibraryFile.fs_modified_at, LibraryFile.updated_at)
+        folder_activity = folder.fs_modified_at or folder.updated_at
+    else:
+        file_activity = LibraryFile.updated_at
+        folder_activity = folder.updated_at
+    result = await db.execute(
+        select(func.count(LibraryFile.id), func.max(file_activity)).where(
+            LibraryFile.folder_id == folder.id, LibraryFile.deleted_at.is_(None), *file_filters
+        )
+    )
+    count, latest_file = result.one()
+    return count or 0, max(folder_activity, latest_file) if latest_file is not None else folder_activity
+
+
+def _folder_response(
+    folder: LibraryFolder,
+    project_name: str | None,
+    archives: dict[int, str | None],
+    index: FolderIndex,
+    user: User | ApiKeyActor | None,
+    file_count: int,
+    latest_activity_at: datetime,
+) -> FolderResponse:
+    return FolderResponse(
+        id=folder.id,
+        name=folder.name,
+        parent_id=folder.parent_id,
+        project_id=folder.project_id,
+        project_name=project_name,
+        **_archive_link(folder.archive_id, archives),
+        is_external=folder.is_external,
+        external_path=folder.external_path,
+        external_readonly=folder.external_readonly,
+        external_show_hidden=folder.external_show_hidden,
+        file_count=file_count,
+        latest_activity_at=latest_activity_at,
+        **_folder_access_fields(index, folder, user),
+        created_at=folder.created_at,
+        updated_at=folder.updated_at,
+    )
 
 
 def get_library_dir() -> Path:
@@ -411,9 +488,8 @@ def validate_print_file_upload(filename: str, content: bytes) -> None:
     """
     lower_filename = filename.lower()
     is_3mf_upload = lower_filename.endswith(".3mf")
-    is_raw_gcode_upload = lower_filename.endswith(".gcode") and not lower_filename.endswith(".gcode.3mf")
 
-    if is_raw_gcode_upload:
+    if lower_filename.endswith(".gcode"):
         raise HTTPException(
             status_code=400,
             detail=(
@@ -661,25 +737,19 @@ def _move_file_bytes(file: LibraryFile, target_folder: LibraryFolder | None) -> 
             raise _MoveSkip("invalid_filename", f"unsafe filename: {file.filename!r}") from None
         if dest.exists():
             raise _MoveSkip("name_collision", f"a file named {file.filename!r} already exists in target")
-        try:
-            shutil.copy2(src, dest)
-        except OSError as e:
-            # Clean up partial dest so a retry can succeed.
-            with contextlib.suppress(OSError):
-                dest.unlink(missing_ok=True)
-            raise _MoveSkip("copy_failed", f"copy failed: {e}") from e
     else:
         # → managed (root or non-external folder): generate a fresh UUID
         # filename in the internal store so we don't collide with another
         # file that happens to share `filename`.
         ext = src.suffix.lower()
         dest = get_library_files_dir() / f"{uuid.uuid4().hex}{ext}"
-        try:
-            shutil.copy2(src, dest)
-        except OSError as e:
-            with contextlib.suppress(OSError):
-                dest.unlink(missing_ok=True)
-            raise _MoveSkip("copy_failed", f"copy failed: {e}") from e
+    try:
+        shutil.copy2(src, dest)
+    except OSError as e:
+        # Remove any partially copied file so the same move can be retried.
+        with contextlib.suppress(OSError):
+            dest.unlink(missing_ok=True)
+        raise _MoveSkip("copy_failed", f"copy failed: {e}") from e
 
     # Copy succeeded — unlink the original. A failure here leaves an
     # orphan on disk but the DB row is consistent against the new dest.
@@ -699,7 +769,7 @@ def _move_file_bytes(file: LibraryFile, target_folder: LibraryFolder | None) -> 
 def _clean_3mf_metadata(obj):
     """Strip bytes and thumbnail-carrier keys so the payload is JSON-storable.
 
-    Shared by ``upload_file`` and :func:`save_3mf_bytes_to_library` — the
+    Used when parsing 3MF files for library metadata. The
     ``ThreeMFParser`` output embeds the thumbnail bytes under
     ``_thumbnail_data``/``_thumbnail_ext`` and may also include raw bytes in
     other fields, none of which can be JSON-encoded.
@@ -727,8 +797,6 @@ def _read_3mf_entry(zip_path: Path, entry: str) -> bytes | None:
     """
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
-            if entry not in zf.namelist():
-                return None
             return zf.read(entry)
     except (zipfile.BadZipFile, OSError, KeyError):
         return None
@@ -839,7 +907,6 @@ async def save_3mf_bytes_to_library(
 
     file_hash = calculate_file_hash(file_path)
 
-    # Extract metadata + thumbnail from the 3MF.
     metadata: dict | None = None
     thumbnail_path: str | None = None
     if ext == ".3mf":
@@ -914,7 +981,6 @@ def extract_gcode_thumbnail(file_path: Path) -> bytes | None:
         for line in content.split("\n"):
             line = line.strip()
 
-            # Check for thumbnail start
             if line.startswith("; thumbnail begin"):
                 in_thumbnail = True
                 thumbnail_lines = []
@@ -927,11 +993,9 @@ def extract_gcode_thumbnail(file_path: Path) -> bytes | None:
                         best_size = width
                 continue
 
-            # Check for thumbnail end
             if line.startswith("; thumbnail end"):
                 if in_thumbnail and thumbnail_lines:
                     try:
-                        # Decode the base64 data
                         b64_data = "".join(thumbnail_lines)
                         decoded = base64.b64decode(b64_data)
                         # Only keep if this is the best size or first valid thumbnail
@@ -943,9 +1007,7 @@ def extract_gcode_thumbnail(file_path: Path) -> bytes | None:
                 thumbnail_lines = []
                 continue
 
-            # Collect thumbnail data
             if in_thumbnail and line.startswith(";"):
-                # Remove the leading "; " or ";"
                 data_line = line[1:].strip()
                 if data_line:
                     thumbnail_lines.append(data_line)
@@ -980,7 +1042,6 @@ def create_image_thumbnail(file_path: Path, thumbnails_dir: Path, max_size: int 
             elif img.mode != "RGB":
                 img = img.convert("RGB")
 
-            # Resize if larger than max_size
             if img.width > max_size or img.height > max_size:
                 img.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
 
@@ -1007,7 +1068,6 @@ def create_image_thumbnail(file_path: Path, thumbnails_dir: Path, max_size: int 
         return None
 
 
-# Supported image extensions for thumbnails
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".tif"}
 
 # File types whose thumbnails are rendered client-side and uploaded back
@@ -1147,13 +1207,11 @@ async def list_folders(
     the file counts and activity times of their own files only.
     """
     user, _ = auth_result
-    # Prevent browser caching of folder list
     response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
 
     index = await _load_index(db, user)
     visible = visible_folder_ids(index, user)
 
-    # Get all folders with project and archive joins
     result = await db.execute(
         select(LibraryFolder, Project.name)
         .outerjoin(Project, LibraryFolder.project_id == Project.id)
@@ -1163,7 +1221,6 @@ async def list_folders(
     archives = await _linkable_archives(db, [row[0].archive_id for row in rows], printer_scope, actor)
     own_files = _own_files_filter(user)
 
-    # Get file counts per folder
     file_counts_result = await db.execute(
         select(LibraryFile.folder_id, func.count(LibraryFile.id))
         .where(LibraryFile.folder_id.isnot(None), LibraryFile.deleted_at.is_(None), *own_files)
@@ -1216,7 +1273,6 @@ async def list_folders(
         )
         folder_map[folder.id] = folder_item
 
-    # Link children to parents
     for folder, _ in rows:
         folder_item = folder_map[folder.id]
         if folder.parent_id is None:
@@ -1278,42 +1334,9 @@ async def get_folders_by_project(
 
     folders = []
     for folder, project_name in rows:
-        # Get file count + latest file activity (#1770/#2680) in one trip. Prefer
-        # the real on-disk mtime (external scans), fall back to the DB updated_at.
-        agg_result = await db.execute(
-            select(
-                func.count(LibraryFile.id),
-                func.max(func.coalesce(LibraryFile.fs_modified_at, LibraryFile.updated_at)),
-            ).where(
-                LibraryFile.folder_id == folder.id,
-                LibraryFile.deleted_at.is_(None),
-                *own_files,
-            )
-        )
-        file_count, latest_file = agg_result.one()
-        file_count = file_count or 0
-        own_activity = folder.fs_modified_at or folder.updated_at
-        latest_activity_at = max(own_activity, latest_file) if latest_file is not None else own_activity
+        file_count, latest_activity_at = await _folder_file_activity(db, folder, own_files, use_disk_mtime=True)
 
-        folders.append(
-            FolderResponse(
-                id=folder.id,
-                name=folder.name,
-                parent_id=folder.parent_id,
-                project_id=folder.project_id,
-                project_name=project_name,
-                **_archive_link(folder.archive_id, archives),
-                is_external=folder.is_external,
-                external_path=folder.external_path,
-                external_readonly=folder.external_readonly,
-                external_show_hidden=folder.external_show_hidden,
-                file_count=file_count,
-                latest_activity_at=latest_activity_at,
-                **_folder_access_fields(index, folder, user),
-                created_at=folder.created_at,
-                updated_at=folder.updated_at,
-            )
-        )
+        folders.append(_folder_response(folder, project_name, archives, index, user, file_count, latest_activity_at))
 
     return folders
 
@@ -1361,42 +1384,11 @@ async def _folders_by_archive(
     rows = [folder for folder in result.scalars().all() if visible is None or folder.id in visible]
 
     for folder in rows:
-        # Get file count + latest file activity (#1770/#2680) in one trip. Prefer
-        # the real on-disk mtime (external scans), fall back to the DB updated_at.
-        agg_result = await db.execute(
-            select(
-                func.count(LibraryFile.id),
-                func.max(func.coalesce(LibraryFile.fs_modified_at, LibraryFile.updated_at)),
-            ).where(
-                LibraryFile.folder_id == folder.id,
-                LibraryFile.deleted_at.is_(None),
-                *own_files,
-            )
-        )
-        file_count, latest_file = agg_result.one()
-        file_count = file_count or 0
-        own_activity = folder.fs_modified_at or folder.updated_at
-        latest_activity_at = max(own_activity, latest_file) if latest_file is not None else own_activity
+        file_count, latest_activity_at = await _folder_file_activity(db, folder, own_files, use_disk_mtime=True)
 
         assert folder.archive_id is not None  # selected by archive_id
         folders[folder.archive_id].append(
-            FolderResponse(
-                id=folder.id,
-                name=folder.name,
-                parent_id=folder.parent_id,
-                project_id=folder.project_id,
-                project_name=None,
-                **_archive_link(folder.archive_id, archives),
-                is_external=folder.is_external,
-                external_path=folder.external_path,
-                external_readonly=folder.external_readonly,
-                external_show_hidden=folder.external_show_hidden,
-                file_count=file_count,
-                latest_activity_at=latest_activity_at,
-                **_folder_access_fields(index, folder, user),
-                created_at=folder.created_at,
-                updated_at=folder.updated_at,
-            )
+            _folder_response(folder, None, archives, index, user, file_count, latest_activity_at)
         )
 
     return folders
@@ -1416,7 +1408,6 @@ async def create_folder(
     if data.parent_id is not None:
         await get_writable_folder(db, data.parent_id, actor)
 
-    # Verify project exists if specified
     project_name = None
     if data.project_id is not None:
         project_result = await db.execute(select(Project).where(Project.id == data.project_id))
@@ -1425,7 +1416,6 @@ async def create_folder(
             raise HTTPException(status_code=404, detail="Project not found")
         project_name = project.name
 
-    # Verify archive exists if specified
     archives = await _linkable_archives(db, [data.archive_id], printer_scope, actor)
     if data.archive_id is not None and data.archive_id not in archives:
         raise HTTPException(status_code=404, detail="Archive not found")
@@ -1444,25 +1434,7 @@ async def create_folder(
     await db.refresh(folder)
     index = await _load_index(db, actor)
 
-    return FolderResponse(
-        id=folder.id,
-        name=folder.name,
-        parent_id=folder.parent_id,
-        project_id=folder.project_id,
-        project_name=project_name,
-        **_archive_link(folder.archive_id, archives),
-        is_external=folder.is_external,
-        external_path=folder.external_path,
-        external_readonly=folder.external_readonly,
-        external_show_hidden=folder.external_show_hidden,
-        file_count=0,
-        # New folder has no files yet — fall back to the folder's own
-        # updated_at so this matches the list-route semantics (#1770).
-        latest_activity_at=folder.updated_at,
-        **_folder_access_fields(index, folder, actor),
-        created_at=folder.created_at,
-        updated_at=folder.updated_at,
-    )
+    return _folder_response(folder, project_name, archives, index, actor, 0, folder.updated_at)
 
 
 @router.get("/folders/{folder_id}", response_model=FolderResponse)
@@ -1497,38 +1469,9 @@ async def get_folder(
     folder, project_name = row
     archives = await _linkable_archives(db, [folder.archive_id], printer_scope, actor)
 
-    # Get file count + latest file activity (#1770) in one trip
-    agg_result = await db.execute(
-        select(
-            func.count(LibraryFile.id),
-            func.max(LibraryFile.updated_at),
-        ).where(
-            LibraryFile.folder_id == folder_id,
-            LibraryFile.deleted_at.is_(None),
-            *_own_files_filter(user),
-        )
-    )
-    file_count, latest_file = agg_result.one()
-    file_count = file_count or 0
-    latest_activity_at = max(folder.updated_at, latest_file) if latest_file is not None else folder.updated_at
+    file_count, latest_activity_at = await _folder_file_activity(db, folder, _own_files_filter(user))
 
-    return FolderResponse(
-        id=folder.id,
-        name=folder.name,
-        parent_id=folder.parent_id,
-        project_id=folder.project_id,
-        project_name=project_name,
-        **_archive_link(folder.archive_id, archives),
-        is_external=folder.is_external,
-        external_path=folder.external_path,
-        external_readonly=folder.external_readonly,
-        external_show_hidden=folder.external_show_hidden,
-        file_count=file_count,
-        latest_activity_at=latest_activity_at,
-        **_folder_access_fields(index, folder, user),
-        created_at=folder.created_at,
-        updated_at=folder.updated_at,
-    )
+    return _folder_response(folder, project_name, archives, index, user, file_count, latest_activity_at)
 
 
 _README_BYTES_CAP = 512 * 1024  # 512 KiB — model descriptions don't need more
@@ -1642,7 +1585,6 @@ async def update_folder(
         if folder.is_external and new_parent_id != folder.parent_id:
             raise HTTPException(status_code=400, detail="External folders cannot be moved")
 
-        # Prevent circular reference
         if data.parent_id == folder_id:
             raise HTTPException(status_code=400, detail="Folder cannot be its own parent")
 
@@ -1670,7 +1612,6 @@ async def update_folder(
         if data.project_id == 0:
             folder.project_id = None
         else:
-            # Verify project exists
             project_result = await db.execute(select(Project).where(Project.id == data.project_id))
             if not project_result.scalar_one_or_none():
                 raise HTTPException(status_code=404, detail="Project not found")
@@ -1683,7 +1624,6 @@ async def update_folder(
             if folder.archive_id in await _linkable_archives(db, [folder.archive_id], printer_scope, actor):
                 folder.archive_id = None
         else:
-            # Verify archive exists
             if data.archive_id not in await _linkable_archives(db, [data.archive_id], printer_scope, actor):
                 raise HTTPException(status_code=404, detail="Archive not found")
             folder.archive_id = data.archive_id
@@ -1691,44 +1631,16 @@ async def update_folder(
     await db.commit()
     await db.refresh(folder)
 
-    # Get file count + latest file activity (#1770) and names
-    agg_result = await db.execute(
-        select(
-            func.count(LibraryFile.id),
-            func.max(LibraryFile.updated_at),
-        ).where(
-            LibraryFile.folder_id == folder_id,
-            LibraryFile.deleted_at.is_(None),
-            *_own_files_filter(user),
-        )
-    )
-    file_count, latest_file = agg_result.one()
-    file_count = file_count or 0
-    latest_activity_at = max(folder.updated_at, latest_file) if latest_file is not None else folder.updated_at
+    file_count, latest_activity_at = await _folder_file_activity(db, folder, _own_files_filter(user))
 
-    # Get project and archive names
     project_name = None
     if folder.project_id:
         project_result = await db.execute(select(Project.name).where(Project.id == folder.project_id))
         project_name = project_result.scalar()
     archives = await _linkable_archives(db, [folder.archive_id], printer_scope, actor)
 
-    return FolderResponse(
-        id=folder.id,
-        name=folder.name,
-        parent_id=folder.parent_id,
-        project_id=folder.project_id,
-        project_name=project_name,
-        **_archive_link(folder.archive_id, archives),
-        is_external=folder.is_external,
-        external_path=folder.external_path,
-        external_readonly=folder.external_readonly,
-        external_show_hidden=folder.external_show_hidden,
-        file_count=file_count,
-        latest_activity_at=latest_activity_at,
-        **_folder_access_fields(await _load_index(db, user), folder, user),
-        created_at=folder.created_at,
-        updated_at=folder.updated_at,
+    return _folder_response(
+        folder, project_name, archives, await _load_index(db, user), user, file_count, latest_activity_at
     )
 
 
@@ -1767,7 +1679,6 @@ async def delete_folder(
         """Recursively get all file IDs in a folder tree."""
         file_ids = []
 
-        # Get files in this folder
         files_result = await db.execute(
             select(LibraryFile.id, LibraryFile.file_path, LibraryFile.thumbnail_path, LibraryFile.is_external).where(
                 LibraryFile.folder_id == fid
@@ -1775,7 +1686,6 @@ async def delete_folder(
         )
         for fid_val, file_path, thumb_path, file_is_ext in files_result.all():
             file_ids.append(fid_val)
-            # Only delete non-external files from disk
             if not is_ext and not file_is_ext:
                 try:
                     if file_path and os.path.exists(file_path):
@@ -1785,7 +1695,6 @@ async def delete_folder(
                 except OSError as e:
                     logger.warning("Failed to delete file: %s", e)
 
-        # Get child folders and recurse
         children_result = await db.execute(select(LibraryFolder.id).where(LibraryFolder.parent_id == fid))
         for (child_id,) in children_result.all():
             file_ids.extend(await get_all_file_ids(child_id))
@@ -1882,11 +1791,9 @@ def _path_within(child: Path, parent: Path) -> bool:
     return True
 
 
-# Supported file extensions for external folder scanning
 _SCANNABLE_EXTENSIONS = {
     ".3mf",
     ".gcode",
-    ".gcode.3mf",
     ".stl",
     ".obj",
     ".step",
@@ -1962,7 +1869,6 @@ def _validate_external_path(path_str: str) -> Path:
     if not path.is_dir():
         raise HTTPException(status_code=400, detail=f"Path is not a directory: {path}")
 
-    # Check readability
     if not os.access(path, os.R_OK):
         raise HTTPException(status_code=400, detail=f"Path is not readable: {path}")
 
@@ -1995,7 +1901,6 @@ async def create_external_folder(
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=409, detail="An external folder already exists for this path")
 
-    # Verify parent exists if specified
     if data.parent_id is not None:
         parent_result = await db.execute(select(LibraryFolder).where(LibraryFolder.id == data.parent_id))
         if not parent_result.scalar_one_or_none():
@@ -2104,7 +2009,6 @@ async def scan_external_folder(
     for fid in all_folder_ids:
         if fid == folder_id:
             continue
-        # Find the child folder object
         for cf in all_child_folders:
             if cf.id == fid and cf.external_path:
                 try:
@@ -2114,7 +2018,6 @@ async def scan_external_folder(
                 except ValueError:
                     pass
 
-    # Scan the directory
     added = 0
     removed = 0
     found_paths: set[str] = set()
@@ -2123,7 +2026,6 @@ async def scan_external_folder(
     folder_mtimes: dict[int, datetime] = {}
 
     for dirpath, dirnames, filenames in os.walk(ext_path):
-        # Filter hidden directories unless configured
         if not folder.external_show_hidden:
             dirnames[:] = [d for d in dirnames if not d.startswith(".")]
 
@@ -2183,7 +2085,6 @@ async def scan_external_folder(
             pass
 
         for filename in filenames:
-            # Skip hidden files unless configured
             if not folder.external_show_hidden and filename.startswith("."):
                 continue
 
@@ -2192,12 +2093,8 @@ async def scan_external_folder(
             )  # SEC-PATH-OK: dirpath + filename from os.walk(ext_path); filesystem-discovered, not user input
             ext = filepath.suffix.lower()
 
-            # Check for compound extensions like .gcode.3mf
             if ext not in _SCANNABLE_EXTENSIONS:
-                # Check compound
-                compound = "".join(filepath.suffixes[-2:]).lower() if len(filepath.suffixes) >= 2 else ""
-                if compound not in _SCANNABLE_EXTENSIONS:
-                    continue
+                continue
 
             # Resolve symlinks and ensure still under external_path
             try:
@@ -2222,7 +2119,6 @@ async def scan_external_folder(
                     tracked.fs_modified_at = fs_mtime
                 continue
 
-            # Get file info
             try:
                 stat = filepath.stat()
             except OSError:
@@ -2257,21 +2153,7 @@ async def scan_external_folder(
                             thumb_full.write_bytes(thumb_data)
                             thumbnail_path = to_relative_path(thumb_full)
 
-                        # Clean metadata - remove non-JSON-serializable data (bytes, etc.)
-                        def clean_metadata(obj):
-                            if isinstance(obj, dict):
-                                return {
-                                    k: clean_metadata(v)
-                                    for k, v in obj.items()
-                                    if not isinstance(v, bytes) and k not in ("_thumbnail_data", "_thumbnail_ext")
-                                }
-                            elif isinstance(obj, list):
-                                return [clean_metadata(i) for i in obj if not isinstance(i, bytes)]
-                            elif isinstance(obj, bytes):
-                                return None
-                            return obj
-
-                        file_metadata = clean_metadata(raw_metadata)
+                        file_metadata = _clean_3mf_metadata(raw_metadata)
                 except Exception as e:
                     logger.debug("Failed to extract metadata from external 3mf %s: %s", filepath, e)
 
@@ -2280,7 +2162,6 @@ async def scan_external_folder(
             # Doing them inline would block the HTTP request for minutes on a
             # large NAS mount (#1299).
 
-            # Extract gcode thumbnail
             if file_type == "gcode" and thumbnail_path is None:
                 thumb_data = extract_gcode_thumbnail(filepath)
                 if thumb_data:
@@ -2290,7 +2171,6 @@ async def scan_external_folder(
                     thumb_full.write_bytes(thumb_data)
                     thumbnail_path = to_relative_path(thumb_full)
 
-            # Create thumbnail for image files
             if ext.lower() in IMAGE_EXTENSIONS and thumbnail_path is None:
                 thumbnail_path_str = create_image_thumbnail(filepath, get_library_thumbnails_dir())
                 if thumbnail_path_str:
@@ -2354,7 +2234,6 @@ async def scan_external_folder(
     for rel_path, sub_fid in subfolder_entries:
         if rel_path in seen_rel_dirs:
             continue  # Directory still exists on disk
-        # Check if subfolder has any remaining files
         file_count_result = await db.execute(
             select(func.count(LibraryFile.id)).where(
                 LibraryFile.folder_id == sub_fid,
@@ -2362,7 +2241,6 @@ async def scan_external_folder(
             )
         )
         if (file_count_result.scalar() or 0) == 0:
-            # Check if it has any remaining child folders
             child_count_result = await db.execute(
                 select(func.count(LibraryFolder.id)).where(LibraryFolder.parent_id == sub_fid)
             )
@@ -2556,7 +2434,6 @@ async def list_files(
                     ).all()
                 )
 
-    # Get duplicate counts
     hash_counts = {}
     if files:
         hashes = [f.file_hash for f in files if f.file_hash]
@@ -2584,21 +2461,16 @@ async def list_files(
         )
         variant_counts = dict(count_result.all())
 
-    # Prevent browser caching of file list
     response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
 
     file_list = []
     for f in files:
         # Extract key metadata for display
-        print_name = None
-        print_time = None
-        filament_grams = None
-        sliced_for_model = None
-        if f.file_metadata:
-            print_name = f.file_metadata.get("print_name")
-            print_time = f.file_metadata.get("print_time_seconds")
-            filament_grams = f.file_metadata.get("filament_used_grams")
-            sliced_for_model = f.file_metadata.get("sliced_for_model")
+        metadata = f.file_metadata or {}
+        print_name = metadata.get("print_name")
+        print_time = metadata.get("print_time_seconds")
+        filament_grams = metadata.get("filament_used_grams")
+        sliced_for_model = metadata.get("sliced_for_model")
 
         file_list.append(
             FileListResponse(
@@ -2695,7 +2567,6 @@ async def upload_file(
         content = await file.read()
         validate_print_file_upload(filename, content)
 
-        # Save file
         with open(file_path, "wb") as f:
             f.write(content)
 
@@ -2703,10 +2574,8 @@ async def upload_file(
         # guessed at: a sliced 3MF uploaded as `Foo.3mf` is a sliced 3MF (#2993).
         file_type = classify_file_type(filename, file_path)
 
-        # Calculate hash
         file_hash = calculate_file_hash(file_path)
 
-        # Check for duplicates
         dup_result = await db.execute(
             select(LibraryFile.id).where(LibraryFile.file_hash == file_hash, LibraryFile.deleted_at.is_(None)).limit(1)
         )
@@ -2726,7 +2595,6 @@ async def upload_file(
                 thumbnail_data = raw_metadata.get("_thumbnail_data")
                 thumbnail_ext = raw_metadata.get("_thumbnail_ext", ".png")
 
-                # Save thumbnail if extracted
                 if thumbnail_data:
                     thumb_filename = f"{uuid.uuid4().hex}{thumbnail_ext}"
                     thumb_path = (
@@ -2736,41 +2604,11 @@ async def upload_file(
                         f.write(thumbnail_data)
                     thumbnail_path = str(thumb_path)
 
-                # Clean metadata - remove non-JSON-serializable data (bytes, etc.)
-                def clean_metadata(obj):
-                    if isinstance(obj, dict):
-                        return {
-                            k: clean_metadata(v)
-                            for k, v in obj.items()
-                            if not isinstance(v, bytes) and k not in ("_thumbnail_data", "_thumbnail_ext")
-                        }
-                    elif isinstance(obj, list):
-                        return [clean_metadata(i) for i in obj if not isinstance(i, bytes)]
-                    elif isinstance(obj, bytes):
-                        return None
-                    return obj
-
-                metadata = clean_metadata(raw_metadata)
+                metadata = _clean_3mf_metadata(raw_metadata)
             except Exception as e:
                 logger.warning("Failed to parse 3MF: %s", e)
 
-        elif ext == ".gcode":
-            # Extract embedded thumbnail from gcode
-            try:
-                thumbnail_data = extract_gcode_thumbnail(file_path)
-                if thumbnail_data:
-                    thumb_filename = f"{uuid.uuid4().hex}.png"
-                    thumb_path = (
-                        thumbnails_dir / thumb_filename
-                    )  # SEC-PATH-OK: thumb_filename = uuid.uuid4().hex + ".png"
-                    with open(thumb_path, "wb") as f:
-                        f.write(thumbnail_data)
-                    thumbnail_path = str(thumb_path)
-            except Exception as e:
-                logger.warning("Failed to extract gcode thumbnail: %s", e)
-
         elif ext.lower() in IMAGE_EXTENSIONS:
-            # For image files, create a thumbnail from the image itself
             thumbnail_path = create_image_thumbnail(file_path, thumbnails_dir)
 
         elif ext.lower() == ".pdf":
@@ -2874,7 +2712,6 @@ async def extract_zip_file(
                 ),
             )
 
-    # Save ZIP to temp file
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as tmp:
             content = await file.read()
@@ -2899,7 +2736,6 @@ async def extract_zip_file(
     if create_folder_from_zip and file.filename:
         # Remove .zip extension to get folder name
         zip_folder_name = file.filename[:-4] if file.filename.lower().endswith(".zip") else file.filename
-        # Check if folder already exists
         existing = await db.execute(
             select(LibraryFolder).where(
                 LibraryFolder.name == zip_folder_name,
@@ -2916,7 +2752,6 @@ async def extract_zip_file(
             zip_folder_id = existing_folder.id
             logger.info("Reusing existing folder '%s' with id=%s", zip_folder_name, zip_folder_id)
         else:
-            # Create folder
             new_folder = LibraryFolder(
                 name=zip_folder_name,
                 parent_id=folder_id,
@@ -2951,10 +2786,8 @@ async def extract_zip_file(
                     target_folder_id = zip_folder_id
 
                     if preserve_structure:
-                        # Get directory path from ZIP
                         dir_path = os.path.dirname(zip_path)
                         if dir_path:
-                            # Create folder structure
                             parts = dir_path.split("/")
                             current_parent = zip_folder_id
                             current_path = ""
@@ -2967,7 +2800,6 @@ async def extract_zip_file(
                                 if current_path in folder_cache:
                                     current_parent = folder_cache[current_path]
                                 else:
-                                    # Check if folder exists
                                     existing = await db.execute(
                                         select(LibraryFolder).where(
                                             LibraryFolder.name == part,
@@ -2984,7 +2816,6 @@ async def extract_zip_file(
                                     if existing_folder:
                                         current_parent = existing_folder.id
                                     else:
-                                        # Create folder
                                         new_folder = LibraryFolder(
                                             name=part,
                                             parent_id=current_parent,
@@ -3001,17 +2832,14 @@ async def extract_zip_file(
 
                             target_folder_id = current_parent
 
-                    # Extract file
                     filename = os.path.basename(zip_path)
                     ext = os.path.splitext(filename)[1].lower()
 
-                    # Generate unique filename for storage
                     unique_filename = f"{uuid.uuid4().hex}{ext}"
                     file_path = (
                         get_library_files_dir() / unique_filename
                     )  # SEC-PATH-OK: unique_filename = uuid.uuid4().hex + ext
 
-                    # Extract and save file
                     file_content = zf.read(zip_path)
                     with open(file_path, "wb") as f:
                         f.write(file_content)
@@ -3021,7 +2849,6 @@ async def extract_zip_file(
                     # (#2993) rather than trusted to say so in its name.
                     file_type = classify_file_type(filename, file_path)
 
-                    # Calculate hash
                     file_hash = calculate_file_hash(file_path)
 
                     # Extract metadata and thumbnail for 3MF files
@@ -3046,20 +2873,7 @@ async def extract_zip_file(
                                     f.write(thumbnail_data)
                                 thumbnail_path = str(thumb_path)
 
-                            def clean_metadata(obj):
-                                if isinstance(obj, dict):
-                                    return {
-                                        k: clean_metadata(v)
-                                        for k, v in obj.items()
-                                        if not isinstance(v, bytes) and k not in ("_thumbnail_data", "_thumbnail_ext")
-                                    }
-                                elif isinstance(obj, list):
-                                    return [clean_metadata(i) for i in obj if not isinstance(i, bytes)]
-                                elif isinstance(obj, bytes):
-                                    return None
-                                return obj
-
-                            metadata = clean_metadata(raw_metadata)
+                            metadata = _clean_3mf_metadata(raw_metadata)
                         except Exception as e:
                             logger.warning("Failed to parse 3MF from ZIP: %s", e)
 
@@ -3142,7 +2956,6 @@ async def extract_zip_file(
         logger.error("ZIP extraction failed: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail=f"ZIP extraction failed: {str(e)}")
     finally:
-        # Clean up temp file
         try:
             os.unlink(tmp_path)
         except OSError:
@@ -3183,7 +2996,6 @@ async def batch_generate_stl_thumbnails(
     thumbnails_dir = get_library_thumbnails_dir()
     results: list[BatchThumbnailResult] = []
 
-    # Build query based on request
     query = LibraryFile.active().where(LibraryFile.file_type.in_(("stl", "pdf")))
 
     user, can_modify_all = auth_result
@@ -3191,21 +3003,14 @@ async def batch_generate_stl_thumbnails(
         query = query.where(LibraryFile.created_by_id == user.id)
 
     if request.file_ids:
-        # Specific files
         query = query.where(LibraryFile.id.in_(request.file_ids))
     elif request.folder_id is not None:
-        # All STL/PDF files in a specific folder
         query = query.where(LibraryFile.folder_id == request.folder_id)
-        if not request.all_missing:
-            # If not specifically asking for missing thumbnails, get all
-            pass
-        else:
+        if request.all_missing:
             query = query.where(LibraryFile.thumbnail_path.is_(None))
     elif request.all_missing:
-        # All STL/PDF files without thumbnails
         query = query.where(LibraryFile.thumbnail_path.is_(None))
     else:
-        # No criteria specified - return empty
         return BatchThumbnailResponse(
             processed=0,
             succeeded=0,
@@ -3241,7 +3046,6 @@ async def batch_generate_stl_thumbnails(
                 thumbnail_path = await _render_stl_thumbnail(file_path, thumbnails_dir)
 
             if thumbnail_path:
-                # Update database with relative path
                 target_file.thumbnail_path = to_relative_path(thumbnail_path)
                 await db.flush()
                 results.append(
@@ -3443,7 +3247,6 @@ async def add_files_to_queue(
                 raise HTTPException(400, f"No active printers for model: {target_model_norm}")
             target_model_norm = active_models[target_model_norm.lower()]
 
-    # Get all requested files
     result = await db.execute(LibraryFile.active().where(LibraryFile.id.in_(request.file_ids)))
     files = {f.id: f for f in result.scalars().all()}
 
@@ -3467,7 +3270,6 @@ async def add_files_to_queue(
         )
         folder_projects = dict(folder_result.all())
 
-    # Get max position for queue ordering
     pos_result = await db.execute(select(func.coalesce(func.max(PrintQueueItem.position), 0)))
     max_position = pos_result.scalar() or 0
 
@@ -3499,7 +3301,6 @@ async def add_files_to_queue(
             continue
 
         try:
-            # Verify file exists on disk
             file_path = Path(app_settings.base_dir) / lib_file.file_path
 
             if not file_path.exists():
@@ -3653,9 +3454,7 @@ async def get_library_file_model_preview(
     ),
 ):
     """Preview an authorized library file without sending its G-code to the browser."""
-    user, can_read_all = auth_result
-    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
-    file = _ensure_library_file_visible(result.scalar_one_or_none(), user, can_read_all)
+    file = await _get_visible_file(db, file_id, auth_result)
     path = _resolve_source_disk_path(file)
     if not path or not file.filename.lower().endswith(".3mf"):
         raise HTTPException(404, "File not found")
@@ -3680,17 +3479,7 @@ async def get_library_file_plates(
     Returns a list of plates with their index, name, thumbnail availability,
     and filament requirements. For single-plate exports, returns a single plate.
     """
-    import json
-
-    import defusedxml.ElementTree as ET
-
-    user, can_read_all = auth_result
-    # Get the library file
-    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
-    lib_file = _ensure_library_file_visible(result.scalar_one_or_none(), user, can_read_all)
-
-    if not lib_file:
-        raise HTTPException(status_code=404, detail="File not found")
+    lib_file = await _get_visible_file(db, file_id, auth_result)
 
     file_path = Path(app_settings.base_dir) / lib_file.file_path
     if not file_path.exists():
@@ -3749,43 +3538,7 @@ async def get_library_file_plates(
                     design_overrides = []
                     design_filament_setting_overrides = []
 
-            # Find all plate gcode files to determine available plates
-            gcode_files = [n for n in namelist if n.startswith("Metadata/plate_") and n.endswith(".gcode")]
-
-            # If no gcode is present (source-only or unsliced), fall back to plate JSON/PNG
-            plate_indices: list[int] = []
-            if gcode_files:
-                # Extract plate indices from gcode filenames
-                for gf in gcode_files:
-                    try:
-                        plate_str = gf[15:-6]  # Remove "Metadata/plate_" and ".gcode"
-                        plate_indices.append(int(plate_str))
-                    except ValueError:
-                        pass  # Skip gcode file with non-numeric plate index
-            else:
-                plate_json_files = [n for n in namelist if n.startswith("Metadata/plate_") and n.endswith(".json")]
-                plate_png_files = [
-                    n
-                    for n in namelist
-                    if n.startswith("Metadata/plate_")
-                    and n.endswith(".png")
-                    and "_small" not in n
-                    and "no_light" not in n
-                ]
-                plate_name_candidates = plate_json_files + plate_png_files
-                plate_re = re.compile(r"^Metadata/plate_(\d+)\.(json|png)$")
-                seen_indices: set[int] = set()
-                for name in plate_name_candidates:
-                    match = plate_re.match(name)
-                    if match:
-                        try:
-                            index = int(match.group(1))
-                        except ValueError:
-                            continue
-                        if index in seen_indices:
-                            continue
-                        seen_indices.add(index)
-                        plate_indices.append(index)
+            plate_indices, _ = discover_plates(namelist)
 
             if not plate_indices:
                 # No plate metadata found
@@ -3797,147 +3550,9 @@ async def get_library_file_plates(
                     "build_volume": build_volume,
                 }
 
-            plate_indices.sort()
-
-            # Parse model_settings.config for plate names + object assignments
-            plate_names = {}
-            plate_object_ids: dict[int, list[str]] = {}
-            object_names_by_id: dict[str, str] = {}
-            if "Metadata/model_settings.config" in namelist:
-                try:
-                    model_root = read_model_settings(zf)
-                    for obj_elem in model_root.findall(".//object"):
-                        obj_id = obj_elem.get("id")
-                        if not obj_id:
-                            continue
-                        name_meta = obj_elem.find("metadata[@key='name']")
-                        obj_name = name_meta.get("value") if name_meta is not None else None
-                        if obj_name:
-                            object_names_by_id[obj_id] = obj_name
-
-                    for plate_elem in model_root.findall(".//plate"):
-                        plater_id = None
-                        plater_name = None
-                        for meta in plate_elem.findall("metadata"):
-                            key = meta.get("key")
-                            value = meta.get("value")
-                            if key == "plater_id" and value:
-                                try:
-                                    plater_id = int(value)
-                                except ValueError:
-                                    pass  # Ignore plate with non-numeric plater_id
-                            elif key == "plater_name" and value:
-                                plater_name = value.strip()
-                        if plater_id is not None and plater_name:
-                            plate_names[plater_id] = plater_name
-
-                        if plater_id is not None:
-                            for instance_elem in plate_elem.findall("model_instance"):
-                                for inst_meta in instance_elem.findall("metadata"):
-                                    if inst_meta.get("key") == "object_id":
-                                        obj_id = inst_meta.get("value")
-                                        if not obj_id:
-                                            continue
-                                        plate_object_ids.setdefault(plater_id, [])
-                                        if obj_id not in plate_object_ids[plater_id]:
-                                            plate_object_ids[plater_id].append(obj_id)
-                except Exception:
-                    pass  # model_settings.config is optional; skip if missing or malformed
-
-            # Parse slice_info.config for plate metadata
-            plate_metadata = {}
-            if "Metadata/slice_info.config" in namelist:
-                content = zf.read("Metadata/slice_info.config").decode()
-                root = ET.fromstring(content)
-
-                for plate_elem in root.findall(".//plate"):
-                    plate_info = {"filaments": [], "prediction": None, "weight": None, "name": None, "objects": []}
-
-                    plate_index = None
-                    for meta in plate_elem.findall("metadata"):
-                        key = meta.get("key")
-                        value = meta.get("value")
-                        if key == "index" and value:
-                            try:
-                                plate_index = int(value)
-                            except ValueError:
-                                pass  # Ignore plate with non-numeric index
-                        elif key == "prediction" and value:
-                            try:
-                                plate_info["prediction"] = int(value)
-                            except ValueError:
-                                pass  # Leave prediction as None if not a valid integer
-                        elif key == "weight" and value:
-                            try:
-                                plate_info["weight"] = float(value)
-                            except ValueError:
-                                pass  # Leave weight as None if not a valid number
-
-                    # Get filaments used in this plate
-                    for filament_elem in plate_elem.findall("filament"):
-                        filament_id = filament_elem.get("id")
-                        filament_type = filament_elem.get("type", "")
-                        filament_color = filament_elem.get("color", "")
-                        used_g = filament_elem.get("used_g", "0")
-                        used_m = filament_elem.get("used_m", "0")
-
-                        try:
-                            used_grams = float(used_g)
-                        except (ValueError, TypeError):
-                            used_grams = 0
-
-                        if slice_filament_is_used(filament_elem, used_grams) and filament_id:
-                            plate_info["filaments"].append(
-                                {
-                                    "slot_id": int(filament_id),
-                                    "type": filament_type,
-                                    "color": filament_color,
-                                    # The preset the slicer assigned (GFA01, ...): names the product line
-                                    "tray_info_idx": filament_elem.get("tray_info_idx", "") or "",
-                                    "used_grams": round(used_grams, 1),
-                                    "used_meters": float(used_m) if used_m else 0,
-                                }
-                            )
-
-                    plate_info["filaments"].sort(key=lambda x: x["slot_id"])
-
-                    # Collect object names
-                    for obj_elem in plate_elem.findall("object"):
-                        obj_name = obj_elem.get("name")
-                        if obj_name and obj_name not in plate_info["objects"]:
-                            plate_info["objects"].append(obj_name)
-
-                    # Set plate name
-                    if plate_index is not None:
-                        custom_name = plate_names.get(plate_index)
-                        if custom_name:
-                            plate_info["name"] = custom_name
-                        elif plate_info["objects"]:
-                            plate_info["name"] = plate_info["objects"][0]
-                        plate_metadata[plate_index] = plate_info
-
-            # Parse plate_*.json for object lists when slice_info is missing
-            plate_json_objects: dict[int, list[str]] = {}
-            for name in namelist:
-                match = re.match(r"^Metadata/plate_(\d+)\.json$", name)
-                if not match:
-                    continue
-                try:
-                    plate_index = int(match.group(1))
-                except ValueError:
-                    continue
-                try:
-                    payload = json.loads(zf.read(name).decode())
-                    bbox_objects = payload.get("bbox_objects", [])
-                    names: list[str] = []
-                    for obj in bbox_objects:
-                        obj_name = obj.get("name") if isinstance(obj, dict) else None
-                        if obj_name and obj_name not in names:
-                            names.append(obj_name)
-                    if names:
-                        plate_json_objects[plate_index] = names
-                except Exception:
-                    continue
+            plate_names, plate_object_ids, object_names_by_id = read_plate_objects(zf, namelist)
+            plate_metadata = read_slice_plate_metadata(zf, namelist, plate_names)
+            plate_json_objects = read_plate_json_objects(zf, namelist)
 
             # Build plate list
             for idx in plate_indices:
@@ -4009,9 +3624,7 @@ async def get_library_file_plate_thumbnail(
     """
     from starlette.responses import Response
 
-    user, can_read_all = auth_result
-    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
-    lib_file = _ensure_library_file_visible(result.scalar_one_or_none(), user, can_read_all)
+    lib_file = await _get_visible_file(db, file_id, auth_result)
 
     file_path = Path(app_settings.base_dir) / lib_file.file_path
     if not file_path.exists():
@@ -4027,54 +3640,6 @@ async def get_library_file_plate_thumbnail(
         pass  # Archive unreadable or thumbnail missing; fall through to 404
 
     raise HTTPException(status_code=404, detail=f"Thumbnail for plate {plate_index} not found")
-
-
-async def _try_preview_slice_filaments(
-    db: AsyncSession,
-    *,
-    kind: str,
-    source_id: int,
-    plate_id: int,
-    file_path: Path,
-    request_id: str | None = None,
-) -> list[dict] | None:
-    """Run a preview slice via the user's configured sidecar. Same shape as
-    the matching helper in archives.py — see that module for rationale.
-
-    ``request_id``: when supplied, forwarded to the sidecar so the
-    SliceModal's inline spinner + toast can poll the matching progress
-    endpoint and show "Generating G-code (45%)" for the preview as well.
-    """
-    from backend.app.api.routes.settings import get_setting
-    from backend.app.services.slice_preview import get_preview_filaments
-    from backend.app.services.slicer_api import get_stall_timeout_seconds
-
-    preferred = (await get_setting(db, "preferred_slicer")) or "bambu_studio"
-    if preferred == "orcaslicer":
-        configured = await get_setting(db, "orcaslicer_api_url")
-        api_url = (configured or app_settings.slicer_api_url).strip()
-    elif preferred == "bambu_studio":
-        configured = await get_setting(db, "bambu_studio_api_url")
-        api_url = (configured or app_settings.bambu_studio_api_url).strip()
-    else:
-        return None
-    if not api_url:
-        return None
-
-    try:
-        file_bytes = file_path.read_bytes()
-    except OSError:
-        return None
-    return await get_preview_filaments(
-        kind=kind,
-        source_id=source_id,
-        plate_id=plate_id,
-        file_bytes=file_bytes,
-        file_name=file_path.name,
-        api_url=api_url,
-        request_id=request_id,
-        timeout_seconds=await get_stall_timeout_seconds(db),
-    )
 
 
 @router.get("/files/{file_id}/filament-requirements")
@@ -4100,16 +3665,11 @@ async def get_library_file_filament_requirements(
         file_id: The library file ID
         plate_id: Optional plate index to get filaments for a specific plate
         full_slots: Return one entry per *project* slot rather than only the
-            slots the plate consumes. See :func:`_expand_to_project_slots`.
+            slots the plate consumes. See `expand_to_project_slots`.
             Only the slice modal wants this; print-time AMS matching must keep
             the used-only list.
     """
-    import defusedxml.ElementTree as ET
-
-    user, can_read_all = auth_result
-    # Get the library file
-    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
-    lib_file = _ensure_library_file_visible(result.scalar_one_or_none(), user, can_read_all)
+    lib_file = await _get_visible_file(db, file_id, auth_result)
 
     # Get the full file path
     file_path = Path(app_settings.base_dir) / lib_file.file_path
@@ -4128,167 +3688,17 @@ async def get_library_file_filament_requirements(
             "variable_layer_height": False,
         }
 
-    filaments = []
-    # Mixed slots are listed apart: they are printed from the filaments
-    # above and never mapped to a tray (#3901).
-    mixed_filaments: list[dict] = []
-    variable_layer_height = False
-
-    try:
-        with zipfile.ZipFile(file_path, "r") as zf:
-            mixed_filaments = extract_mixed_filaments_from_3mf(zf, plate_id=plate_id)
-            variable_layer_height = has_layer_height_profile(zf)
-
-            # Parse slice_info.config for filament requirements
-            if "Metadata/slice_info.config" in zf.namelist():
-                content = zf.read("Metadata/slice_info.config").decode()
-                root = ET.fromstring(content)
-
-                if plate_id is not None:
-                    # Find filaments for specific plate
-                    for plate_elem in root.findall(".//plate"):
-                        # Check if this is the requested plate
-                        plate_index = None
-                        for meta in plate_elem.findall("metadata"):
-                            if meta.get("key") == "index":
-                                try:
-                                    plate_index = int(meta.get("value", ""))
-                                except ValueError:
-                                    pass  # Skip plate with non-numeric index value
-                                break
-
-                        if plate_index == plate_id:
-                            # Extract filaments from this plate
-                            for filament_elem in plate_elem.findall("filament"):
-                                filament_id = filament_elem.get("id")
-                                filament_type = filament_elem.get("type", "")
-                                filament_color = filament_elem.get("color", "")
-                                used_g = filament_elem.get("used_g", "0")
-                                used_m = filament_elem.get("used_m", "0")
-
-                                tray_info_idx = filament_elem.get("tray_info_idx", "")
-
-                                try:
-                                    used_grams = float(used_g)
-                                except (ValueError, TypeError):
-                                    used_grams = 0
-
-                                if slice_filament_is_used(filament_elem, used_grams) and filament_id:
-                                    filaments.append(
-                                        {
-                                            "slot_id": int(filament_id),
-                                            "type": filament_type,
-                                            "color": filament_color,
-                                            "used_grams": round(used_grams, 1),
-                                            "used_meters": float(used_m) if used_m else 0,
-                                            "tray_info_idx": tray_info_idx,
-                                            # Sliced output already pre-filtered to the used
-                                            # filaments, so every entry that survives is used by
-                                            # this plate. Print-dispatch consumers ignore the
-                                            # flag; SliceModal uses it to enable/disable rows.
-                                            "used_in_plate": True,
-                                        }
-                                    )
-                            break
-                else:
-                    # Extract all used filaments (for single-plate or overview)
-                    for filament_elem in root.findall(".//filament"):
-                        filament_id = filament_elem.get("id")
-                        filament_type = filament_elem.get("type", "")
-                        filament_color = filament_elem.get("color", "")
-                        used_g = filament_elem.get("used_g", "0")
-                        used_m = filament_elem.get("used_m", "0")
-
-                        tray_info_idx = filament_elem.get("tray_info_idx", "")
-
-                        try:
-                            used_grams = float(used_g)
-                        except (ValueError, TypeError):
-                            used_grams = 0
-
-                        if slice_filament_is_used(filament_elem, used_grams) and filament_id:
-                            filaments.append(
-                                {
-                                    "slot_id": int(filament_id),
-                                    "type": filament_type,
-                                    "color": filament_color,
-                                    "used_grams": round(used_grams, 1),
-                                    "used_meters": float(used_m) if used_m else 0,
-                                    "tray_info_idx": tray_info_idx,
-                                    "used_in_plate": True,
-                                }
-                            )
-
-            # Re-slicing a source that already carries slice_info (#2712).
-            # The block above answers "what does this plate consume", which is
-            # what print-time AMS matching needs. The slice modal needs "what
-            # slots exist", because its list is positional and the CLI binds
-            # entry N to slot N — so a source using only slot 4 handed the
-            # user's single pick to slot 1 and sliced slot 4 with the source's
-            # embedded default. Widen here rather than in the modal so the
-            # print path keeps the narrow list it depends on.
-            if full_slots and filaments:
-                filaments = expand_to_project_slots(zf, filaments)
-
-            # Unsliced project files: slice_info had no per-plate data.
-            # Return the FULL project_settings.config AMS slot list so
-            # the slicer CLI receives a profile for every project slot
-            # (otherwise it silently fills the gap from embedded
-            # defaults — surfaces as "I picked white but the print has
-            # grey" because the source's grey support filament leaks
-            # into the output). Use the preview slice to mark which
-            # slots the picked plate actually consumes; the SliceModal
-            # disables the unused rows so the user only interacts with
-            # the dropdowns that matter, while the backend still has
-            # the complete list to pass to the CLI.
-            if not filaments:
-                project_filaments = extract_project_filaments_from_3mf(zf)
-                used_slot_ids: set[int] = set()
-                if project_filaments and plate_id is not None:
-                    # The slots the slice job keeps when the file names them:
-                    # it copies the lowest of these over every other slot, so
-                    # the modal must offer exactly these. A preview slice on
-                    # the file's own settings can disagree, and then the slot
-                    # the job printed with was the one the modal greyed out
-                    # (#3797). The preview only answers files that don't say.
-                    from backend.app.services.slicer_3mf_convert import plate_used_slots
-
-                    used_slot_ids = plate_used_slots(file_path.read_bytes(), plate_id) or set()
-                    if not used_slot_ids:
-                        preview = await _try_preview_slice_filaments(
-                            db,
-                            kind="library_file",
-                            source_id=file_id,
-                            plate_id=plate_id,
-                            file_path=file_path,
-                            request_id=request_id,
-                        )
-                        if preview is not None:
-                            used_slot_ids = {f["slot_id"] for f in preview}
-                # Default to "every slot is used" when preview-slice
-                # didn't produce data: better to over-enable dropdowns
-                # than under-enable and have the user unable to pick a
-                # filament the plate actually uses.
-                # A plate that prints a mix uses its physical components too (#3919).
-                mixed_filaments = mark_used_through_mixes(zf, project_filaments, used_slot_ids, mixed_filaments)
-                filaments = project_filaments
-
-            # Sort by slot ID
-            filaments.sort(key=lambda x: x["slot_id"])
-
-            # Enrich with nozzle mapping for dual-nozzle printers
-            nozzle_mapping = extract_nozzle_mapping_from_3mf(zf, plate_id=plate_id)
-            if nozzle_mapping:
-                for filament in filaments:
-                    filament["nozzle_id"] = nozzle_mapping.get(filament["slot_id"])
-
-            # Nozzle-rack machines (#1784): the print dialog offers a rack
-            # position per filament group, which needs the group table as well
-            # as the carriage above.
-            annotate_rack_groups(filaments, file_path, plate_id)
-
-    except Exception as e:
-        logger.warning("Failed to parse filament requirements from library file %s: %s", file_id, e)
+    filaments, mixed_filaments, variable_layer_height = await read_filament_requirements(
+        db,
+        kind="library_file",
+        source_id=file_id,
+        plate_id=plate_id,
+        file_path=file_path,
+        request_id=request_id,
+        full_slots=full_slots,
+        preview_slice=_try_preview_slice_filaments,
+        logger=logger,
+    )
 
     return {
         "file_id": file_id,
@@ -5375,6 +4785,31 @@ async def _run_slicer_with_fallback(
             )
             return await slice_call(**{**kwargs, "arrange": False})
 
+    async def _slice_plate(plate: int | None, on_progress: Callable[[dict], None] | None) -> "SliceResult":
+        # The embedded path keeps the file's own settings and still arranges or orients the geometry.
+        if embedded_mode:
+            slice_call = service.slice_without_profiles
+            profile_args = {}
+        else:
+            slice_call = _slice_with_profiles
+            profile_args = {
+                "printer_profile_json": presets["printer"],
+                "process_profile_json": presets["process"],
+                "filament_profile_jsons": filament_jsons,
+            }
+        return await _keep_layout_if_arrange_fails(
+            slice_call,
+            model_bytes=primary_bytes,
+            model_filename=model_filename,
+            plate=plate,
+            export_3mf=request.export_3mf,
+            arrange=arrange_flag,
+            orient=orient_flag,
+            request_id=progress_request_id,
+            on_progress=on_progress,
+            **profile_args,
+        )
+
     # Arrange slice-all loop (#1493): when the user asks for ``plate=0``
     # (all plates) AND arrange is on, ``--slice 0 --arrange 1``
     # consolidates every plate's objects onto a single target bed (BS's
@@ -5459,33 +4894,7 @@ async def _run_slicer_with_fallback(
                     # it: the project-wide collapse is caused by --arrange,
                     # and which config drives the slice has no bearing on
                     # that. Same call, minus --load-settings.
-                    if embedded_mode:
-                        per_plate = await _keep_layout_if_arrange_fails(
-                            service.slice_without_profiles,
-                            model_bytes=primary_bytes,
-                            model_filename=model_filename,
-                            plate=plate_num,
-                            export_3mf=True,
-                            arrange=True,
-                            orient=orient_flag,
-                            request_id=progress_request_id,
-                            on_progress=plate_cb,
-                        )
-                    else:
-                        per_plate = await _keep_layout_if_arrange_fails(
-                            _slice_with_profiles,
-                            model_bytes=primary_bytes,
-                            model_filename=model_filename,
-                            printer_profile_json=presets["printer"],
-                            process_profile_json=presets["process"],
-                            filament_profile_jsons=filament_jsons,
-                            plate=plate_num,
-                            export_3mf=True,
-                            arrange=True,
-                            orient=orient_flag,
-                            request_id=progress_request_id,
-                            on_progress=plate_cb,
-                        )
+                    per_plate = await _slice_plate(plate_num, plate_cb)
                     per_plate_results.append((plate_num, per_plate))
 
                 # Merge the N single-plate 3MFs into one multi-plate 3MF.
@@ -5509,41 +4918,9 @@ async def _run_slicer_with_fallback(
                 # Report the path honestly: the loop can run either way, and
                 # the UI reads this flag to tell the user whose settings won.
                 used_embedded_settings = embedded_mode
-            elif embedded_mode:
-                # No --load-settings: feed the CLI the file's own
-                # project_settings.config untouched so the designer's tweaks
-                # (walls, infill, etc.) drive the slice. primary_bytes is
-                # already sentinel-sanitised above, the same bytes the
-                # crash-fallback uses. The resolved presets go unused here.
-                # Arrange / orient still apply: they are CLI actions on the
-                # geometry, not settings the embedded config could carry.
-                result = await _keep_layout_if_arrange_fails(
-                    service.slice_without_profiles,
-                    model_bytes=primary_bytes,
-                    model_filename=model_filename,
-                    plate=request.plate,
-                    export_3mf=request.export_3mf,
-                    arrange=arrange_flag,
-                    orient=orient_flag,
-                    request_id=progress_request_id,
-                    on_progress=progress_callback,
-                )
-                used_embedded_settings = True
             else:
-                result = await _keep_layout_if_arrange_fails(
-                    _slice_with_profiles,
-                    model_bytes=primary_bytes,
-                    model_filename=model_filename,
-                    printer_profile_json=presets["printer"],
-                    process_profile_json=presets["process"],
-                    filament_profile_jsons=filament_jsons,
-                    plate=request.plate,
-                    export_3mf=request.export_3mf,
-                    arrange=arrange_flag,
-                    orient=orient_flag,
-                    request_id=progress_request_id,
-                    on_progress=progress_callback,
-                )
+                result = await _slice_plate(request.plate, progress_callback)
+                used_embedded_settings = embedded_mode
         except SlicerApiServerError as exc:
             rejection = _slicer_rejection_message(str(exc))
             if rejection:
@@ -5620,9 +4997,7 @@ async def _run_slicer_with_fallback(
         # time and where to change that, rather than that the sidecar is
         # unreachable — which is what a read timeout used to look like (#2730).
         raise HTTPException(status_code=504, detail=str(exc)) from exc
-    except SlicerApiServerError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    except SlicerApiUnavailableError as exc:
+    except (SlicerApiServerError, SlicerApiUnavailableError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     finally:
         await service.close()
@@ -5682,8 +5057,6 @@ def _canonical_printer_model(raw: str | None) -> str | None:
     ``" 0.4 nozzle"`` variant suffix that preset names carry but bare model
     names don't — without this, ``"Bambu Lab H2D 0.4 nozzle"`` wouldn't
     normalise to ``H2D``."""
-    import re
-
     from backend.app.utils.printer_models import normalize_printer_model
 
     if not raw:
@@ -5773,6 +5146,27 @@ async def guard_nozzle_class_reslice(
 
 # slice_and_persist's default owner: the user it slices for.
 _CALLER = object()
+
+
+def _update_slice_metadata(
+    metadata: dict, parsed_metadata: dict, result: "SliceResult", used_embedded_settings: bool
+) -> tuple[float, float]:
+    # Grams come from the produced 3MF's slice_info first: sidecar images
+    # before #3764 put only the first filament's grams in X-Filament-Used-G
+    # on a multi-colour print. Some builds leave the X-Filament-Used-*
+    # headers unset, so the length falls back to the 3MF's G-code header.
+    filament_g = parsed_metadata.get("filament_used_grams") or result.filament_used_g or 0.0
+    filament_mm = result.filament_used_mm or parsed_metadata.get("filament_used_mm") or 0.0
+    metadata.update(
+        {
+            "print_time_seconds": result.print_time_seconds,
+            "filament_used_g": filament_g,
+            "filament_used_mm": filament_mm,
+        }
+    )
+    if used_embedded_settings:
+        metadata["used_embedded_settings"] = True
+    return filament_g, filament_mm
 
 
 async def slice_and_persist(
@@ -5877,21 +5271,7 @@ async def slice_and_persist(
     # row's display falls back to its ".gcode.3mf" filename instead of the
     # source file's project title, which would make the two indistinguishable.
     metadata: dict = dict(_without_print_name(parsed_metadata) or {})
-    # Grams come from the produced 3MF's slice_info first: sidecar images
-    # before #3764 put only the first filament's grams in X-Filament-Used-G
-    # on a multi-colour print. Some builds leave the X-Filament-Used-*
-    # headers unset, so the length falls back to the 3MF's G-code header.
-    filament_g = parsed_metadata.get("filament_used_grams") or result.filament_used_g or 0.0
-    filament_mm = result.filament_used_mm or parsed_metadata.get("filament_used_mm") or 0.0
-    metadata.update(
-        {
-            "print_time_seconds": result.print_time_seconds,
-            "filament_used_g": filament_g,
-            "filament_used_mm": filament_mm,
-        }
-    )
-    if used_embedded_settings:
-        metadata["used_embedded_settings"] = True
+    filament_g, filament_mm = _update_slice_metadata(metadata, parsed_metadata, result, used_embedded_settings)
     if external_fallback:
         metadata["external_write_fallback"] = external_fallback
     if extra_metadata:
@@ -5959,8 +5339,6 @@ async def slice_and_persist_as_archive(
     from backend.app.schemas.slicer import SliceArchiveResponse
     from backend.app.services.archive import ThreeMFParser
 
-    # Archive sinks always want a 3MF. The library route still respects the
-    # caller's `export_3mf` flag; here we override.
     archive_request = request.model_copy(update={"export_3mf": True})
 
     result, used_embedded_settings = await _run_slicer_with_fallback(
@@ -6052,21 +5430,8 @@ async def slice_and_persist_as_archive(
 
     metadata = dict(source_archive.extra_data) if source_archive.extra_data else {}
     metadata.update(parsed_metadata)
-    # Grams from the produced 3MF's slice_info first (#3764, see above); the
-    # length falls back to the 3MF's G-code header when the sidecar leaves
-    # the X-Filament-Used-* headers unset.
-    filament_g = parsed_metadata.get("filament_used_grams") or result.filament_used_g or 0.0
-    filament_mm = result.filament_used_mm or parsed_metadata.get("filament_used_mm") or 0.0
-    metadata.update(
-        {
-            "sliced_from_archive_id": source_archive.id,
-            "print_time_seconds": result.print_time_seconds,
-            "filament_used_g": filament_g,
-            "filament_used_mm": filament_mm,
-        }
-    )
-    if used_embedded_settings:
-        metadata["used_embedded_settings"] = True
+    metadata["sliced_from_archive_id"] = source_archive.id
+    filament_g, filament_mm = _update_slice_metadata(metadata, parsed_metadata, result, used_embedded_settings)
 
     # Prefer the actually-used filament list from the sliced output's
     # slice_info.config (parsed_metadata.filament_* — only entries with
@@ -6241,9 +5606,6 @@ async def slice_library_file(
     src_ext = Path(lib_file.filename).suffix.lower() or ".3mf"
     model_filename = f"{src_print_name}{src_ext}" if src_print_name else lib_file.filename
 
-    # Block a cross-nozzle-class re-slice (single-nozzle <-> H2D) up front.
-    # Fires only when the source is itself a sliced file (carries
-    # sliced_for_model); a plain un-sliced model has no source nozzle class.
     await guard_nozzle_class_reslice(
         db,
         cloud_token_user,
@@ -6328,19 +5690,16 @@ async def get_file(
     )
     file = _ensure_library_file_visible(result.scalar_one_or_none(), user, can_read_all)
 
-    # Get folder name
     folder_name = None
     if file.folder_id:
         folder_result = await db.execute(select(LibraryFolder.name).where(LibraryFolder.id == file.folder_id))
         folder_name = folder_result.scalar()
 
-    # Get project name
     project_name = None
     if file.project_id:
         project_result = await db.execute(select(Project.name).where(Project.id == file.project_id))
         project_name = project_result.scalar()
 
-    # Get duplicates
     duplicates = []
     duplicate_count = 0
     if file.file_hash:
@@ -6366,15 +5725,11 @@ async def get_file(
         duplicate_count = len(duplicates)
 
     # Extract key metadata fields
-    print_name = None
-    print_time = None
-    filament_grams = None
-    sliced_for_model = None
-    if file.file_metadata:
-        print_name = file.file_metadata.get("print_name")
-        print_time = file.file_metadata.get("print_time_seconds")
-        filament_grams = file.file_metadata.get("filament_used_grams")
-        sliced_for_model = file.file_metadata.get("sliced_for_model")
+    metadata = file.file_metadata or {}
+    print_name = metadata.get("print_name")
+    print_time = metadata.get("print_time_seconds")
+    filament_grams = metadata.get("filament_used_grams")
+    sliced_for_model = metadata.get("sliced_for_model")
 
     return FileResponseSchema(
         id=file.id,
@@ -6424,17 +5779,7 @@ async def update_file(
 ):
     """Update a file's metadata."""
     user, can_modify_all = auth_result
-
-    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
-    file = result.scalar_one_or_none()
-
-    if not file:
-        raise HTTPException(status_code=404, detail="File not found")
-
-    # Ownership check
-    if not can_modify_all:
-        if file.created_by_id != user.id:
-            raise HTTPException(status_code=403, detail="You can only update your own files")
+    file = await _get_editable_file(db, file_id, auth_result)
 
     # Switching plate clearing on takes printers:clear_plate (#3576); a file
     # that already has it keeps it through an edit of its other fields.
@@ -6499,6 +5844,15 @@ async def update_file(
     return await get_file(file_id, db, auth_result=(None, True))
 
 
+def _unlink_external_thumbnail(file: LibraryFile) -> None:
+    abs_thumb_path = to_absolute_path(file.thumbnail_path)
+    if abs_thumb_path and abs_thumb_path.exists():
+        try:
+            abs_thumb_path.unlink()
+        except OSError as e:
+            logger.warning("Failed to delete thumbnail from disk: %s", e)
+
+
 @router.delete("/files/{file_id}")
 async def delete_file(
     file_id: int,
@@ -6518,27 +5872,11 @@ async def delete_file(
     underlying file is outside Bambuddy's control, so we just drop the DB
     record and thumbnail.
     """
-    user, can_modify_all = auth_result
-
-    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
-    file = result.scalar_one_or_none()
-
-    if not file:
-        raise HTTPException(status_code=404, detail="File not found")
-
-    # Ownership check
-    if not can_modify_all:
-        if file.created_by_id != user.id:
-            raise HTTPException(status_code=403, detail="You can only delete your own files")
+    file = await _get_editable_file(db, file_id, auth_result, action="delete")
 
     if file.is_external:
         # External files bypass the trash — just drop the DB row + our thumbnail.
-        abs_thumb_path = to_absolute_path(file.thumbnail_path)
-        if abs_thumb_path and abs_thumb_path.exists():
-            try:
-                abs_thumb_path.unlink()
-            except OSError as e:
-                logger.warning("Failed to delete thumbnail from disk: %s", e)
+        _unlink_external_thumbnail(file)
         from backend.app.services.library_trash import delete_dependent_variants, release_queue_references
 
         await delete_dependent_variants(db, [file.id])
@@ -6557,6 +5895,18 @@ async def delete_file(
 # ============ File Content Endpoints ============
 
 
+def _download_file_response(file: LibraryFile) -> FastAPIFileResponse:
+    abs_path = to_absolute_path(file.file_path)
+    if not abs_path or not abs_path.exists():
+        raise HTTPException(status_code=404, detail="File not found on disk")
+
+    return FastAPIFileResponse(
+        str(abs_path),
+        filename=file.filename,
+        media_type="application/octet-stream",
+    )
+
+
 @router.get("/files/{file_id}/download")
 async def download_file(
     file_id: int,
@@ -6569,19 +5919,9 @@ async def download_file(
     ),
 ):
     """Download a file."""
-    user, can_read_all = auth_result
-    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
-    file = _ensure_library_file_visible(result.scalar_one_or_none(), user, can_read_all)
+    file = await _get_visible_file(db, file_id, auth_result)
 
-    abs_path = to_absolute_path(file.file_path)
-    if not abs_path or not abs_path.exists():
-        raise HTTPException(status_code=404, detail="File not found on disk")
-
-    return FastAPIFileResponse(
-        str(abs_path),
-        filename=file.filename,
-        media_type="application/octet-stream",
-    )
+    return _download_file_response(file)
 
 
 @router.post("/files/{file_id}/slicer-token")
@@ -6602,9 +5942,7 @@ async def create_library_slicer_token(
     """
     from backend.app.core.auth import create_slicer_download_token
 
-    user, can_read_all = auth_result
-    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
-    _ensure_library_file_visible(result.scalar_one_or_none(), user, can_read_all)
+    await _get_visible_file(db, file_id, auth_result)
 
     token = await create_slicer_download_token("library", file_id)
     return {"token": token}
@@ -6635,15 +5973,7 @@ async def download_library_file_for_slicer(
     if not file:
         raise HTTPException(status_code=404, detail="File not found")
 
-    abs_path = to_absolute_path(file.file_path)
-    if not abs_path or not abs_path.exists():
-        raise HTTPException(status_code=404, detail="File not found on disk")
-
-    return FastAPIFileResponse(
-        str(abs_path),
-        filename=file.filename,
-        media_type="application/octet-stream",
-    )
+    return _download_file_response(file)
 
 
 @router.get("/files/{file_id}/thumbnail")
@@ -6664,23 +5994,14 @@ async def get_thumbnail(
     #3025 this route took the anonymous camera-stream token, which carried no
     principal, so any holder could read any user's thumbnail by walking IDs.
     """
-    user, can_read_all = auth_result
-    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
-    file = _ensure_library_file_visible(result.scalar_one_or_none(), user, can_read_all)
+    file = await _get_visible_file(db, file_id, auth_result)
 
     abs_thumb_path = to_absolute_path(file.thumbnail_path)
     if not abs_thumb_path or not abs_thumb_path.exists():
         raise HTTPException(status_code=404, detail="Thumbnail not found")
 
-    # Detect media type from extension
     thumb_ext = abs_thumb_path.suffix.lower()
-    media_types = {
-        ".png": "image/png",
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".gif": "image/gif",
-        ".webp": "image/webp",
-    }
+    media_types = {**PHOTO_MEDIA_TYPES, ".gif": "image/gif"}
     media_type = media_types.get(thumb_ext, "image/png")
 
     return FastAPIFileResponse(str(abs_thumb_path), media_type=media_type)
@@ -6708,18 +6029,7 @@ async def upload_preview_thumbnail(
     accepted, and only while the file has no thumbnail yet — a stored
     thumbnail is never replaced by this route.
     """
-    user, can_modify_all = auth_result
-
-    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
-    file = result.scalar_one_or_none()
-
-    if not file:
-        raise HTTPException(status_code=404, detail="File not found")
-
-    # Ownership check (same shape as update_file)
-    if not can_modify_all:
-        if file.created_by_id != user.id:
-            raise HTTPException(status_code=403, detail="You can only update your own files")
+    file = await _get_editable_file(db, file_id, auth_result)
 
     if file.file_type not in CLIENT_THUMBNAIL_TYPES:
         raise HTTPException(status_code=400, detail="File type does not accept client-rendered thumbnails")
@@ -6805,18 +6115,7 @@ async def upload_file_photo(
     shape as the archive photo upload: extension allowlist, uuid-named on
     disk, and the ``photos`` list re-assigned so SQLAlchemy sees the change.
     """
-    user, can_modify_all = auth_result
-
-    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
-    library_file = result.scalar_one_or_none()
-
-    if not library_file:
-        raise HTTPException(status_code=404, detail="File not found")
-
-    # Ownership check (same shape as update_file)
-    if not can_modify_all:
-        if library_file.created_by_id != user.id:
-            raise HTTPException(status_code=403, detail="You can only update your own files")
+    library_file = await _get_editable_file(db, file_id, auth_result)
 
     if not file.filename or not file.filename.lower().endswith(PHOTO_EXTENSIONS):
         raise HTTPException(status_code=400, detail="File must be an image (.jpg, .jpeg, .png, .webp)")
@@ -6843,6 +6142,18 @@ async def upload_file_photo(
     return {"status": "uploaded", "filename": photo_filename, "photos": library_file.photos}
 
 
+def _stored_photo_path(library_file: LibraryFile, filename: str) -> Path:
+    # Membership check first: names are uuid-generated on upload, so anything
+    # not in the stored list is not a photo, whatever is on disk.
+    if not library_file.photos or filename not in library_file.photos:
+        raise HTTPException(status_code=404, detail="Photo not found")
+
+    try:
+        return safe_join_under(library_photos_dir(library_file.id), filename, http=False)
+    except PathTraversalError:
+        raise HTTPException(status_code=404, detail="Photo not found") from None
+
+
 @router.get("/files/{file_id}/photos/{filename}")
 async def get_file_photo(
     file_id: int,
@@ -6856,19 +6167,9 @@ async def get_file_photo(
     ),
 ):
     """Serve one photo. Media-token auth like the thumbnail route (#3025)."""
-    user, can_read_all = auth_result
-    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
-    library_file = _ensure_library_file_visible(result.scalar_one_or_none(), user, can_read_all)
+    library_file = await _get_visible_file(db, file_id, auth_result)
 
-    # Membership check first: names are uuid-generated on upload, so anything
-    # not in the stored list is not a photo, whatever is on disk.
-    if not library_file.photos or filename not in library_file.photos:
-        raise HTTPException(status_code=404, detail="Photo not found")
-
-    try:
-        photo_path = safe_join_under(library_photos_dir(library_file.id), filename, http=False)
-    except PathTraversalError:
-        raise HTTPException(status_code=404, detail="Photo not found") from None
+    photo_path = _stored_photo_path(library_file, filename)
     if not photo_path.is_file():
         raise HTTPException(status_code=404, detail="Photo not found")
 
@@ -6889,32 +6190,16 @@ async def delete_file_photo(
     ),
 ):
     """Remove a photo from a library file."""
-    user, can_modify_all = auth_result
+    library_file = await _get_editable_file(db, file_id, auth_result)
 
-    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
-    library_file = result.scalar_one_or_none()
-
-    if not library_file:
-        raise HTTPException(status_code=404, detail="File not found")
-
-    if not can_modify_all:
-        if library_file.created_by_id != user.id:
-            raise HTTPException(status_code=403, detail="You can only update your own files")
-
-    if not library_file.photos or filename not in library_file.photos:
-        raise HTTPException(status_code=404, detail="Photo not found")
-
-    try:
-        photo_path = safe_join_under(library_photos_dir(library_file.id), filename, http=False)
-    except PathTraversalError:
-        raise HTTPException(status_code=404, detail="Photo not found") from None
+    photo_path = _stored_photo_path(library_file, filename)
     if photo_path.is_file():
         try:
             photo_path.unlink()
         except OSError as e:
             logger.warning("Failed to delete photo from disk: %s", e)
 
-    photos = [p for p in library_file.photos if p != filename]
+    photos = [p for p in library_file.photos or [] if p != filename]
     library_file.photos = photos if photos else None
 
     await db.commit()
@@ -6943,9 +6228,7 @@ async def get_gcode(
     every multi-plate library file opened on whichever plate the slicer wrote
     first into the zip, which is not plate 1.
     """
-    user, can_read_all = auth_result
-    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
-    file = _ensure_library_file_visible(result.scalar_one_or_none(), user, can_read_all)
+    file = await _get_visible_file(db, file_id, auth_result)
 
     abs_path = to_absolute_path(file.file_path)
     if not abs_path or not abs_path.exists():
@@ -7011,7 +6294,6 @@ async def move_files(
     """
     user, can_modify_all = auth_result
 
-    # Verify folder exists if specified
     target_folder: LibraryFolder | None = None
     if data.folder_id is not None:
         # Only into a folder the user may write to (#3201); library:update_all
@@ -7033,7 +6315,6 @@ async def move_files(
         file = result.scalar_one_or_none()
         if not file:
             continue
-        # Ownership check
         if not can_modify_all and file.created_by_id != user.id:
             skipped += 1
             skipped_reasons.append({"file_id": file_id, "code": "not_owner", "reason": "not the file owner"})
@@ -7131,12 +6412,7 @@ async def bulk_delete(
             continue
 
         if file.is_external:
-            abs_thumb_path = to_absolute_path(file.thumbnail_path)
-            if abs_thumb_path and abs_thumb_path.exists():
-                try:
-                    abs_thumb_path.unlink()
-                except OSError as e:
-                    logger.warning("Failed to delete thumbnail from disk: %s", e)
+            _unlink_external_thumbnail(file)
             hard_deleted.append(file)
         else:
             file.deleted_at = now
@@ -7167,7 +6443,6 @@ async def bulk_delete(
                 continue
             if not can_modify_all and folder_delete_blocker(index, folder, user):
                 continue
-            # Count files that will be deleted
             file_count_result = await db.execute(
                 select(func.count(LibraryFile.id)).where(
                     LibraryFile.folder_id == folder_id,
@@ -7228,7 +6503,6 @@ async def get_library_stats(
     total_size_result = await db.execute(select(func.sum(LibraryFile.file_size)).where(*file_filters))
     total_size = total_size_result.scalar() or 0
 
-    # Files by type
     type_result = await db.execute(
         select(LibraryFile.file_type, func.count(LibraryFile.id)).where(*file_filters).group_by(LibraryFile.file_type)
     )
@@ -7238,7 +6512,6 @@ async def get_library_stats(
     total_prints_result = await db.execute(select(func.sum(LibraryFile.print_count)).where(*file_filters))
     total_prints = total_prints_result.scalar() or 0
 
-    # Disk space info
     library_dir = get_library_dir()
     try:
         disk_stat = shutil.disk_usage(library_dir)

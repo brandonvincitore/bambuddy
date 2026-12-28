@@ -14,6 +14,9 @@ from datetime import datetime, timedelta
 import pytest
 from httpx import AsyncClient
 
+from backend.app.models.print_queue import PrintQueueItem
+from backend.tests.integration.test_printer_scope_1727 import _admin_token, _auth, _group, _user as _create_user
+
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 URL = "/api/v1/queue/history"
@@ -25,8 +28,6 @@ def queue_item_factory(db_session):
     position = [0]
 
     async def _create(archive_id: int | None, printer_id: int | None = None, **kwargs):
-        from backend.app.models.print_queue import PrintQueueItem
-
         position[0] += 1
         defaults = {
             "archive_id": archive_id,
@@ -252,8 +253,6 @@ class TestClear:
     async def test_clears_only_history_under_the_filters(
         self, async_client, db_session, printer_factory, archive_factory, queue_item_factory
     ):
-        from backend.app.models.print_queue import PrintQueueItem
-
         a, b = await printer_factory(), await printer_factory()
         archive = await archive_factory(a.id)
         done_on_a = await queue_item_factory(archive.id, a.id)
@@ -277,7 +276,6 @@ class TestClear:
         self, async_client, db_session, printer_factory, archive_factory
     ):
         """The same rule as deleting the run on its own (#2960)."""
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         archive = await archive_factory(printer.id)
@@ -321,7 +319,6 @@ class TestClear:
         self, async_client, db_session, printer_factory, archive_factory
     ):
         """As deleting that job on its own finishes it."""
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         archive = await archive_factory(printer.id)
@@ -345,46 +342,13 @@ class TestClear:
         assert batch.json()["status"] == "cancelled"
 
 
-def _auth(jwt: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {jwt}"}
-
-
-async def _admin_token(async_client: AsyncClient) -> str:
-    await async_client.post(
-        "/api/v1/auth/setup",
-        json={"auth_enabled": True, "admin_username": "histadmin", "admin_password": "AdminPass1!"},
-    )
-    login = await async_client.post("/api/v1/auth/login", json={"username": "histadmin", "password": "AdminPass1!"})
-    assert login.status_code == 200, login.text
-    return login.json()["access_token"]
-
-
 async def _user(
     async_client: AsyncClient, admin_jwt: str, username: str, permissions: list[str], printer_ids=None
 ) -> tuple[str, int]:
-    groups = []
-    perms = await async_client.post(
-        "/api/v1/groups/", headers=_auth(admin_jwt), json={"name": f"perms_{username}", "permissions": permissions}
-    )
-    assert perms.status_code == 201, perms.text
-    groups.append(perms.json()["id"])
+    groups = [await _group(async_client, admin_jwt, f"perms_{username}", permissions=permissions)]
     if printer_ids is not None:
-        team = await async_client.post(
-            "/api/v1/groups/",
-            headers=_auth(admin_jwt),
-            json={"name": f"team_{username}", "permissions": [], "restrict_printers": True, "printer_ids": printer_ids},
-        )
-        assert team.status_code == 201, team.text
-        groups.append(team.json()["id"])
-    created = await async_client.post(
-        "/api/v1/users/",
-        headers=_auth(admin_jwt),
-        json={"username": username, "password": "UserPass1!", "group_ids": groups},
-    )
-    assert created.status_code in (200, 201), created.text
-    login = await async_client.post("/api/v1/auth/login", json={"username": username, "password": "UserPass1!"})
-    assert login.status_code == 200, login.text
-    return login.json()["access_token"], created.json()["id"]
+        groups.append(await _group(async_client, admin_jwt, f"team_{username}", printer_ids=printer_ids))
+    return await _create_user(async_client, admin_jwt, username, groups)
 
 
 class TestAccess:
@@ -429,7 +393,6 @@ class TestAccess:
         self, async_client, db_session, printer_factory, archive_factory, queue_item_factory
     ):
         # The page only ever listed, and so deleted, the rows its user could see
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         archive = await archive_factory(printer.id)
@@ -456,8 +419,6 @@ class TestAccess:
     async def test_delete_own_clears_only_own_history(
         self, async_client, db_session, printer_factory, archive_factory, queue_item_factory
     ):
-        from backend.app.models.print_queue import PrintQueueItem
-
         printer = await printer_factory()
         archive = await archive_factory(printer.id)
         admin = await _admin_token(async_client)

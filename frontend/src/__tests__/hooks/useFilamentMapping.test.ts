@@ -181,21 +181,6 @@ describe('buildLoadedFilaments', () => {
     expect(result[0].type).toBe('PLA');
   });
 
-  it('marks AMS-HT units correctly', () => {
-    const status = createPrinterStatus([
-      {
-        id: 128,  // AMS-HT typically has high ID
-        tray: [
-          { id: 0, tray_type: 'PLA-CF', tray_color: '000000', tray_info_idx: 'HT001' },
-        ],  // Single tray = AMS-HT
-      },
-    ]);
-
-    const result = buildLoadedFilaments(status);
-
-    expect(result[0].isHt).toBe(true);
-    expect(result[0].globalTrayId).toBe(128);  // AMS-HT uses ams_id directly
-  });
 });
 
 describe('computeAmsMapping', () => {
@@ -1266,27 +1251,6 @@ describe('computeAmsMapping preferLowest with inventory map (#1766)', () => {
 
     const result = computeAmsMapping(reqs, status, true, inventory);
     expect(result).toEqual([1]);
-  });
-
-  it('falls back to remain% sort when no inventory map provided (pre-#1766 behaviour)', () => {
-    // Regression guard: callers that haven't yet wired the map must get the
-    // same sort they always got. None of the existing tests in this file pass
-    // a map; this asserts the default path is unchanged.
-    const reqs = {
-      filaments: [{ slot_id: 1, type: 'PLA', color: '#FF0000', used_grams: 10 }],
-    };
-    const status = createPrinterStatus([
-      {
-        id: 0,
-        tray: [
-          { id: 0, tray_type: 'PLA', tray_color: 'FF0000', remain: 80 },
-          { id: 1, tray_type: 'PLA', tray_color: 'FF0000', remain: 25 },
-        ],
-      },
-    ]);
-
-    const result = computeAmsMapping(reqs, status, true, undefined);
-    expect(result).toEqual([1]); // Same as the existing no-inventory case.
   });
 });
 

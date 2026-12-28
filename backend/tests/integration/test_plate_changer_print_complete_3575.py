@@ -6,7 +6,6 @@ plate nobody has to confirm: the printer's own require_plate_clear is off, or it
 follows the app setting and that is off (#2860).
 """
 
-from contextlib import ExitStack
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -45,7 +44,6 @@ def _clean_marks():
 
 @pytest.fixture
 def changer_mocks():
-    """The websocket broadcast and the empty-notification of the plate changer."""
     with (
         patch(f"{PC}.ws_manager") as ws,
         patch(f"{PC}.notification_service") as notif,
@@ -325,20 +323,21 @@ class TestCountingNeverBreaksTheCompletion:
         await _complete(test_engine, queued_print["printer"], "completed")
 
         assert await _remaining(db_session, queued_print["printer"]) == 0
-        db_session.expire_all()
         assert (await db_session.get(PrintQueueItem, queued_print["item"])).status == "completed"
+
+
+@pytest.fixture
+def patched(test_engine, changer_mocks):
+    maker = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+    with (
+        patch(f"{PC}.async_session", maker),
+        patch("backend.app.core.database.async_session", maker),
+    ):
+        yield changer_mocks
 
 
 class TestConsumeDirectly:
     """consume_auto_cleared_plate against the test database, without the completion."""
-
-    @pytest.fixture
-    def patched(self, test_engine, changer_mocks):
-        maker = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
-        with ExitStack() as stack:
-            stack.enter_context(patch(f"{PC}.async_session", maker))
-            stack.enter_context(patch("backend.app.core.database.async_session", maker))
-            yield changer_mocks
 
     async def test_decrements_and_clamps_at_zero(self, db_session, printer_factory, patched):
         printer = await _self_clearing(printer_factory, name="Swap", plate_capacity=2, plates_remaining=2)
@@ -395,13 +394,16 @@ class TestConsumeDirectly:
 
 
 class TestFailClosed:
-    @pytest.fixture
-    def patched(self, test_engine, changer_mocks):
-        maker = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
-        with ExitStack() as stack:
-            stack.enter_context(patch(f"{PC}.async_session", maker))
-            stack.enter_context(patch("backend.app.core.database.async_session", maker))
-            yield changer_mocks
+    @staticmethod
+    def _fail_count(message="boom"):
+        real = plate_changer.run_with_retry
+
+        async def flaky(fn, **kwargs):
+            if kwargs["label"] == "plate changer count":
+                raise RuntimeError(message)
+            return await real(fn, **kwargs)
+
+        return patch(f"{PC}.run_with_retry", flaky)
 
     async def test_an_unbookable_count_blocks_the_printer_until_it_is_reset(
         self, db_session, printer_factory, patched, test_engine
@@ -409,16 +411,7 @@ class TestFailClosed:
         from backend.app.services.print_scheduler import PrintScheduler
 
         printer = await _self_clearing(printer_factory, name="Swap", plate_capacity=5, plates_remaining=3)
-        real = plate_changer.run_with_retry
-        calls = []
-
-        async def flaky(fn, **kwargs):
-            calls.append(kwargs["label"])
-            if kwargs["label"] == "plate changer count":
-                raise RuntimeError("database is locked")
-            return await real(fn, **kwargs)
-
-        with patch(f"{PC}.run_with_retry", flaky):
+        with self._fail_count("database is locked"):
             await consume_auto_cleared_plate(printer.id)
 
         assert plate_changer.is_count_unknown(printer.id)
@@ -443,14 +436,7 @@ class TestFailClosed:
 
     async def test_a_printer_without_capacity_is_not_zeroed(self, db_session, printer_factory, patched):
         printer = await printer_factory(name="Plain")
-        real = plate_changer.run_with_retry
-
-        async def flaky(fn, **kwargs):
-            if kwargs["label"] == "plate changer count":
-                raise RuntimeError("boom")
-            return await real(fn, **kwargs)
-
-        with patch(f"{PC}.run_with_retry", flaky):
+        with self._fail_count():
             await consume_auto_cleared_plate(printer.id)
 
         assert await _remaining(db_session, printer.id) is None
@@ -459,14 +445,7 @@ class TestFailClosed:
     async def test_a_failing_notification_does_not_raise(self, printer_factory, patched):
         printer = await _self_clearing(printer_factory, name="Swap", plate_capacity=5, plates_remaining=3)
         patched[1].on_plate_changer_empty.side_effect = RuntimeError("provider down")
-        real = plate_changer.run_with_retry
-
-        async def flaky(fn, **kwargs):
-            if kwargs["label"] == "plate changer count":
-                raise RuntimeError("boom")
-            return await real(fn, **kwargs)
-
-        with patch(f"{PC}.run_with_retry", flaky):
+        with self._fail_count():
             await consume_auto_cleared_plate(printer.id)
 
         assert plate_changer.is_count_unknown(printer.id)
@@ -526,16 +505,11 @@ class TestPendingMarker:
 
 
 class TestFeatureOffCost:
-    async def test_no_setting_read_and_no_write_without_a_capacity(self, printer_factory, test_engine, changer_mocks):
-        maker = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+    async def test_no_setting_read_and_no_write_without_a_capacity(self, printer_factory, patched):
         printer = await _self_clearing(printer_factory, name="Plain")
         get_setting = AsyncMock()
         plate_changer.mark_count_pending(printer.id)
-        with (
-            patch(f"{PC}.async_session", maker),
-            patch("backend.app.core.database.async_session", maker),
-            patch("backend.app.api.routes.settings.get_setting", get_setting),
-        ):
+        with patch("backend.app.api.routes.settings.get_setting", get_setting):
             await consume_auto_cleared_plate(printer.id)
             await consume_auto_cleared_plate(9999)
 
@@ -545,15 +519,6 @@ class TestFeatureOffCost:
 
 class TestWhoClearsThePlate:
     """A plate is spent exactly where the plate-clear gate of #2860 does not apply."""
-
-    @pytest.fixture
-    def patched(self, test_engine, changer_mocks):
-        maker = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
-        with (
-            patch(f"{PC}.async_session", maker),
-            patch("backend.app.core.database.async_session", maker),
-        ):
-            yield changer_mocks
 
     @pytest.mark.parametrize(
         ("override", "setting", "counted"),

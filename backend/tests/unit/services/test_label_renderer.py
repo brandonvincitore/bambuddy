@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import io
 from unittest.mock import patch
 
 import pytest
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.units import mm
+from reportlab.pdfgen import canvas as rl_canvas
 
 from backend.app.services.label_renderer import (
     FONT_BOLD,
     LabelData,
     SheetLayout,
+    _draw_label,
     get_sheet_capacity,
     label_size_mm,
     render_labels,
@@ -155,62 +158,15 @@ def test_qr_payload_is_present_in_pdf_stream():
 
 
 def _render_uncompressed(template, data, monochrome=False):
-    """Render with pageCompression=0 so the resulting PDF contains text as
-    ASCII bytes. Lets tests assert "X is on the label" by grepping the PDF.
-
-    Uses the same internal draw helpers as the real renderer; only the
-    page-level compression flag differs.
-    """
-    import io as _io
-
-    from reportlab.lib.pagesizes import A4, letter
-    from reportlab.lib.units import mm as _mm
-    from reportlab.pdfgen import canvas as _rl_canvas
-
-    from backend.app.services.label_renderer import _draw_label  # noqa: PLC0415
-
-    # Mirror the page-size choice from render_labels but force pageCompression=0.
-    if template in ("ams_holder_74x33", "ams_holder_75x55", "box_40x30", "box_62x29"):
-        sizes = {
-            "ams_holder_74x33": (74.0, 33.0),
-            "ams_holder_75x55": (75.0, 55.0),
-            "box_40x30": (40.0, 30.0),
-            "box_62x29": (62.0, 29.0),
-        }
-        w_mm, h_mm = sizes[template]
-        page_w, page_h = w_mm * _mm, h_mm * _mm
-        buf = _io.BytesIO()
-        c = _rl_canvas.Canvas(buf, pagesize=(page_w, page_h), pageCompression=0)
-        for d in data:
-            _draw_label(c, 0, 0, page_w, page_h, d, monochrome)
-            c.showPage()
-        c.save()
-        return buf.getvalue()
-    if template == "avery_5160":
-        page_size = letter
-        label_w_mm, label_h_mm = 66.675, 25.4
-        cols, rows = 3, 10
-        top_mm, left_mm, col_gap_mm = 12.7, 4.76, 3.175
-    else:  # avery_l7160
-        page_size = A4
-        label_w_mm, label_h_mm = 63.5, 38.1
-        cols, rows = 3, 7
-        top_mm, left_mm, col_gap_mm = 15.15, 7.0, 2.5
-    buf = _io.BytesIO()
-    c = _rl_canvas.Canvas(buf, pagesize=page_size, pageCompression=0)
-    page_w, page_h = page_size
-    label_w, label_h = label_w_mm * _mm, label_h_mm * _mm
-    per_page = cols * rows
-    for page_start in range(0, len(data), per_page):
-        chunk = data[page_start : page_start + per_page]
-        for idx, d in enumerate(chunk):
-            row = idx // cols
-            col = idx % cols
-            x = left_mm * _mm + col * (label_w + col_gap_mm * _mm)
-            y = page_h - top_mm * _mm - (row + 1) * label_h
-            _draw_label(c, x, y, label_w, label_h, d)
-        c.showPage()
-    c.save()
+    """Draw individual labels into an uncompressed PDF so text is searchable."""
+    w_mm, h_mm = label_size_mm(template)
+    width, height = w_mm * mm, h_mm * mm
+    buf = io.BytesIO()
+    canvas = rl_canvas.Canvas(buf, pagesize=(width, height), pageCompression=0)
+    for label in data:
+        _draw_label(canvas, 0, 0, width, height, label, monochrome)
+        canvas.showPage()
+    canvas.save()
     return buf.getvalue()
 
 
@@ -232,17 +188,7 @@ def test_ams_template_actually_renders_text():
     (swatch + QR + multi-line text); this pins that the rendered PDF contains
     brand + material + spool ID for the smaller AMS preset.
     """
-    data = [
-        LabelData(
-            spool_id=42,
-            name="Test",
-            material="PLA",
-            brand="Polymaker",
-            subtype="Matte",
-            rgba="F5E6D3FF",
-            deeplink_url="https://example.test/inventory?spool=42",
-        )
-    ]
+    data = [_sample(42, name="Test")]
     pdf = _render_uncompressed("ams_holder_74x33", data)
     assert b"Polymaker" in pdf, "AMS template must render the brand"
     assert b"PLA" in pdf, "AMS template must render the material"
@@ -259,17 +205,7 @@ def test_hex_color_code_rendered_when_rgba_set():
     must appear on the rendered label so the user can tell near-identical
     spools apart at a glance.
     """
-    data = [
-        LabelData(
-            spool_id=12,
-            name="Polymaker Ivory",
-            material="PLA",
-            brand="Polymaker",
-            subtype="Matte",
-            rgba="f5e6d3FF",
-            deeplink_url="https://example.test/inventory?spool=12",
-        )
-    ]
+    data = [_sample(12, rgba="f5e6d3FF")]
     pdf = _render_uncompressed("box_62x29", data)
     assert b"#F5E6D3" in pdf, "box label must render the hex colour code"
 
@@ -282,16 +218,7 @@ def test_hex_color_code_skipped_when_rgba_invalid():
     ID — silently skipping the hex line is better than crashing or rendering
     garbage. The spool ID still uses '#' so we look for the specific shape.
     """
-    data = [
-        LabelData(
-            spool_id=99,
-            name="Test",
-            material="PLA",
-            brand="Polymaker",
-            rgba="not-a-color",
-            deeplink_url="https://example.test/inventory?spool=99",
-        )
-    ]
+    data = [_sample(99, name="Test", subtype=None, rgba="not-a-color")]
     pdf = _render_uncompressed("box_62x29", data)
     # No 6-hex-digit '#XXXXXX' substring should appear (only '#99' for the ID).
     import re
@@ -305,16 +232,7 @@ def test_brand_rendered_in_bold_per_809_followup():
     Uncompressed PDFs include font-name tokens like '/F2' tied to a font
     resource; we can grep for the bold font's basename in the resource block.
     """
-    data = [
-        LabelData(
-            spool_id=5,
-            name="Acme PLA",
-            material="PLA",
-            brand="Polymaker",
-            rgba="FF8800FF",
-            deeplink_url="https://example.test/inventory?spool=5",
-        )
-    ]
+    data = [_sample(5, name="Acme PLA", subtype=None, rgba="FF8800FF")]
     pdf = _render_uncompressed("box_62x29", data)
     # Both the spool ID (always bold) and the brand (bold per #809 follow-up)
     # embed the bold font, which the font dictionary names.
@@ -328,18 +246,7 @@ def test_box_template_does_not_truncate_normal_brand_or_name():
     "Polymaker …" and "Polymaker Ivory" to "Polymak…". The redesign caps the
     swatch and QR widths so a typical brand + name renders without truncation.
     """
-    data = [
-        LabelData(
-            spool_id=7,
-            name="Polymaker Ivory",
-            material="PLA",
-            brand="Polymaker",
-            subtype="Matte",
-            rgba="F5E6D3FF",
-            storage_location="Shelf 3, slot B",
-            deeplink_url="https://example.test/inventory?spool=7",
-        )
-    ]
+    data = [_sample(7, storage_location="Shelf 3, slot B")]
     pdf = _render_uncompressed("box_62x29", data)
     # Brand on its own line — must not be truncated.
     assert b"Polymaker" in pdf, "box template must render the brand"
@@ -370,7 +277,6 @@ def test_monochrome_renders_valid_pdf_for_each_template(template):
 def test_monochrome_omits_colour_swatch():
     """Monochrome drops the colour swatch (useless grey block on a B&W printer)
     while the default keeps it (#1870, requested by @Geoff-S)."""
-    from unittest.mock import patch
 
     import backend.app.services.label_renderer as lr
 
@@ -386,17 +292,7 @@ def test_monochrome_omits_colour_swatch():
 def test_monochrome_still_renders_text_and_hex():
     """Dropping the swatch must not lose the colour info — the hex code line and
     the text fields still render (the hex is how colour is conveyed in B&W)."""
-    data = [
-        LabelData(
-            spool_id=42,
-            name="Polymaker Ivory",
-            material="PLA",
-            brand="Polymaker",
-            subtype="Matte",
-            rgba="F5E6D3FF",
-            deeplink_url="https://example.test/inventory?spool=42",
-        )
-    ]
+    data = [_sample(42)]
     pdf = _render_uncompressed("box_40x30", data, monochrome=True)
     assert b"Polymaker" in pdf, "monochrome label must still render the brand"
     assert b"#F5E6D3" in pdf, "monochrome label must still render the hex colour code"
@@ -408,7 +304,6 @@ def test_roomy_qr_size_has_floor_for_narrow_labels():
     The pre-fix ``inner_w * 0.20`` gave ~7.5 mm on that label; the floor keeps
     it at 12 mm so each module clears ~3 dots on a 203 dpi thermal head.
     """
-    from reportlab.lib.units import mm
 
     from backend.app.services.label_renderer import _roomy_qr_size
 
@@ -507,25 +402,8 @@ def test_the_smallest_label_prints_the_spool_id():
     from backend.app.services.label_renderer import MIN_LABEL_H_MM, MIN_LABEL_W_MM
 
     layout = _layout(label_w_mm=MIN_LABEL_W_MM, label_h_mm=MIN_LABEL_H_MM, cols=1, rows=1)
-    pdf = _render_uncompressed_layout(layout, [_sample(9999)])
+    pdf = _render_uncompressed(layout, [_sample(9999)])
     assert b"(#9999)" in pdf
-
-
-def _render_uncompressed_layout(layout, data):
-    import io as _io
-
-    from reportlab.pdfgen import canvas as _rl_canvas
-
-    from backend.app.services.label_renderer import _draw_label  # noqa: PLC0415
-
-    buf = _io.BytesIO()
-    w, h = layout.label_w_mm * mm, layout.label_h_mm * mm
-    c = _rl_canvas.Canvas(buf, pagesize=(w, h), pageCompression=0)
-    for d in data:
-        _draw_label(c, 0, 0, w, h, d)
-        c.showPage()
-    c.save()
-    return buf.getvalue()
 
 
 @pytest.mark.parametrize(
@@ -616,10 +494,8 @@ def test_polish_and_cyrillic_text_prints_as_written(template):
 
 @pytest.mark.parametrize("template", ALL_TEMPLATES)
 def test_labels_use_no_base_font(template):
-    import re  # noqa: PLC0415
-
     pdf = render_labels(template, [_sample(3)])
-    fonts = set(re.findall(rb"/BaseFont /(?:[A-Z]{6}\+)?([^\s/>]+)", pdf))
+    fonts = _base_fonts(pdf)
     assert fonts == {b"LiberationSans", b"LiberationSans-Bold"}, fonts
 
 

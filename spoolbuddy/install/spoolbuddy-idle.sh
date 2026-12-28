@@ -1,19 +1,8 @@
 #!/bin/bash
 # SpoolBuddy kiosk display idle watchdog.
 #
-# Powers the HDMI output off via wlopm after the configured inactivity
-# timeout, driven by swayidle inside the labwc Wayland session. The timeout
-# value is fetched once from the Bambuddy backend on startup so it matches
-# whatever the user picked in SpoolBuddy Settings → Display.
-#
-# Changes made in the UI are applied live: the daemon writes a
-# "reload-timeout N" line to /tmp/spoolbuddy-wake whenever it sees a new
-# value over the heartbeat, and the FIFO loop below kills the current
-# swayidle and starts a fresh one with the new timeout. No kiosk restart
-# is required.
-#
-# Runs in labwc's autostart file as the kiosk user — needs access to
-# WAYLAND_DISPLAY, which it inherits from the parent labwc process.
+# Runs in labwc autostart as the kiosk user so swayidle and wlopm can use
+# the Wayland session. The daemon applies live timeout updates over the FIFO.
 
 set -u
 
@@ -132,10 +121,8 @@ trap cleanup TERM INT HUP
 
 start_swayidle
 
-# Open the FIFO read+write so EOF never arrives even when the daemon
-# (the writer) momentarily disconnects between messages — without this,
-# `read` would return immediately the first time the daemon closes its
-# write end and the loop would spin.
+# Hold both ends open so the reader blocks between messages instead of seeing
+# EOF and spinning whenever the daemon disconnects.
 exec 3<>"$WAKE_FIFO"
 
 while IFS= read -r line <&3; do
@@ -161,10 +148,7 @@ while IFS= read -r line <&3; do
                     stop_swayidle
                     TIMEOUT="$new_timeout"
                     start_swayidle
-                    # Bring the display back on so the user sees the
-                    # change took effect (a setting saved while the
-                    # screen was already blanked would otherwise look
-                    # ignored until the next touch).
+                    # Show the changed setting even if the screen was blanked.
                     wlopm --on "$OUTPUT" 2>/dev/null || true
                 fi
             else

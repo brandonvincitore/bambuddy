@@ -37,6 +37,11 @@ async def engine(tmp_path):
         await eng.dispose()
 
 
+@pytest.fixture
+def sm(engine):
+    return async_sessionmaker(engine, expire_on_commit=False)
+
+
 async def _seed_catalog(db):
     db.add_all(
         [
@@ -62,20 +67,22 @@ def _spool(**kw):
     return Spool(**base)
 
 
+async def _seed_repairable_spool(db):
+    await _seed_catalog(db)
+    spool = _spool()
+    db.add(spool)
+    await db.commit()
+    return spool.id
+
+
 async def _run(engine):
     async with engine.begin() as conn:
         await _migrate_repair_rfid_core_weight(conn)
 
 
-@pytest.mark.asyncio
-async def test_corrects_the_tare_of_a_wrongly_added_spool(engine):
-    sm = async_sessionmaker(engine, expire_on_commit=False)
+async def test_corrects_the_tare_of_a_wrongly_added_spool(engine, sm):
     async with sm() as db:
-        await _seed_catalog(db)
-        s = _spool()
-        db.add(s)
-        await db.commit()
-        spool_id = s.id
+        spool_id = await _seed_repairable_spool(db)
         catalog_id = (
             await db.execute(text("SELECT id FROM spool_catalog WHERE weight = :w"), {"w": LOW_TEMP})
         ).scalar_one()
@@ -89,12 +96,10 @@ async def test_corrects_the_tare_of_a_wrongly_added_spool(engine):
         assert fixed.core_weight_catalog_id == catalog_id
 
 
-@pytest.mark.asyncio
-async def test_adds_back_the_filament_a_wrong_tare_took_off_a_weighed_spool(engine):
+async def test_adds_back_the_filament_a_wrong_tare_took_off_a_weighed_spool(engine, sm):
     """A 34 g low tare wrote a ``weight_used`` 34 g short. That error is a
     constant, so adding the difference back is exact however much has been
     printed since the weighing."""
-    sm = async_sessionmaker(engine, expire_on_commit=False)
     async with sm() as db:
         await _seed_catalog(db)
         # Weighed at 800 g with a 216 g tare: 584 g of filament read, so
@@ -113,11 +118,9 @@ async def test_adds_back_the_filament_a_wrong_tare_took_off_a_weighed_spool(engi
         assert fixed.weight_used == 450.0
 
 
-@pytest.mark.asyncio
-async def test_leaves_the_used_weight_of_a_never_weighed_spool_alone(engine):
+async def test_leaves_the_used_weight_of_a_never_weighed_spool_alone(engine, sm):
     """Its ``weight_used`` came from the AMS remaining percentage, which the
     tare never entered into."""
-    sm = async_sessionmaker(engine, expire_on_commit=False)
     async with sm() as db:
         await _seed_catalog(db)
         s = _spool(weight_used=200.0)
@@ -133,10 +136,8 @@ async def test_leaves_the_used_weight_of_a_never_weighed_spool_alone(engine):
         assert fixed.weight_used == 200.0
 
 
-@pytest.mark.asyncio
-async def test_leaves_spools_the_user_added_alone(engine):
+async def test_leaves_spools_the_user_added_alone(engine, sm):
     """Only ``rfid_auto`` rows came through the lookup that got this wrong."""
-    sm = async_sessionmaker(engine, expire_on_commit=False)
     async with sm() as db:
         await _seed_catalog(db)
         manual = _spool(data_origin="manual", weight_used=100.0)
@@ -152,10 +153,8 @@ async def test_leaves_spools_the_user_added_alone(engine):
         assert untouched.weight_used == 100.0
 
 
-@pytest.mark.asyncio
-async def test_leaves_a_tare_that_is_not_a_bambu_row_alone(engine):
+async def test_leaves_a_tare_that_is_not_a_bambu_row_alone(engine, sm):
     """A third-party or hand-typed tare is not the broken lookup's signature."""
-    sm = async_sessionmaker(engine, expire_on_commit=False)
     async with sm() as db:
         await _seed_catalog(db)
         third_party = _spool(core_weight=240)  # the eSUN row
@@ -171,11 +170,9 @@ async def test_leaves_a_tare_that_is_not_a_bambu_row_alone(engine):
         assert (await db.get(Spool, ids[1])).core_weight == 137
 
 
-@pytest.mark.asyncio
-async def test_reads_the_right_weight_from_an_edited_catalogue(engine):
+async def test_reads_the_right_weight_from_an_edited_catalogue(engine, sm):
     """The weights are read out of the catalogue, not hardcoded, so an install
     whose rows have been re-measured is repaired to its own numbers."""
-    sm = async_sessionmaker(engine, expire_on_commit=False)
     async with sm() as db:
         db.add_all(
             [
@@ -195,16 +192,10 @@ async def test_reads_the_right_weight_from_an_edited_catalogue(engine):
         assert (await db.get(Spool, spool_id)).core_weight == 247
 
 
-@pytest.mark.asyncio
-async def test_runs_exactly_once(engine):
+async def test_runs_exactly_once(engine, sm):
     """A tare the user sets after the repair has run is theirs to keep."""
-    sm = async_sessionmaker(engine, expire_on_commit=False)
     async with sm() as db:
-        await _seed_catalog(db)
-        s = _spool()
-        db.add(s)
-        await db.commit()
-        spool_id = s.id
+        spool_id = await _seed_repairable_spool(db)
 
     await _run(engine)
 
@@ -219,10 +210,8 @@ async def test_runs_exactly_once(engine):
         assert (await db.get(Spool, spool_id)).core_weight == HIGH_TEMP
 
 
-@pytest.mark.asyncio
-async def test_marks_itself_done_on_an_install_with_nothing_to_repair(engine):
+async def test_marks_itself_done_on_an_install_with_nothing_to_repair(engine, sm):
     """Otherwise the scan would repeat on every boot for the rest of time."""
-    sm = async_sessionmaker(engine, expire_on_commit=False)
     async with sm() as db:
         await _seed_catalog(db)
         await db.commit()
@@ -234,10 +223,7 @@ async def test_marks_itself_done_on_an_install_with_nothing_to_repair(engine):
         assert done == "true"
 
 
-@pytest.mark.asyncio
-async def test_survives_a_catalogue_with_no_bambu_rows(engine):
-    """A pruned catalogue gets the documented 250 g default rather than a crash."""
-    sm = async_sessionmaker(engine, expire_on_commit=False)
+async def test_survives_a_catalogue_with_no_bambu_rows(engine, sm):
     async with sm() as db:
         db.add(SpoolCatalogEntry(name="eSUN - Plastic", weight=240))
         await db.flush()

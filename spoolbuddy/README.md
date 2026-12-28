@@ -105,10 +105,10 @@ field flickering, phantom errors, and intermittent communication failures).
 
 #### 6. Verify hardware communication
 
-Run the diagnostic script to confirm the PN5180 is responding:
+Run the diagnostic from the repository or installed tree, which provides the driver in `spoolbuddy/daemon/`:
 
 ```bash
-sudo python3 spoolbuddy/pn5180_diag.py
+sudo python3 spoolbuddy/scripts/pn5180_diag.py
 ```
 
 Expected output includes product version (e.g. `v4.0`), firmware version,
@@ -117,7 +117,7 @@ register dump, and "Diagnostics complete" at the end.
 #### 7. Test tag reading
 
 ```bash
-sudo python3 spoolbuddy/read_tag.py
+sudo python3 spoolbuddy/scripts/read_tag.py
 ```
 
 Place a tag on the reader. Supported tag types:
@@ -126,7 +126,7 @@ Place a tag on the reader. Supported tag types:
 |---------------------|--------|------------------------------|
 | MIFARE Classic 1K   | `0x08` | Bambu Lab filament tags      |
 | MIFARE Classic 4K   | `0x18` | Bambu Lab filament tags      |
-| NTAG (213/215/216)  | `0x00` / `0x04` | SpoolEase / OpenPrintTag     |
+| NTAG (213/215/216)  | `0x00` | SpoolEase / OpenPrintTag     |
 
 ### Troubleshooting
 
@@ -164,7 +164,7 @@ Place a tag on the reader. Supported tag types:
 sudo i2cdetect -y 1
 # Should show 0x2A
 
-sudo python3 spoolbuddy/scale_diag.py
+sudo python3 spoolbuddy/scripts/scale_diag.py
 ```
 
 The diagnostic reads 10 samples at 10 SPS and shows raw ADC values, average,

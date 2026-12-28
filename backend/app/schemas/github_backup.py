@@ -8,6 +8,10 @@ from pydantic import BaseModel, Field, model_validator
 from backend.app.core.compat import StrEnum
 from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
 
+_HTTPS_REPO = r"^https://[\w.-]+(:\d+)?/[\w.-]+(\/[\w.-]+)+(?:\.git)?/?$"
+_SSH_REPO = r"^git@[\w.-]+:[\w.-]+(\/[\w.-]+)+(?:\.git)?$"
+_HTTP_REPO = r"^http://[\w.-]+(:\d+)?/[\w.-]+(\/[\w.-]+)+(?:\.git)?/?$"
+
 
 class ScheduleType(StrEnum):
     """Backup schedule types."""
@@ -50,14 +54,9 @@ class GitHubBackupConfigCreate(BaseModel):
     def validate_repo_url(self) -> "GitHubBackupConfigCreate":
         url = self.repository_url.strip().rstrip("/")
         self.repository_url = url
-        https_or_ssh = [
-            r"^https://[\w.-]+(:\d+)?/[\w.-]+(\/[\w.-]+)+(?:\.git)?/?$",
-            r"^git@[\w.-]+:[\w.-]+(\/[\w.-]+)+(?:\.git)?$",
-        ]
-        http_pattern = r"^http://[\w.-]+(:\d+)?/[\w.-]+(\/[\w.-]+)+(?:\.git)?/?$"
-        if any(re.match(p, url) for p in https_or_ssh):
+        if re.match(_HTTPS_REPO, url) or re.match(_SSH_REPO, url):
             return self
-        if re.match(http_pattern, url):
+        if re.match(_HTTP_REPO, url):
             if not self.allow_insecure_http:
                 raise ValueError(
                     "This URL uses HTTP instead of HTTPS. "
@@ -98,11 +97,7 @@ class GitHubBackupConfigUpdate(IgnoresNullForRequiredColumns):
             return self
         url = self.repository_url.strip().rstrip("/")
         self.repository_url = url
-        valid_patterns = [
-            r"^https?://[\w.-]+(:\d+)?/[\w.-]+(\/[\w.-]+)+(?:\.git)?/?$",
-            r"^git@[\w.-]+:[\w.-]+(\/[\w.-]+)+(?:\.git)?$",
-        ]
-        if not any(re.match(p, url) for p in valid_patterns):
+        if not any(re.match(pattern, url) for pattern in (_HTTPS_REPO, _SSH_REPO, _HTTP_REPO)):
             raise ValueError(
                 "Invalid repository URL. Expected: https://host/owner/repo, "
                 "http://host/owner/repo, or git@host:owner/repo"

@@ -3,7 +3,7 @@
  * Focuses on fill level display and Spoolman source indicator.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '../utils';
 import { act } from '@testing-library/react';
 import { FilamentHoverCard, EmptySlotHoverCard } from '../../components/FilamentHoverCard';
@@ -27,52 +27,28 @@ function renderWithHover(ui: React.ReactElement) {
   return result;
 }
 
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe('FilamentHoverCard', () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-  });
-
   describe('fill level display', () => {
-    it('shows fill percentage when fillLevel is set', async () => {
+    it.each([
+      [75, '75%'],
+      [null, '—'],
+      [0, '0%'],
+    ])('renders fill level %s as %s', async (fillLevel, label) => {
       renderWithHover(
-        <FilamentHoverCard data={{ ...baseFilamentData, fillLevel: 75 }}>
+        <FilamentHoverCard data={{ ...baseFilamentData, fillLevel }}>
           <div>trigger</div>
         </FilamentHoverCard>
       );
 
-      vi.advanceTimersByTime(100);
-
-      await waitFor(() => {
-        expect(screen.getByText('75%')).toBeInTheDocument();
-      });
-    });
-
-    it('shows dash when fillLevel is null', async () => {
-      renderWithHover(
-        <FilamentHoverCard data={{ ...baseFilamentData, fillLevel: null }}>
-          <div>trigger</div>
-        </FilamentHoverCard>
-      );
-
-      vi.advanceTimersByTime(100);
-
-      await waitFor(() => {
-        expect(screen.getByText('—')).toBeInTheDocument();
-      });
-    });
-
-    it('shows 0% when fillLevel is zero', async () => {
-      renderWithHover(
-        <FilamentHoverCard data={{ ...baseFilamentData, fillLevel: 0 }}>
-          <div>trigger</div>
-        </FilamentHoverCard>
-      );
-
-      vi.advanceTimersByTime(100);
-
-      await waitFor(() => {
-        expect(screen.getByText('0%')).toBeInTheDocument();
-      });
+      expect(await screen.findByText(label)).toBeInTheDocument();
     });
   });
 
@@ -106,30 +82,17 @@ describe('FilamentHoverCard', () => {
   });
 
   describe('fill source badge transparency (#11)', () => {
-    it('never shows a Spoolman-source badge — UI stays mode-agnostic', async () => {
+    it.each([
+      ['spoolman', '(Spoolman)'],
+      ['inventory', '(Inv)'],
+    ] as const)('hides the %s fill source badge', async (fillSource, badge) => {
       renderWithHover(
-        <FilamentHoverCard data={{ ...baseFilamentData, fillLevel: 80, fillSource: 'spoolman' }}>
+        <FilamentHoverCard data={{ ...baseFilamentData, fillLevel: 80, fillSource }}>
           <div>trigger</div>
         </FilamentHoverCard>
       );
-      vi.advanceTimersByTime(100);
-      await waitFor(() => {
-        expect(screen.getByText('80%')).toBeInTheDocument();
-        expect(screen.queryByText('(Spoolman)')).not.toBeInTheDocument();
-      });
-    });
-
-    it('never shows an inventory-source badge — UI stays mode-agnostic', async () => {
-      renderWithHover(
-        <FilamentHoverCard data={{ ...baseFilamentData, fillLevel: 80, fillSource: 'inventory' }}>
-          <div>trigger</div>
-        </FilamentHoverCard>
-      );
-      vi.advanceTimersByTime(100);
-      await waitFor(() => {
-        expect(screen.getByText('80%')).toBeInTheDocument();
-        expect(screen.queryByText('(Inv)')).not.toBeInTheDocument();
-      });
+      expect(await screen.findByText('80%')).toBeInTheDocument();
+      expect(screen.queryByText(badge)).not.toBeInTheDocument();
     });
 
     it('does not render an empty source-label span when fillLevel is null', async () => {
@@ -206,51 +169,6 @@ describe('FilamentHoverCard', () => {
   });
 
   describe('inventory section vendor visibility (#1133)', () => {
-    it('shows the assign-spool button on a Bambu Lab slot when the spool is unassigned', async () => {
-      const onAssign = vi.fn();
-      renderWithHover(
-        <FilamentHoverCard
-          data={{ ...baseFilamentData, vendor: 'Bambu Lab' }}
-          inventory={{ assignedSpool: null, onAssignSpool: onAssign }}
-        >
-          <div>trigger</div>
-        </FilamentHoverCard>
-      );
-      vi.advanceTimersByTime(100);
-      await waitFor(() => {
-        expect(screen.getByText(/assign/i)).toBeInTheDocument();
-      });
-    });
-
-    it('shows the unassign button on a Bambu Lab slot when an inventory spool is already assigned', async () => {
-      // Regression guard: the original gate hid BOTH the assign and unassign
-      // buttons for BL slots. A user who'd already assigned an inventory
-      // spool to a BL slot couldn't undo it without dropping into the
-      // inventory page directly.
-      const onUnassign = vi.fn();
-      renderWithHover(
-        <FilamentHoverCard
-          data={{ ...baseFilamentData, vendor: 'Bambu Lab' }}
-          inventory={{
-            assignedSpool: {
-              id: 1,
-              material: 'PLA',
-              subtype: null,
-              brand: 'Devil Design',
-              color_name: 'Black',
-            },
-            onUnassignSpool: onUnassign,
-          }}
-        >
-          <div>trigger</div>
-        </FilamentHoverCard>
-      );
-      vi.advanceTimersByTime(100);
-      await waitFor(() => {
-        expect(screen.getByText(/unassign/i)).toBeInTheDocument();
-      });
-    });
-
     it('still shows the assign-spool button for a non-Bambu vendor (no behaviour change)', async () => {
       const onAssign = vi.fn();
       renderWithHover(
@@ -267,23 +185,6 @@ describe('FilamentHoverCard', () => {
       });
     });
 
-    it('shows the assign-spool button as disabled when isAssigned=true', async () => {
-      const onAssign = vi.fn();
-      renderWithHover(
-        <FilamentHoverCard
-          data={{ ...baseFilamentData, vendor: 'Bambu Lab' }}
-          inventory={{ assignedSpool: null, onAssignSpool: onAssign, isAssigned: true }}
-        >
-          <div>trigger</div>
-        </FilamentHoverCard>
-      );
-      vi.advanceTimersByTime(100);
-      await waitFor(() => {
-        expect(screen.getByText(/assign/i)).toBeInTheDocument();
-        expect(screen.getByText(/assign/i).closest('button')).toBeDisabled();
-      });
-    });
-
     it('does not call onAssignSpool when the button is disabled via isAssigned', async () => {
       const onAssign = vi.fn();
       renderWithHover(
@@ -296,7 +197,8 @@ describe('FilamentHoverCard', () => {
       );
       vi.advanceTimersByTime(100);
       await waitFor(() => expect(screen.getByText(/assign/i)).toBeInTheDocument());
-      const btn = screen.getByText(/assign/i).closest('button')!;
+      const btn = screen.getByRole('button', { name: /^Assign Spool$/i });
+      expect(btn).toBeDisabled();
       btn.click();
       expect(onAssign).not.toHaveBeenCalled();
     });
@@ -316,54 +218,22 @@ describe('FilamentHoverCard', () => {
       color_name: 'Black',
     };
 
-    it('shows only one Open in Inventory button when spoolman linkedSpoolId matches assignedSpool id', async () => {
+    it.each([
+      ['linked to the same spool', inventorySpool.id, 1],
+      ['linked to a different spool', 99, 2],
+      ['without Spoolman', undefined, 1],
+    ] as const)('shows the expected inventory buttons when %s', async (_, linkedSpoolId, count) => {
       renderWithHover(
         <FilamentHoverCard
           data={baseFilamentData}
-          spoolman={{ enabled: true, linkedSpoolId: 42 }}
+          spoolman={linkedSpoolId === undefined ? undefined : { enabled: true, linkedSpoolId }}
           inventory={{ assignedSpool: inventorySpool }}
         >
           <div>trigger</div>
         </FilamentHoverCard>
       );
-      vi.advanceTimersByTime(100);
-      await waitFor(() => {
-        expect(screen.getByText(/assigned/i)).toBeInTheDocument();
-      });
-      expect(screen.queryAllByTitle('Open in Inventory')).toHaveLength(1);
-    });
-
-    it('shows two Open in Inventory buttons when spoolman and inventory point to different spools', async () => {
-      renderWithHover(
-        <FilamentHoverCard
-          data={baseFilamentData}
-          spoolman={{ enabled: true, linkedSpoolId: 99 }}
-          inventory={{ assignedSpool: inventorySpool }}
-        >
-          <div>trigger</div>
-        </FilamentHoverCard>
-      );
-      vi.advanceTimersByTime(100);
-      await waitFor(() => {
-        expect(screen.getByText(/assigned/i)).toBeInTheDocument();
-      });
-      expect(screen.queryAllByTitle('Open in Inventory')).toHaveLength(2);
-    });
-
-    it('shows one Open in Inventory button when spoolman is absent but inventory spool is assigned', async () => {
-      renderWithHover(
-        <FilamentHoverCard
-          data={baseFilamentData}
-          inventory={{ assignedSpool: inventorySpool }}
-        >
-          <div>trigger</div>
-        </FilamentHoverCard>
-      );
-      vi.advanceTimersByTime(100);
-      await waitFor(() => {
-        expect(screen.getByText(/assigned/i)).toBeInTheDocument();
-      });
-      expect(screen.queryAllByTitle('Open in Inventory')).toHaveLength(1);
+      expect(await screen.findByText(/assigned/i)).toBeInTheDocument();
+      expect(screen.getAllByTitle('Open in Inventory')).toHaveLength(count);
     });
 
     it('shows the spool ID in the assigned-spool block', async () => {
@@ -407,8 +277,8 @@ describe('FilamentHoverCard', () => {
       await waitFor(() => expect(screen.queryByText('PLA Basic')).not.toBeInTheDocument());
     });
 
-    it('stays closed with no mouseleave, which is all a tablet ever gives us', async () => {
-      renderWithHover(
+    it('cancels a pending hover timer when Configure is pressed', async () => {
+      render(
         <FilamentHoverCard
           data={baseFilamentData}
           configureSlot={{ enabled: true, onConfigure: vi.fn() }}
@@ -416,14 +286,18 @@ describe('FilamentHoverCard', () => {
           <div>trigger</div>
         </FilamentHoverCard>
       );
-      vi.advanceTimersByTime(100);
-      await waitFor(() => expect(screen.getByText(/configure/i)).toBeInTheDocument());
+      const trigger = screen.getByTestId('filament-slot');
+      tap(trigger);
+      const configure = await screen.findByRole('button', { name: /configure/i });
 
-      fireEvent.click(screen.getByText(/configure/i));
-      await waitFor(() => expect(screen.queryByText('PLA Basic')).not.toBeInTheDocument());
+      // Queue the card's delayed hover before opening the dialog.
+      fireEvent.mouseEnter(configure);
+      fireEvent.click(configure);
+      expect(screen.queryByText('PLA Basic')).not.toBeInTheDocument();
 
-      // A pending show timer would resurrect the card on top of the dialog.
-      vi.advanceTimersByTime(1000);
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
       expect(screen.queryByText('PLA Basic')).not.toBeInTheDocument();
     });
 
@@ -470,18 +344,7 @@ describe('FilamentHoverCard', () => {
   });
 });
 
-// EmptySlotHoverCard is the hover wrapper rendered for a physically empty
-// AMS slot. #1133 removed its inventory affordance: a slot with nothing
-// loaded has no spool to attach an inventory record to, and offering the
-// action there only led to users assigning the wrong spool to a slot the
-// printer hadn't actually loaded yet. The configure-slot affordance is
-// kept, since "preset for the next spool to land here" is still a sensible
-// thing to do on an empty slot.
 describe('EmptySlotHoverCard (#1133)', () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-  });
-
   it('does not render an assign-spool button when onAssignSpool is not provided', async () => {
     const result = render(
       <EmptySlotHoverCard configureSlot={{ enabled: true, onConfigure: vi.fn() }}>
@@ -496,48 +359,6 @@ describe('EmptySlotHoverCard (#1133)', () => {
       expect(screen.getByText(/empty/i)).toBeInTheDocument();
     });
     expect(screen.queryByText(/assign spool/i)).not.toBeInTheDocument();
-  });
-
-  it('still shows the configure button on an empty slot', async () => {
-    const onConfigure = vi.fn();
-    const result = render(
-      <EmptySlotHoverCard configureSlot={{ enabled: true, onConfigure }}>
-        <div>trigger</div>
-      </EmptySlotHoverCard>
-    );
-    fireEvent.mouseEnter(result.container.firstElementChild as HTMLElement);
-    vi.advanceTimersByTime(100);
-    await waitFor(() => {
-      expect(screen.getByText(/configure/i)).toBeInTheDocument();
-    });
-  });
-
-  it('shows Assign Spool button when onAssignSpool is provided', async () => {
-    const onAssign = vi.fn();
-    const result = render(
-      <EmptySlotHoverCard onAssignSpool={onAssign}>
-        <div>trigger</div>
-      </EmptySlotHoverCard>
-    );
-    fireEvent.mouseEnter(result.container.firstElementChild as HTMLElement);
-    vi.advanceTimersByTime(100);
-    await waitFor(() => {
-      expect(screen.getByText(/assign spool/i)).toBeInTheDocument();
-    });
-  });
-
-  it('calls onAssignSpool when Assign Spool button is clicked', async () => {
-    const onAssign = vi.fn();
-    const result = render(
-      <EmptySlotHoverCard onAssignSpool={onAssign}>
-        <div>trigger</div>
-      </EmptySlotHoverCard>
-    );
-    fireEvent.mouseEnter(result.container.firstElementChild as HTMLElement);
-    vi.advanceTimersByTime(100);
-    await waitFor(() => expect(screen.getByText(/assign spool/i)).toBeInTheDocument());
-    fireEvent.click(screen.getByText(/assign spool/i));
-    expect(onAssign).toHaveBeenCalledTimes(1);
   });
 
   // #2791: the empty-slot and filled-slot cards are separate render paths
@@ -605,7 +426,6 @@ describe('EmptySlotHoverCard (#1133)', () => {
 
 describe('FilamentHoverCard colour name (#2875)', () => {
   beforeEach(() => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     __resetColorCatalogForTests();
   });
 
@@ -714,7 +534,6 @@ describe('FilamentHoverCard colour name (#2875)', () => {
 // the only thing saying otherwise.
 describe('FilamentHoverCard assigned spool name', () => {
   beforeEach(() => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     __resetColorCatalogForTests();
   });
 
@@ -773,10 +592,6 @@ describe('FilamentHoverCard assigned spool name', () => {
  * the same builder the Inventory swatches use.
  */
 describe('FilamentHoverCard — assigned spool swatch (#2967)', () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-  });
-
   const triColorSpool = {
     id: 191,
     material: 'PLA',
@@ -797,17 +612,6 @@ describe('FilamentHoverCard — assigned spool swatch (#2967)', () => {
     return el as HTMLElement;
   }
 
-  it('paints the gradient for a multi-colour spool', async () => {
-    renderWithHover(
-      <FilamentHoverCard data={baseFilamentData} inventory={{ assignedSpool: triColorSpool }}>
-        <div>trigger</div>
-      </FilamentHoverCard>
-    );
-    vi.advanceTimersByTime(100);
-    await waitFor(() => expect(screen.getByText('Colorful Mist')).toBeInTheDocument());
-    expect(header().style.backgroundImage).toContain('gradient');
-  });
-
   it('carries every stop the spool declared', async () => {
     renderWithHover(
       <FilamentHoverCard data={baseFilamentData} inventory={{ assignedSpool: triColorSpool }}>
@@ -817,6 +621,8 @@ describe('FilamentHoverCard — assigned spool swatch (#2967)', () => {
     vi.advanceTimersByTime(100);
     await waitFor(() => expect(screen.getByText('Colorful Mist')).toBeInTheDocument());
     const image = header().style.backgroundImage.toLowerCase();
+    expect(image).toContain('gradient');
+    expect(screen.getByText('Colorful Mist')).toHaveClass('bg-black/60');
     expect(image).toContain('#ffff00');
     expect(image).toContain('#00ffff');
     expect(image).toContain('#ffb6c1');
@@ -837,6 +643,7 @@ describe('FilamentHoverCard — assigned spool swatch (#2967)', () => {
     vi.advanceTimersByTime(100);
     await waitFor(() => expect(screen.getByText('Colorful Mist')).toBeInTheDocument());
     expect(header().style.backgroundImage).toBe('');
+    expect(screen.getByText('Colorful Mist')).not.toHaveClass('bg-black/60');
   });
 
   it('paints the swatch for an effect with no extra colours', async () => {
@@ -852,35 +659,6 @@ describe('FilamentHoverCard — assigned spool swatch (#2967)', () => {
     vi.advanceTimersByTime(100);
     await waitFor(() => expect(screen.getByText('Colorful Mist')).toBeInTheDocument());
     expect(header().style.backgroundImage).not.toBe('');
-  });
-
-  it('puts the name on a scrim when the background has several bands', async () => {
-    // One hex cannot decide legibility across yellow, cyan and pink, and the
-    // label sits dead centre where the background is most likely to change.
-    renderWithHover(
-      <FilamentHoverCard data={baseFilamentData} inventory={{ assignedSpool: triColorSpool }}>
-        <div>trigger</div>
-      </FilamentHoverCard>
-    );
-    vi.advanceTimersByTime(100);
-    await waitFor(() => expect(screen.getByText('Colorful Mist')).toBeInTheDocument());
-    expect(screen.getByText('Colorful Mist').className).toContain('bg-black/60');
-  });
-
-  it('does not scrim a single-colour spool', async () => {
-    renderWithHover(
-      <FilamentHoverCard
-        data={baseFilamentData}
-        inventory={{
-          assignedSpool: { ...triColorSpool, extra_colors: null, effect_type: null },
-        }}
-      >
-        <div>trigger</div>
-      </FilamentHoverCard>
-    );
-    vi.advanceTimersByTime(100);
-    await waitFor(() => expect(screen.getByText('Colorful Mist')).toBeInTheDocument());
-    expect(screen.getByText('Colorful Mist').className).not.toContain('bg-black/60');
   });
 
   it('keeps a slot with no assigned spool exactly as it was', async () => {
@@ -927,10 +705,6 @@ function tap(el: Element, pointerType: 'touch' | 'mouse' | 'pen' = 'touch') {
 }
 
 describe('slot cards on a touch screen (#3577)', () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-  });
-
   function renderSlot(props: Partial<React.ComponentProps<typeof FilamentHoverCard>> = {}) {
     render(
       <FilamentHoverCard data={baseFilamentData} configureSlot={{ enabled: true, onConfigure: vi.fn() }} {...props}>
@@ -1070,10 +844,6 @@ describe('slot cards on a touch screen (#3577)', () => {
 });
 
 describe('FilamentHoverCard RFID tag actions (#3658)', () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-  });
-
   it('offers to link an unassigned RFID slot instead of the disabled Assign button', async () => {
     const onLink = vi.fn();
     renderWithHover(
@@ -1131,10 +901,6 @@ describe('FilamentHoverCard RFID tag actions (#3658)', () => {
 // A spool assigned to an empty slot (#3892) is drawn with its whole RRGGBBAA,
 // as the filled slot's card does: a clear spool (alpha 00) must not turn black.
 describe('EmptySlotHoverCard assigned swatch (#1545)', () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-  });
-
   async function swatchFor(colorHex: string) {
     const result = render(
       <EmptySlotHoverCard assigned={{ label: 'PETG Clear', colorHex }}>

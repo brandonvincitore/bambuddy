@@ -61,13 +61,8 @@ def test_every_event_column_has_a_python_default(column: str) -> None:
     assert NotificationProvider.__table__.columns[column].default is not None
 
 
+@pytest.mark.parametrize("schema", [NotificationProviderCreate, NotificationProviderUpdate], ids=["create", "update"])
 @pytest.mark.parametrize("column", SETTABLE_COLUMNS)
-def test_every_settable_column_is_settable_on_create(column: str) -> None:
-    """Absent from the Create schema, the field is silently dropped from the POST."""
-    assert column in NotificationProviderCreate.model_fields
-
-
-@pytest.mark.parametrize("column", SETTABLE_COLUMNS)
-def test_every_settable_column_is_settable_on_update(column: str) -> None:
-    """This is the one the report hit: the PATCH succeeds and writes nothing."""
-    assert column in NotificationProviderUpdate.model_fields
+def test_every_settable_column_is_in_the_request_schema(schema, column: str) -> None:
+    """The API silently drops fields missing from its request schema."""
+    assert column in schema.model_fields

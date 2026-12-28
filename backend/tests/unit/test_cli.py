@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from functools import partial
 
 import pytest
 import pytest_asyncio
@@ -28,15 +29,14 @@ async def session_maker() -> AsyncGenerator[async_sessionmaker, None]:
         await engine.dispose()
 
 
-@pytest.mark.asyncio
+@pytest.fixture
+def bootstrap(session_maker):
+    return partial(kiosk_bootstrap, session_maker=session_maker, ensure_schema=False)
+
+
 @pytest.mark.unit
-async def test_bootstrap_creates_key_when_none_exists(session_maker):
-    key = await kiosk_bootstrap(
-        DEFAULT_KIOSK_KEY_NAME,
-        force=False,
-        session_maker=session_maker,
-        ensure_schema=False,
-    )
+async def test_bootstrap_creates_key_when_none_exists(session_maker, bootstrap):
+    key = await bootstrap(DEFAULT_KIOSK_KEY_NAME, force=False)
 
     assert key.startswith("bb_")
     assert len(key) > 20
@@ -56,23 +56,12 @@ async def test_bootstrap_creates_key_when_none_exists(session_maker):
         assert row.key_hash != key  # stored value is a hash, not the plaintext
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
-async def test_bootstrap_refuses_to_overwrite_without_force(session_maker):
-    first = await kiosk_bootstrap(
-        DEFAULT_KIOSK_KEY_NAME,
-        force=False,
-        session_maker=session_maker,
-        ensure_schema=False,
-    )
+async def test_bootstrap_refuses_to_overwrite_without_force(session_maker, bootstrap):
+    first = await bootstrap(DEFAULT_KIOSK_KEY_NAME, force=False)
 
     with pytest.raises(KioskBootstrapError) as exc_info:
-        await kiosk_bootstrap(
-            DEFAULT_KIOSK_KEY_NAME,
-            force=False,
-            session_maker=session_maker,
-            ensure_schema=False,
-        )
+        await bootstrap(DEFAULT_KIOSK_KEY_NAME, force=False)
 
     assert "already exists" in str(exc_info.value)
     assert "--force" in str(exc_info.value)
@@ -85,21 +74,10 @@ async def test_bootstrap_refuses_to_overwrite_without_force(session_maker):
         assert validated.id == row.id
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
-async def test_bootstrap_force_rotates_existing_key(session_maker):
-    first = await kiosk_bootstrap(
-        DEFAULT_KIOSK_KEY_NAME,
-        force=False,
-        session_maker=session_maker,
-        ensure_schema=False,
-    )
-    second = await kiosk_bootstrap(
-        DEFAULT_KIOSK_KEY_NAME,
-        force=True,
-        session_maker=session_maker,
-        ensure_schema=False,
-    )
+async def test_bootstrap_force_rotates_existing_key(session_maker, bootstrap):
+    first = await bootstrap(DEFAULT_KIOSK_KEY_NAME, force=False)
+    second = await bootstrap(DEFAULT_KIOSK_KEY_NAME, force=True)
 
     assert first != second
 
@@ -114,38 +92,21 @@ async def test_bootstrap_force_rotates_existing_key(session_maker):
         assert validated.name == DEFAULT_KIOSK_KEY_NAME
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
-async def test_bootstrap_marks_setup_completed(session_maker):
+async def test_bootstrap_marks_setup_completed(session_maker, bootstrap):
     """Bootstrap must set setup_completed=true so AuthContext doesn't redirect the kiosk to /setup."""
-    await kiosk_bootstrap(
-        DEFAULT_KIOSK_KEY_NAME,
-        force=False,
-        session_maker=session_maker,
-        ensure_schema=False,
-    )
+    await bootstrap(DEFAULT_KIOSK_KEY_NAME, force=False)
 
     async with session_maker() as db:
         setting = (await db.execute(select(Settings).where(Settings.key == "setup_completed"))).scalar_one()
         assert setting.value == "true"
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
-async def test_bootstrap_setup_idempotent_on_rotate(session_maker):
+async def test_bootstrap_setup_idempotent_on_rotate(session_maker, bootstrap):
     """Re-running with --force must not duplicate the setup_completed row."""
-    await kiosk_bootstrap(
-        DEFAULT_KIOSK_KEY_NAME,
-        force=False,
-        session_maker=session_maker,
-        ensure_schema=False,
-    )
-    await kiosk_bootstrap(
-        DEFAULT_KIOSK_KEY_NAME,
-        force=True,
-        session_maker=session_maker,
-        ensure_schema=False,
-    )
+    await bootstrap(DEFAULT_KIOSK_KEY_NAME, force=False)
+    await bootstrap(DEFAULT_KIOSK_KEY_NAME, force=True)
 
     async with session_maker() as db:
         rows = (await db.execute(select(Settings).where(Settings.key == "setup_completed"))).scalars().all()
@@ -153,15 +114,9 @@ async def test_bootstrap_setup_idempotent_on_rotate(session_maker):
         assert rows[0].value == "true"
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
-async def test_bootstrap_custom_name(session_maker):
-    key = await kiosk_bootstrap(
-        "custom-kiosk-name",
-        force=False,
-        session_maker=session_maker,
-        ensure_schema=False,
-    )
+async def test_bootstrap_custom_name(session_maker, bootstrap):
+    key = await bootstrap("custom-kiosk-name", force=False)
 
     async with session_maker() as db:
         row = (await db.execute(select(APIKey))).scalar_one()
@@ -171,9 +126,8 @@ async def test_bootstrap_custom_name(session_maker):
         assert validated.name == "custom-kiosk-name"
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
-async def test_rotating_drops_the_old_keys_links(session_maker):
+async def test_rotating_drops_the_old_keys_links(session_maker, bootstrap):
     """The new key gets a new id, and the old key's camera and WebSocket links go.
 
     Deleted first, SQLite gave the new key the old one's id: the old (perhaps
@@ -184,7 +138,7 @@ async def test_rotating_drops_the_old_keys_links(session_maker):
 
     from backend.app.models.auth_ephemeral import AuthEphemeralToken
 
-    await kiosk_bootstrap(DEFAULT_KIOSK_KEY_NAME, force=False, session_maker=session_maker, ensure_schema=False)
+    await bootstrap(DEFAULT_KIOSK_KEY_NAME, force=False)
     async with session_maker() as db:
         old_id = (await db.execute(select(APIKey.id))).scalar_one()
         expires = datetime.now(timezone.utc) + timedelta(hours=1)
@@ -198,7 +152,7 @@ async def test_rotating_drops_the_old_keys_links(session_maker):
         )
         await db.commit()
 
-    await kiosk_bootstrap(DEFAULT_KIOSK_KEY_NAME, force=True, session_maker=session_maker, ensure_schema=False)
+    await bootstrap(DEFAULT_KIOSK_KEY_NAME, force=True)
 
     async with session_maker() as db:
         assert (await db.execute(select(APIKey.id))).scalar_one() != old_id

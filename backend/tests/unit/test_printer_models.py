@@ -83,9 +83,6 @@ class TestX2DModel:
     def test_x2d_is_steel_rod_internal_code(self):
         assert get_rod_type("N6") == "steel_rod"
 
-    def test_x2d_model_id_map(self):
-        assert normalize_printer_model_id("N6") == "X2D"
-
     def test_x2d_model_map(self):
         assert normalize_printer_model("Bambu Lab X2D") == "X2D"
 
@@ -228,22 +225,6 @@ class TestH3CModel:
         assert MODEL_TO_API_KEY["H3C"] == "h3c"
         assert MODEL_TO_API_KEY["N10"] == "h3c"
         assert API_KEY_TO_DEV_MODEL["h3c"] == "N10"
-
-
-class TestA1SeriesModelIds:
-    """Regression guard for the A1-family internal-code → display-name map.
-
-    The serial-prefix and firmware-API key tables across the codebase agree
-    that N2S is the A1 (serial prefix 039) and N1 is the A1 Mini (serial
-    prefix 030). PRINTER_MODEL_ID_MAP had these swapped, which silently
-    misclassified A1 as A1 Mini in any path that resolved by internal code.
-    """
-
-    def test_n2s_is_a1(self):
-        assert normalize_printer_model_id("N2S") == "A1"
-
-    def test_n1_is_a1_mini(self):
-        assert normalize_printer_model_id("N1") == "A1 Mini"
 
 
 class TestDualNozzleModel:

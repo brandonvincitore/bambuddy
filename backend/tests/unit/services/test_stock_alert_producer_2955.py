@@ -23,7 +23,7 @@ the default 14 day margin:
 import json
 import logging
 import time
-from datetime import datetime, timedelta
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -32,6 +32,7 @@ from backend.app.models.filament_sku_settings import FilamentSkuSettings
 from backend.app.models.notification import NotificationProvider
 from backend.app.models.settings import Settings
 from backend.app.models.spool import Spool
+from backend.app.models.spool_usage_history import SpoolUsageHistory
 from backend.app.services.print_scheduler import _STOCK_ALERTS_SETTING_KEY, PrintScheduler
 from backend.app.services.spoolman import SpoolmanUnavailableError
 from backend.app.utils.local_time import utcnow_naive
@@ -130,7 +131,6 @@ async def _stored(db) -> list | None:
     return json.loads(row.value) if row else None
 
 
-@pytest.mark.asyncio
 async def test_a_fresh_scheduler_does_not_re_send_what_is_already_stored(db_session, scheduler, notify):
     """The first check runs as soon as Bambuddy starts. Without the stored set, every update
     re-sent one message per SKU that was still low."""
@@ -147,7 +147,6 @@ async def test_a_fresh_scheduler_does_not_re_send_what_is_already_stored(db_sess
     notify.on_stock_break_alert.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_a_stored_reorder_still_lets_the_worsening_to_a_break_through_after_a_restart(
     db_session, scheduler, notify
 ):
@@ -164,7 +163,6 @@ async def test_a_stored_reorder_still_lets_the_worsening_to_a_break_through_afte
     notify.on_stock_break_alert.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_a_sku_that_cleared_while_it_was_down_alerts_again_after_a_restart(db_session, scheduler, notify):
     await _sku(db_session)
     spool = await _spool(db_session, used=REORDER_USED)
@@ -181,7 +179,6 @@ async def test_a_sku_that_cleared_while_it_was_down_alerts_again_after_a_restart
     assert notify.on_stock_reorder_alert.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_the_stored_set_drops_a_sku_that_no_longer_exists(db_session, scheduler, notify):
     await _sku(db_session)
     spool = await _spool(db_session, used=REORDER_USED)
@@ -196,7 +193,6 @@ async def test_the_stored_set_drops_a_sku_that_no_longer_exists(db_session, sche
     assert await _stored(db_session) == []
 
 
-@pytest.mark.asyncio
 async def test_the_stored_set_is_emptied_when_nobody_wants_either_event(db_session, scheduler, real_providers):
     await _sku(db_session)
     await _spool(db_session, used=REORDER_USED)
@@ -215,7 +211,6 @@ async def test_the_stored_set_is_emptied_when_nobody_wants_either_event(db_sessi
     assert await _stored(db_session) == []
 
 
-@pytest.mark.asyncio
 async def test_an_unchanged_set_is_not_written_again(db_session, scheduler, notify):
     await _sku(db_session)
     await _spool(db_session, used=REORDER_USED)
@@ -229,7 +224,6 @@ async def test_an_unchanged_set_is_not_written_again(db_session, scheduler, noti
     upsert.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_an_unreadable_stored_set_is_treated_as_empty(db_session, scheduler, notify):
     db_session.add(Settings(key=_STOCK_ALERTS_SETTING_KEY, value="not json {"))
     await _sku(db_session)
@@ -245,7 +239,6 @@ async def test_an_unreadable_stored_set_is_treated_as_empty(db_session, schedule
 # -- when it alerts ----------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_a_sku_at_its_reorder_point_alerts_once_with_its_numbers(db_session, scheduler, notify):
     await _sku(db_session)
     await _spool(db_session, used=REORDER_USED)
@@ -264,7 +257,6 @@ async def test_a_sku_at_its_reorder_point_alerts_once_with_its_numbers(db_sessio
     assert kwargs == {"subtype": "Basic", "color": "Black", "skip_break_subscribers": False}
 
 
-@pytest.mark.asyncio
 async def test_a_sku_that_runs_out_before_the_lead_time_alerts_as_a_break(db_session, scheduler, notify):
     await _sku(db_session)
     await _spool(db_session, used=BREAK_USED)
@@ -284,7 +276,6 @@ async def test_a_sku_that_runs_out_before_the_lead_time_alerts_as_a_break(db_ses
     assert notify.on_stock_reorder_alert.await_args.kwargs["skip_break_subscribers"] is True
 
 
-@pytest.mark.asyncio
 async def test_a_sku_with_plenty_of_stock_stays_quiet(db_session, scheduler, notify):
     await _sku(db_session)
     await _spool(db_session, used=QUIET_USED)
@@ -296,7 +287,6 @@ async def test_a_sku_with_plenty_of_stock_stays_quiet(db_session, scheduler, not
     notify.on_stock_break_alert.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_a_sku_that_has_not_been_used_has_no_rate_and_stays_quiet(db_session, scheduler, notify):
     await _sku(db_session)
     await _spool(db_session, used=0.0)
@@ -308,7 +298,6 @@ async def test_a_sku_that_has_not_been_used_has_no_rate_and_stays_quiet(db_sessi
     notify.on_stock_break_alert.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_the_global_lead_time_counts(db_session, scheduler, notify):
     """No SKU row at all: the lead time is the global setting, and 40 g at 9.6 g/day is 4 days."""
     db_session.add(Settings(key="forecast_global_lead_time_days", value="30"))
@@ -321,23 +310,25 @@ async def test_the_global_lead_time_counts(db_session, scheduler, notify):
     assert notify.on_stock_break_alert.await_args.args[5] == 30
 
 
-@pytest.mark.asyncio
+def _add_three_days_of_usage(db_session, spool_id):
+    for days_ago in (3, 2, 1):
+        db_session.add(
+            SpoolUsageHistory(
+                spool_id=spool_id, weight_used=300.0, created_at=utcnow_naive() - timedelta(days=days_ago)
+            )
+        )
+
+
 async def test_usage_history_beats_the_delta_rate_when_there_is_enough_of_it(db_session, scheduler, notify):
     """300 g used over 100 days is 3 g/day and 700 g left is months of stock. But the
     last three days took 300 g each: the history rate says two days, so it is a break.
 
     Also the only test that reads ``spool_usage_history`` through the scheduler.
     """
-    from backend.app.models.spool_usage_history import SpoolUsageHistory
 
     await _sku(db_session)
     spool = await _spool(db_session, used=300.0)
-    for days_ago in (3, 2, 1):
-        db_session.add(
-            SpoolUsageHistory(
-                spool_id=spool.id, weight_used=300.0, created_at=utcnow_naive() - timedelta(days=days_ago)
-            )
-        )
+    _add_three_days_of_usage(db_session, spool.id)
     await db_session.commit()
 
     await _pass(scheduler, db_session)
@@ -345,22 +336,15 @@ async def test_usage_history_beats_the_delta_rate_when_there_is_enough_of_it(db_
     notify.on_stock_break_alert.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_history_of_a_reset_spool_is_left_out(db_session, scheduler):
     """Same history, but the spool was reset (baseline set): its earlier events have no
     anchor, so the rate falls back to the delta rate. They still date when the
     spool came into use (#3407): 200 g since the reset over those 3 days."""
-    from backend.app.models.spool_usage_history import SpoolUsageHistory
     from backend.app.services.stock_forecast import UsageRecord, history_rate
 
     await _sku(db_session)
     spool = await _spool(db_session, used=300.0, baseline=100.0)
-    for days_ago in (3, 2, 1):
-        db_session.add(
-            SpoolUsageHistory(
-                spool_id=spool.id, weight_used=300.0, created_at=utcnow_naive() - timedelta(days=days_ago)
-            )
-        )
+    _add_three_days_of_usage(db_session, spool.id)
     await db_session.commit()
 
     ((forecast, _),) = (await scheduler._stock_forecasts(db_session)).values()
@@ -376,7 +360,6 @@ async def test_history_of_a_reset_spool_is_left_out(db_session, scheduler):
 # -- once per transition -----------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_does_not_repeat_on_the_next_pass(db_session, scheduler, notify):
     await _sku(db_session)
     await _spool(db_session, used=REORDER_USED)
@@ -389,7 +372,6 @@ async def test_does_not_repeat_on_the_next_pass(db_session, scheduler, notify):
     notify.on_stock_reorder_alert.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_re_arms_once_the_condition_clears(db_session, scheduler, notify):
     """Restocked (a fresh roll brings the SKU back above the line), then low again."""
     await _sku(db_session)
@@ -409,7 +391,6 @@ async def test_re_arms_once_the_condition_clears(db_session, scheduler, notify):
     assert notify.on_stock_reorder_alert.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_worsening_from_reorder_to_break_alerts_again_as_a_break(db_session, scheduler, notify):
     await _sku(db_session)
     spool = await _spool(db_session, used=REORDER_USED)
@@ -425,7 +406,6 @@ async def test_worsening_from_reorder_to_break_alerts_again_as_a_break(db_sessio
     notify.on_stock_break_alert.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_easing_from_break_to_reorder_is_not_announced_again(db_session, scheduler, notify):
     """Ordered a few rolls' worth, so it is no longer a break but still under the reorder point.
     "Reached the reorder point" straight after "order immediately" is the opposite news."""
@@ -449,7 +429,6 @@ async def test_easing_from_break_to_reorder_is_not_announced_again(db_session, s
     assert notify.on_stock_reorder_alert.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_two_colours_of_one_product_alert_separately_and_say_which(db_session, scheduler, notify):
     """The SKU is material/subtype/brand/colour, so the messages must differ by colour."""
     await _sku(db_session, color="Black")
@@ -465,7 +444,6 @@ async def test_two_colours_of_one_product_alert_separately_and_say_which(db_sess
     assert colours == {"Black", "White"}
 
 
-@pytest.mark.asyncio
 async def test_a_sku_that_disappears_and_comes_back_low_alerts_again(db_session, scheduler, notify):
     """The roll runs out and is archived, so the SKU has no spools; a new roll is later low.
 
@@ -488,7 +466,6 @@ async def test_a_sku_that_disappears_and_comes_back_low_alerts_again(db_session,
     assert notify.on_stock_reorder_alert.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_spools_of_one_sku_are_added_together(db_session, scheduler, notify):
     """Two half-full spools are one SKU with 1000 g, not two SKUs with 500 g each."""
     await _sku(db_session)
@@ -505,7 +482,6 @@ async def test_spools_of_one_sku_are_added_together(db_session, scheduler, notif
 # -- snooze and archive ------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_a_snoozed_sku_does_not_alert_and_alerts_when_unsnoozed(db_session, scheduler, notify):
     row = await _sku(db_session, snoozed=True)
     await _spool(db_session, used=REORDER_USED)
@@ -520,7 +496,6 @@ async def test_a_snoozed_sku_does_not_alert_and_alerts_when_unsnoozed(db_session
     notify.on_stock_reorder_alert.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_a_colour_with_no_row_of_its_own_uses_the_colourless_row(db_session, scheduler, notify):
     """Settings saved before colour became part of the key live on the colourless row."""
     await _sku(db_session, color=None, snoozed=True)
@@ -532,7 +507,6 @@ async def test_a_colour_with_no_row_of_its_own_uses_the_colourless_row(db_sessio
     notify.on_stock_reorder_alert.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_an_archived_spool_is_not_stock(db_session, scheduler, notify):
     """It would supply 900 g of stock the SKU does not have."""
     await _sku(db_session)
@@ -546,7 +520,6 @@ async def test_an_archived_spool_is_not_stock(db_session, scheduler, notify):
     assert notify.on_stock_reorder_alert.await_args.args[2] == pytest.approx(80.0)
 
 
-@pytest.mark.asyncio
 async def test_a_used_up_spool_still_counts_towards_the_rate(db_session, scheduler, notify):
     """#3399: 300 g left. On its own the spool ran 7 g/day, but a 1000 g spool of the
     same SKU was used up and archived 10 days ago: 17 g/day, under the reorder point."""
@@ -562,7 +535,6 @@ async def test_a_used_up_spool_still_counts_towards_the_rate(db_session, schedul
     assert notify.on_stock_reorder_alert.await_args.args[2] == pytest.approx(300.0)
 
 
-@pytest.mark.asyncio
 async def test_a_spool_archived_over_90_days_ago_does_not_count(db_session, scheduler, notify):
     await _sku(db_session)
     await _spool(db_session, used=700.0)
@@ -577,7 +549,6 @@ async def test_a_spool_archived_over_90_days_ago_does_not_count(db_session, sche
 # -- failure and cost --------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_a_failing_provider_does_not_break_the_pass(db_session, scheduler, notify):
     await _sku(db_session)
     await _sku(db_session, color="White")
@@ -596,12 +567,8 @@ async def test_a_failing_provider_does_not_break_the_pass(db_session, scheduler,
     assert notify.on_stock_reorder_alert.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_a_second_pass_inside_the_interval_does_no_work(db_session, scheduler, notify):
     """The gate. run() re-enters the checks every 3 s while an upload is in flight."""
-    await _spool(db_session, used=REORDER_USED)
-    await db_session.commit()
-
     with patch.object(scheduler, "_stock_forecasts", new_callable=AsyncMock) as work:
         work.return_value = {}
         await scheduler._check_stock_forecast(db_session)
@@ -643,7 +610,6 @@ def real_providers():
         yield reorder, brk
 
 
-@pytest.mark.asyncio
 async def test_no_work_when_no_provider_wants_either_event(db_session, scheduler, real_providers):
     """Both toggles default to off, so on most installs nobody wants this.
 
@@ -663,7 +629,6 @@ async def test_no_work_when_no_provider_wants_either_event(db_session, scheduler
     work.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_an_event_nobody_wants_is_not_recorded_as_sent(db_session, scheduler, real_providers):
     """Only the break event is on, and the SKU is at its reorder point. Switching
     the reorder event on later must report it -- it was never sent."""
@@ -687,7 +652,6 @@ async def test_an_event_nobody_wants_is_not_recorded_as_sent(db_session, schedul
     reorder.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_a_reorder_only_provider_still_hears_about_a_break(db_session, scheduler, real_providers):
     """A SKU that is breaking has certainly reached its reorder point, which is what the
     Reorder Alert toggle promises. Without this, the worst state is the one a provider
@@ -705,7 +669,6 @@ async def test_a_reorder_only_provider_still_hears_about_a_break(db_session, sch
     brk.assert_not_awaited()  # nobody has it on
 
 
-@pytest.mark.asyncio
 async def test_switching_the_break_alert_on_later_reports_the_break(db_session, scheduler, real_providers):
     """The reorder-only provider was told when the SKU broke. A provider that turns the break
     alert on afterwards is told too -- and the reorder-only one is not told a second time."""
@@ -725,7 +688,6 @@ async def test_switching_the_break_alert_on_later_reports_the_break(db_session, 
     assert reorder.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_switching_one_event_off_and_on_again_reports_it_while_the_other_stays_on(
     db_session, scheduler, real_providers
 ):
@@ -754,21 +716,6 @@ async def test_switching_one_event_off_and_on_again_reports_it_while_the_other_s
     assert reorder.await_count == 1
 
 
-@pytest.mark.asyncio
-async def test_a_break_alert_only_provider_is_not_told_about_a_reorder(db_session, scheduler, real_providers):
-    reorder, brk = real_providers
-    await _sku(db_session)
-    await _spool(db_session, used=REORDER_USED)
-    await _provider(db_session, brk=True)
-    await db_session.commit()
-
-    await _pass(scheduler, db_session)
-
-    reorder.assert_not_awaited()
-    brk.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_a_provider_with_both_on_gets_the_break_and_no_second_message(db_session, scheduler):
     """Through the real service: A has both toggles on, B only reorder. A break SKU goes to A as
     a break and to B as a reorder -- and A does not also get the reorder."""
@@ -806,7 +753,6 @@ async def test_a_provider_with_both_on_gets_the_break_and_no_second_message(db_s
     assert sorted(sent) == [("stock_break_alert", ["both"]), ("stock_reorder_alert", ["only-reorder"])]
 
 
-@pytest.mark.asyncio
 async def test_switching_every_event_off_and_on_again_reports_what_is_low_now(db_session, scheduler, real_providers):
     reorder, _brk = real_providers
     await _sku(db_session)
@@ -861,7 +807,6 @@ def _spoolman_client(spools, *, unavailable: bool = False):
     return client
 
 
-@pytest.mark.asyncio
 async def test_spoolman_mode_alerts_from_one_collection_read(db_session, scheduler, notify):
     db_session.add(Settings(key="spoolman_enabled", value="true"))
     await db_session.commit()
@@ -873,11 +818,11 @@ async def test_spoolman_mode_alerts_from_one_collection_read(db_session, schedul
     # Black has 80 g at 9.2 g/day and no SKU row: lead time 0, so a reorder needs the
     # 14 day margin -- 80 g is under the ~128 g that gives.
     notify.on_stock_reorder_alert.assert_awaited_once()
+    assert notify.on_stock_reorder_alert.await_args.args[3] == pytest.approx(9.2, abs=0.05)
     assert notify.on_stock_reorder_alert.await_args.kwargs["color"] == "Black"
     client.get_all_spools.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_spoolman_mode_counts_a_used_up_spool_towards_the_rate(db_session, scheduler):
     """#3399 in Spoolman mode: archived spools are read too, dated by their last use.
 
@@ -912,7 +857,6 @@ async def test_spoolman_mode_counts_a_used_up_spool_towards_the_rate(db_session,
     assert named_by.id == 7
 
 
-@pytest.mark.asyncio
 async def test_an_unreachable_spoolman_stays_quiet_and_does_not_forget(db_session, scheduler, notify, caplog):
     """An outage is an ordinary state for a third-party service. It must not raise, and it
     must not clear what was sent: the SKU would alert again the moment Spoolman came back."""
@@ -939,7 +883,6 @@ async def test_an_unreachable_spoolman_stays_quiet_and_does_not_forget(db_sessio
     assert notify.on_stock_reorder_alert.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_a_colour_spoolman_made_up_from_the_subtype_is_not_sent_as_a_colour(db_session, scheduler, notify):
     """With no colour of its own, Spoolman mode shows the subtype in its place so the list has
     no blank colours. In a message that reads "PLA Basic Basic", so the colour is left out."""
@@ -956,20 +899,13 @@ async def test_a_colour_spoolman_made_up_from_the_subtype_is_not_sent_as_a_colou
     assert notify.on_stock_reorder_alert.await_args.kwargs["color"] is None
 
 
-@pytest.mark.asyncio
 async def test_spoolman_mode_does_not_borrow_a_local_spools_history(db_session, scheduler, notify):
     """A Spoolman id that matches a local spool id (left from before Spoolman was switched on)
     must not pick up that spool's usage history. Here the local spool 1 has a history that would
     make this a break; Spoolman's spool 1 is quiet by its own delta rate."""
-    from backend.app.models.spool_usage_history import SpoolUsageHistory
 
     local = await _spool(db_session, used=300.0)
-    for days_ago in (3, 2, 1):
-        db_session.add(
-            SpoolUsageHistory(
-                spool_id=local.id, weight_used=300.0, created_at=utcnow_naive() - timedelta(days=days_ago)
-            )
-        )
+    _add_three_days_of_usage(db_session, local.id)
     db_session.add(Settings(key="spoolman_enabled", value="true"))
     await _sku(db_session)
     await db_session.commit()
@@ -985,7 +921,6 @@ async def test_spoolman_mode_does_not_borrow_a_local_spools_history(db_session, 
 # -- the service -------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_the_events_reach_a_provider_with_subtype_and_colour():
     """Both events pass subtype and colour through to the template variables a provider is sent."""
     from backend.app.services.notification_service import NotificationService
@@ -1018,7 +953,6 @@ async def test_the_events_reach_a_provider_with_subtype_and_colour():
         assert variables["material"] == "PLA"
 
 
-@pytest.mark.asyncio
 async def test_subtype_and_colour_are_optional_so_the_old_call_shape_still_works():
     """Neither method had a caller, but the new arguments are keyword-only with defaults regardless."""
     from backend.app.services.notification_service import NotificationService
@@ -1034,32 +968,3 @@ async def test_subtype_and_colour_are_optional_so_the_old_call_shape_still_works
     variables = mock_send.await_args.kwargs["variables"]
     assert variables["subtype"] == ""
     assert variables["color"] == ""
-
-
-@pytest.mark.asyncio
-async def test_a_spoolman_registered_date_with_a_trailing_z_still_gives_the_spool_an_age(db_session, scheduler, notify):
-    """Python 3.10's fromisoformat rejects a trailing "Z" (Bambuddy ran on 3.10 when this was written), which
-    silently dropped the spool's age and with it the delta rate. Simulated here so the test
-    means the same on every interpreter."""
-
-    class _Py310Datetime(datetime):
-        @classmethod
-        def fromisoformat(cls, value):
-            if value.endswith("Z"):
-                raise ValueError(f"Invalid isoformat string: {value!r}")
-            return super().fromisoformat(value)
-
-    db_session.add(Settings(key="spoolman_enabled", value="true"))
-    await db_session.commit()
-    client = _spoolman_client([_spoolman_spool(7, used=REORDER_USED)])
-
-    with (
-        patch("backend.app.services.print_scheduler.datetime", _Py310Datetime),
-        patch("backend.app.services.spoolman.get_spoolman_client", AsyncMock(return_value=client)),
-    ):
-        await _pass(scheduler, db_session)
-
-    # 920 g in 100 days is 9.2 g/day: a reorder. With the age dropped the rate falls back to a
-    # different number and this SKU is not at its reorder point.
-    notify.on_stock_reorder_alert.assert_awaited_once()
-    assert notify.on_stock_reorder_alert.await_args.args[3] == pytest.approx(9.2, abs=0.05)

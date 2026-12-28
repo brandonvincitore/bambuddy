@@ -97,7 +97,6 @@ describe('PrintersPage - P3C AMS 3P', () => {
   beforeEach(() => {
     server.use(
       http.get('/api/v1/printers/', () => HttpResponse.json([mockPrinter])),
-      http.get('/api/v1/queue/', () => HttpResponse.json([])),
       http.get('/api/v1/printers/:id/status', () => HttpResponse.json(p3cStatus)),
     );
   });

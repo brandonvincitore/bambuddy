@@ -167,11 +167,9 @@ class TestLostBroker:
         assert service.state_for_printer(7)["online"] is False
         printers.schedule_status_broadcast.assert_called_with(7)
 
-    @pytest.mark.asyncio
     async def test_switching_off_refreshes_the_cards(self, printers):
         service = _service()
         service.apply_message("panda_breath/AABBCC/state", json.dumps(STATE))
-        printers.schedule_status_broadcast.reset_mock()
 
         await service.configure({"mqtt_enabled": True, "panda_breath_enabled": False, "mqtt_broker": "b"})
 
@@ -180,7 +178,6 @@ class TestLostBroker:
 
 
 class TestConfigure:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "settings",
         [
@@ -199,7 +196,6 @@ class TestConfigure:
         assert service.enabled is False
         assert service.devices == {}
 
-    @pytest.mark.asyncio
     async def test_on_connects_to_the_relay_broker(self):
         service = PandaBreathService()
         with patch.object(service, "_connect") as connect:
@@ -225,7 +221,6 @@ class TestSendCommand:
         service = _service()
         service.client = MagicMock()
         service.client.publish.return_value = MagicMock(rc=0)
-        service.connected = True
 
         assert service.send_command("AABBCC", "mode", "filament drying") is True
         service.client.publish.assert_called_once_with(

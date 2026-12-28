@@ -144,9 +144,6 @@ class Splitter:
                 self._layer_usage = None
         return self._layer_usage
 
-    def swapped(self, ams_id: int, tray_id: int) -> bool:
-        return bool(segments(self.log, self.backend, ams_id, tray_id))
-
     def shares(
         self,
         ams_id: int,

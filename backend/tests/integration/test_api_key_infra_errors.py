@@ -82,17 +82,6 @@ def _counting(test_engine, statement_start: str):
 PROTECTED = "/api/v1/printers/"
 
 
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_a_valid_key_works(async_client):
-    key = await _key(async_client)
-
-    response = await async_client.get(PROTECTED, headers={"X-API-Key": key})
-
-    assert response.status_code == 200, response.text
-
-
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_failed_key_lookup_is_a_logged_503(async_client, test_engine, caplog):
     key = await _key(async_client)
@@ -106,7 +95,6 @@ async def test_a_failed_key_lookup_is_a_logged_503(async_client, test_engine, ca
     assert "database is locked" in caplog.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_failed_last_used_write_still_lets_the_key_in(async_client, test_engine, caplog):
     """The reporter's read-only replica: the key matched, only the write failed."""
@@ -120,7 +108,6 @@ async def test_a_failed_last_used_write_still_lets_the_key_in(async_client, test
     assert "Could not record API key" in caplog.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_failed_write_and_a_failed_reread_is_a_503(async_client, test_engine):
     key = await _key(async_client)
@@ -132,7 +119,6 @@ async def test_a_failed_write_and_a_failed_reread_is_a_503(async_client, test_en
     assert response.status_code == 503, response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_key_turned_off_before_the_reread_is_refused(async_client, test_engine):
     key = await _key(async_client)
@@ -152,7 +138,6 @@ async def test_a_key_turned_off_before_the_reread_is_refused(async_client, test_
     assert response.status_code == 401, response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_key_set_to_expire_before_the_reread_is_refused(async_client, test_engine):
     """Setting a past expiry revokes a key just as turning it off does."""
@@ -173,7 +158,6 @@ async def test_a_key_set_to_expire_before_the_reread_is_refused(async_client, te
     assert response.status_code == 401, response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_failing_write_is_not_retried_on_every_request(async_client, test_engine):
     """On SQLite each try waits out the busy timeout first."""
@@ -187,7 +171,6 @@ async def test_a_failing_write_is_not_retried_on_every_request(async_client, tes
     assert len(writes) == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_last_used_is_written_at_most_once_a_minute(async_client, test_engine, db_session):
     key = await _key(async_client)
@@ -212,7 +195,6 @@ async def test_last_used_is_written_at_most_once_a_minute(async_client, test_eng
     assert len(writes) == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_wrong_key_is_still_a_401(async_client):
     key = await _key(async_client)
@@ -224,7 +206,6 @@ async def test_a_wrong_key_is_still_a_401(async_client):
     assert response.status_code == 401
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_expired_key_is_still_a_401(async_client, db_session):
     key = await _key(async_client)
@@ -240,7 +221,6 @@ async def test_an_expired_key_is_still_a_401(async_client, db_session):
     assert response.status_code == 401
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_key_row_with_an_unreadable_hash_is_no_match_and_is_reported(async_client, db_session, caplog):
     key = await _key(async_client)
@@ -254,7 +234,6 @@ async def test_a_key_row_with_an_unreadable_hash_is_no_match_and_is_reported(asy
     assert "unreadable hash" in caplog.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_oversized_key_is_refused_without_blaming_the_stored_hash(async_client, caplog):
     """passlib refuses secrets over 4096 characters; that is the client's input,

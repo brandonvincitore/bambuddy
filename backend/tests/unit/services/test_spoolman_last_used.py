@@ -15,7 +15,6 @@ import pytest
 from backend.app.services.spoolman import SpoolmanClient
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "kwargs",
     [{"remaining_weight": 500.0}, {"location": "Printer 1 AMS A"}, {"clear_location": True}],

@@ -171,11 +171,7 @@ async def test_verify_returns_none_for_revoked_token(db_session, alice: User):
 
 
 async def test_verify_returns_none_when_scope_mismatched(db_session, alice: User):
-    """A camera_stream-scoped token must NOT validate against any other scope.
-
-    No other scopes exist today, but if/when they do, this guard prevents a
-    camera token from being accepted by, say, a control endpoint.
-    """
+    """A camera_stream-scoped token must NOT validate against any other scope."""
     created = await create_token(db_session, user_id=alice.id, name="x", expires_in_days=7)
     assert await verify_token(db_session, created.plaintext, scope="other") is None
 

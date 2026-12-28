@@ -40,6 +40,7 @@ from backend.app.services.print_scheduler import (
     _filament_wait_suffix,
     _is_filament_wait,
 )
+from backend.app.services.queue_todo import TodoFilament
 
 _DEFICIT = [
     FilamentDeficit(
@@ -314,7 +315,6 @@ class TestReasonHelpers:
         assert _describe_deficit(unknown) == "PETG (needs 80 g)"
         assert _describe_deficit(_DEFICIT + unknown) == f"{_DEFICIT_TEXT}, PETG (needs 80 g)"
 
-    @pytest.mark.asyncio
     async def test_optional_int_setting(self, ctx):
         scheduler = PrintScheduler()
         async with ctx.session_maker() as db:
@@ -331,7 +331,6 @@ class TestReasonHelpers:
 
 
 class TestPinnedSkipInsteadOfHold:
-    @pytest.mark.asyncio
     async def test_unmatched_filament_is_skipped(self, ctx):
         await _mode(ctx)
         waiting_item = await _add_item(ctx, printer_id=1, position=1)
@@ -349,7 +348,6 @@ class TestPinnedSkipInsteadOfHold:
         assert _dispatched(result) == [later]
         result.waiting.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_forced_colour_is_skipped(self, ctx):
         """The real unmatched finder, fed a forced colour and an unresolved slot."""
         await _mode(ctx)
@@ -366,7 +364,6 @@ class TestPinnedSkipInsteadOfHold:
         assert item.waiting_reason == "Waiting for filament: PLA #FF0000 · priority in 38 h"
         assert _dispatched(result) == [later]
 
-    @pytest.mark.asyncio
     async def test_a_deficit_is_skipped(self, ctx):
         await _mode(ctx)
         waiting_item = await _add_item(ctx, printer_id=1, position=1)
@@ -382,7 +379,6 @@ class TestPinnedSkipInsteadOfHold:
         assert _dispatched(result) == [later]
         result.waiting.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_starts_by_itself_once_it_fits(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx, printer_id=1)
@@ -399,7 +395,6 @@ class TestPinnedSkipInsteadOfHold:
         assert _dispatched(second) == [item_id]
         assert (await _get(ctx, item_id)).waiting_reason is None
 
-    @pytest.mark.asyncio
     async def test_the_countdown_follows_the_age(self, ctx):
         await _mode(ctx, hours="24")
         item_id = await _add_item(ctx, printer_id=1, age_hours=23.5)
@@ -408,7 +403,6 @@ class TestPinnedSkipInsteadOfHold:
 
         assert (await _get(ctx, item_id)).waiting_reason.endswith(" · priority in 1 h")
 
-    @pytest.mark.asyncio
     async def test_print_anyway_still_dispatches(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx, printer_id=1, skip_filament_check=True)
@@ -417,7 +411,6 @@ class TestPinnedSkipInsteadOfHold:
 
         assert _dispatched(result) == [item_id]
 
-    @pytest.mark.asyncio
     async def test_a_staged_item_stays_staged(self, ctx):
         """Staged before the mode was switched on: the manual_start gate runs first."""
         await _mode(ctx)
@@ -431,7 +424,6 @@ class TestPinnedSkipInsteadOfHold:
         assert item.filament_short is True
         result.waiting.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_an_unmappable_job_still_fails(self, ctx):
         """#2771 is decided before the filament gates and is not skipped."""
         await _mode(ctx)
@@ -445,7 +437,6 @@ class TestPinnedSkipInsteadOfHold:
 
 
 class TestPinnedMaxWait:
-    @pytest.mark.asyncio
     async def test_after_the_max_wait_the_printer_is_reserved(self, ctx):
         await _mode(ctx)
         waiting_item = await _add_item(ctx, printer_id=1, position=1, age_hours=49)
@@ -460,7 +451,6 @@ class TestPinnedMaxWait:
         assert first.filament_short is False
         assert (await _get(ctx, later)).waiting_reason == "Busy: X1C-1 (kept free for a job waiting for filament)"
 
-    @pytest.mark.asyncio
     async def test_other_printers_are_not_touched(self, ctx):
         await _mode(ctx)
         waiting_item = await _add_item(ctx, printer_id=1, position=1, age_hours=49)
@@ -470,7 +460,6 @@ class TestPinnedMaxWait:
 
         assert _dispatched(result) == [other]
 
-    @pytest.mark.asyncio
     async def test_notified_exactly_once_across_passes_and_not_while_skipping(self, ctx):
         await _mode(ctx, hours="48")
         item_id = await _add_item(ctx, printer_id=1, age_hours=10)
@@ -494,7 +483,6 @@ class TestPinnedMaxWait:
         assert kwargs["waiting_reason"] == f"Waiting for filament: {_DEFICIT_TEXT} · has priority"
         assert kwargs["printer_id"] == 1
 
-    @pytest.mark.asyncio
     async def test_a_restart_does_not_repeat_the_notification(self, ctx):
         """The state is the persisted reason, not anything the scheduler remembers."""
         await _mode(ctx)
@@ -508,7 +496,6 @@ class TestPinnedMaxWait:
 
 
 class TestPinnedNoLimit:
-    @pytest.mark.asyncio
     async def test_no_suffix_and_never_reserves(self, ctx):
         await _mode(ctx, hours="None")
         waiting_item = await _add_item(ctx, printer_id=1, position=1, age_hours=100000)
@@ -519,7 +506,6 @@ class TestPinnedNoLimit:
         assert (await _get(ctx, waiting_item)).waiting_reason == f"Waiting for filament: {_DEFICIT_TEXT}"
         assert _dispatched(result) == [later]
 
-    @pytest.mark.asyncio
     async def test_notified_once_when_it_starts_waiting(self, ctx):
         await _mode(ctx, hours="None")
         item_id = await _add_item(ctx, printer_id=1)
@@ -532,7 +518,6 @@ class TestPinnedNoLimit:
         assert waiting.await_count == 1
         assert waiting.await_args.kwargs["waiting_reason"] == f"Waiting for filament: {_DEFICIT_TEXT}"
 
-    @pytest.mark.asyncio
     async def test_a_missing_hours_row_means_the_default_48(self, ctx):
         await _mode(ctx, hours=None)
         item_id = await _add_item(ctx, printer_id=1, age_hours=10)
@@ -548,7 +533,6 @@ class TestPinnedNoLimit:
 
 
 class TestModelJobs:
-    @pytest.mark.asyncio
     async def test_short_printers_are_passed_over_for_a_full_one(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx)
@@ -558,7 +542,6 @@ class TestModelJobs:
         assert _dispatched(result) == [item_id]
         assert (await _get(ctx, item_id)).printer_id == 3
 
-    @pytest.mark.asyncio
     async def test_waits_unassigned_when_every_printer_is_short(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx)
@@ -576,7 +559,6 @@ class TestModelJobs:
         )
         result.waiting.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_unmatched_printers_wait_with_the_suffix(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx)
@@ -587,7 +569,6 @@ class TestModelJobs:
         assert reason.startswith("Waiting for filament: X1C-1 (needs PLA #FFFFFF)")
         assert reason.endswith(" · priority in 38 h")
 
-    @pytest.mark.asyncio
     async def test_the_suffix_goes_at_the_very_end_after_busy_parts(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx)
@@ -600,7 +581,6 @@ class TestModelJobs:
             " | Busy: X1C-3 · priority in 38 h"
         )
 
-    @pytest.mark.asyncio
     async def test_busy_only_reasons_have_no_suffix(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx)
@@ -610,7 +590,6 @@ class TestModelJobs:
         assert (await _get(ctx, item_id)).waiting_reason == "Busy: X1C-1, X1C-2, X1C-3"
         result.waiting.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_after_the_max_wait_it_reserves_the_first_idle_printer(self, ctx):
         """Printer 1 is printing, 2 and 3 are idle; the job is short on all of them.
         Printer 2 is the one the normal selection would hand it, so 2 is kept free
@@ -632,7 +611,6 @@ class TestModelJobs:
         assert _dispatched(result) == [second]
         assert (await _get(ctx, second)).printer_id == 3
 
-    @pytest.mark.asyncio
     async def test_the_reservation_follows_the_dispatch_order_setting(self, ctx):
         await _mode(ctx)
         await _set(ctx, "model_dispatch_order", "most_hours")
@@ -650,7 +628,6 @@ class TestModelJobs:
         assert _dispatched(result) == [second]
         assert (await _get(ctx, second)).printer_id == 3
 
-    @pytest.mark.asyncio
     async def test_a_busy_fleet_is_no_filament_wait_even_past_the_limit(self, ctx):
         await _mode(ctx)
         waiting_item = await _add_item(ctx, age_hours=49)
@@ -661,7 +638,6 @@ class TestModelJobs:
         # Nothing idle: the matcher only sees busy printers, which is no filament wait.
         assert (await _get(ctx, waiting_item)).waiting_reason == "Busy: X1C-1, X1C-2, X1C-3"
 
-    @pytest.mark.asyncio
     async def test_an_item_pinned_behind_a_reserved_printer_reads_busy(self, ctx):
         await _mode(ctx)
         waiting_item = await _add_item(ctx, position=1, age_hours=49)
@@ -673,7 +649,6 @@ class TestModelJobs:
         assert _dispatched(result) == []
         assert (await _get(ctx, pinned)).waiting_reason == "Busy: X1C-1 (kept free for a job waiting for filament)"
 
-    @pytest.mark.asyncio
     async def test_no_limit_never_reserves(self, ctx):
         await _mode(ctx, hours="None")
         waiting_item = await _add_item(ctx, position=1, age_hours=100000)
@@ -685,7 +660,6 @@ class TestModelJobs:
         assert (await _get(ctx, second)).printer_id == 1
         assert not (await _get(ctx, waiting_item)).waiting_reason.endswith(("has priority", " h"))
 
-    @pytest.mark.asyncio
     async def test_notified_once_at_priority_not_while_skipping(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx, age_hours=10)
@@ -707,7 +681,6 @@ class TestModelJobs:
         assert waiting.await_args.kwargs["waiting_reason"].endswith(" · has priority")
         assert waiting.await_args.kwargs["target_model"] == "X1C"
 
-    @pytest.mark.asyncio
     async def test_no_limit_notifies_once_at_the_start(self, ctx):
         await _mode(ctx, hours="None")
         await _add_item(ctx)
@@ -719,7 +692,6 @@ class TestModelJobs:
 
         assert waiting.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_starts_when_a_spool_is_loaded(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx)
@@ -733,7 +705,6 @@ class TestModelJobs:
         assert item.printer_id == 3
         assert item.waiting_reason is None
 
-    @pytest.mark.asyncio
     async def test_print_anyway_still_dispatches(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx, skip_filament_check=True)
@@ -743,7 +714,6 @@ class TestModelJobs:
 
         assert _dispatched(result) == [item_id]
 
-    @pytest.mark.asyncio
     async def test_a_staged_item_stays_staged(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx, printer_id=1, manual_start=True, filament_short=True)
@@ -753,7 +723,6 @@ class TestModelJobs:
         assert _dispatched(result) == []
         assert (await _get(ctx, item_id)).manual_start is True
 
-    @pytest.mark.asyncio
     async def test_a_race_after_assignment_releases_and_waits(self, ctx):
         """The matcher saw enough filament; the deficit check at dispatch disagrees."""
         await _mode(ctx)
@@ -769,7 +738,6 @@ class TestModelJobs:
         assert item.waiting_reason == f"Waiting for filament: {_DEFICIT_TEXT} · has priority"
         assert result.waiting.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_a_race_after_assignment_before_the_limit_is_silent(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx, age_hours=10)
@@ -781,7 +749,6 @@ class TestModelJobs:
         assert item.waiting_reason == f"Waiting for filament: {_DEFICIT_TEXT} · priority in 38 h"
         result.waiting.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_race_on_unmatched_filament_releases_and_waits(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx, age_hours=10)
@@ -796,7 +763,6 @@ class TestModelJobs:
 
 
 class TestModelVariants:
-    @pytest.mark.asyncio
     async def test_a_variant_job_reserves_in_candidate_order(self, ctx):
         """X1C first, P1S second. No X1C is idle, so the first idle P1S is kept."""
         await _mode(ctx)
@@ -816,7 +782,6 @@ class TestModelVariants:
         assert _dispatched(result) == []
         assert (await _get(ctx, pinned)).waiting_reason == "Busy: P1S-4 (kept free for a job waiting for filament)"
 
-    @pytest.mark.asyncio
     async def test_a_variant_job_goes_to_whichever_model_has_the_filament(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx, variants=["X1C", "P1S"])
@@ -839,7 +804,6 @@ class TestModeOff:
             await _set(ctx, "queue_loaded_filament_first", stored)
             await _set(ctx, "queue_max_wait_hours", "1")
 
-    @pytest.mark.asyncio
     async def test_pinned_unmatched_hold_stages(self, ctx, stored):
         await self._off(ctx, stored)
         item_id = await _add_item(ctx, printer_id=1, age_hours=500)
@@ -856,7 +820,6 @@ class TestModeOff:
         # The next job for the printer goes out, as it always did.
         assert _dispatched(result) == [later]
 
-    @pytest.mark.asyncio
     async def test_pinned_deficit_stages(self, ctx, stored):
         await self._off(ctx, stored)
         item_id = await _add_item(ctx, printer_id=1, age_hours=500)
@@ -873,7 +836,6 @@ class TestModeOff:
             "Not enough filament on X1C-1: PLA in A1 (40 g left, needs 120 g)"
         )
 
-    @pytest.mark.asyncio
     async def test_model_short_fallback_stages_on_the_first_short_printer(self, ctx, stored):
         await self._off(ctx, stored)
         item_id = await _add_item(ctx, age_hours=500)
@@ -886,7 +848,6 @@ class TestModeOff:
         assert item.filament_short is True
         assert _dispatched(result) == []
 
-    @pytest.mark.asyncio
     async def test_model_unmatched_race_releases_and_stages(self, ctx, stored):
         await self._off(ctx, stored)
         item_id = await _add_item(ctx, age_hours=500)
@@ -898,7 +859,6 @@ class TestModeOff:
         assert item.manual_start is True
         assert item.waiting_reason == f"Needs {_BROWN_TEXT}"
 
-    @pytest.mark.asyncio
     async def test_model_wait_reasons_carry_no_suffix(self, ctx, stored):
         await self._off(ctx, stored)
         item_id = await _add_item(ctx, age_hours=500)
@@ -923,11 +883,9 @@ class TestMatcherShortIsMissing:
             async with ctx.session_maker() as db:
                 return await scheduler._find_idle_printer_for_model(db, "X1C", set(), is_short=is_short, **kwargs)
 
-    @pytest.mark.asyncio
     async def test_default_keeps_the_short_fallback(self, ctx):
         assert await self._find(ctx, PrintScheduler(), {1, 2, 3}) == (1, None)
 
-    @pytest.mark.asyncio
     async def test_short_printers_are_missing_not_a_fallback(self, ctx):
         printer_id, reason = await self._find(ctx, PrintScheduler(), {1, 2, 3}, short_is_missing=True)
         assert printer_id is None
@@ -936,11 +894,9 @@ class TestMatcherShortIsMissing:
             "X1C-3 (needs more filament)"
         )
 
-    @pytest.mark.asyncio
     async def test_a_full_printer_still_wins(self, ctx):
         assert await self._find(ctx, PrintScheduler(), {1}, short_is_missing=True) == (2, None)
 
-    @pytest.mark.asyncio
     async def test_colour_ranking_does_not_fall_back_to_a_short_printer(self, ctx):
         scheduler = PrintScheduler()
         overrides = [{"slot_id": 1, "type": "PLA", "color": "#FF0000"}]
@@ -960,7 +916,6 @@ class TestMatcherShortIsMissing:
 class TestNotificationSurvivesBusyFlaps:
     """A busy hold overwrites the saved reason; the notification stays once."""
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(("hours", "age"), [("48", 100), ("None", 1)])
     async def test_pinned_wait_busy_wait_notifies_once(self, ctx, hours, age):
         await _mode(ctx, hours=hours)
@@ -973,7 +928,6 @@ class TestNotificationSurvivesBusyFlaps:
 
         assert waiting.await_count == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(("hours", "age"), [("48", 100), ("None", 1)])
     async def test_model_wait_busy_wait_notifies_once(self, ctx, hours, age):
         await _mode(ctx, hours=hours)
@@ -987,7 +941,6 @@ class TestNotificationSurvivesBusyFlaps:
         assert (await _get(ctx, item_id)).waiting_reason.startswith("Waiting for filament")
         assert waiting.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_the_priority_moment_still_notifies_after_a_start_notification(self, ctx):
         await _mode(ctx, hours="48")
         item_id = await _add_item(ctx, printer_id=1, age_hours=10)
@@ -1007,7 +960,6 @@ class TestNotificationSurvivesBusyFlaps:
         assert waiting.await_count == 1
         assert waiting.await_args.kwargs["waiting_reason"].endswith(" · has priority")
 
-    @pytest.mark.asyncio
     async def test_the_memory_is_pruned_to_pending_items(self, ctx):
         await _mode(ctx, hours="None")
         item_id = await _add_item(ctx, printer_id=1)
@@ -1024,7 +976,6 @@ class TestNotificationSurvivesBusyFlaps:
 
         assert item_id not in scheduler._filament_wait_notified
 
-    @pytest.mark.asyncio
     async def test_the_memory_is_cleared_when_the_queue_empties(self, ctx):
         await _mode(ctx, hours="None")
         item_id = await _add_item(ctx, printer_id=1)
@@ -1047,20 +998,23 @@ class TestSmartPlugWake:
         id=1, name="plug", auto_on=True, enabled=True, printer_id=1, ha_entity_id=None, controls_printer_power=True
     )
 
-    def _patches(self, scheduler, shortfall=()):
+    _BROWN = ("PLA (Earth Brown)", TodoFilament("PLA", "", "Earth Brown"))
+
+    def _patches(self, scheduler, shortfall=None):
         power_on = AsyncMock(return_value=False)
         return power_on, [
             patch.object(scheduler, "_get_smart_plugs", AsyncMock(return_value=[self._PLUG])),
             patch.object(scheduler, "_power_on_and_wait", power_on),
-            patch.object(scheduler, "_cached_filament_shortfall", MagicMock(return_value=list(shortfall))),
+            patch.object(
+                scheduler, "_cached_filament_shortfall_entries", return_value=[shortfall] if shortfall else []
+            ),
         ]
 
-    @pytest.mark.asyncio
     async def test_a_known_shortfall_is_not_woken(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx, printer_id=1, age_hours=10)
         scheduler = PrintScheduler()
-        power_on, patches = self._patches(scheduler, shortfall=["PLA (Earth Brown)"])
+        power_on, patches = self._patches(scheduler, shortfall=self._BROWN)
 
         result = await _run(ctx, scheduler, connected=lambda pid: pid != 1, extra_patches=patches)
 
@@ -1088,7 +1042,6 @@ class TestSmartPlugWake:
             self._cache(scheduler, trays_by_printer),
         ]
 
-    @pytest.mark.asyncio
     async def test_a_saved_filament_wait_alone_does_not_decline(self, ctx):
         """Only the printer's cached trays decline, never the reason an earlier pass saved."""
         await _mode(ctx)
@@ -1102,18 +1055,16 @@ class TestSmartPlugWake:
 
         power_on.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_print_anyway_wakes(self, ctx):
         await _mode(ctx)
         await _add_item(ctx, printer_id=1, age_hours=10, skip_filament_check=True)
         scheduler = PrintScheduler()
-        power_on, patches = self._patches(scheduler, shortfall=["PETG"])
+        power_on, patches = self._patches(scheduler, shortfall=("PETG", TodoFilament("PETG", "")))
 
         await _run(ctx, scheduler, connected=lambda pid: pid != 1, extra_patches=patches)
 
         power_on.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_a_cached_shortfall_still_declines_across_passes(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx, printer_id=1, age_hours=10, required_filament_types=json.dumps(["PETG"]))
@@ -1126,7 +1077,6 @@ class TestSmartPlugWake:
         power_on.assert_not_awaited()
         assert (await _get(ctx, item_id)).waiting_reason == "Waiting for filament: PETG · priority in 38 h"
 
-    @pytest.mark.asyncio
     async def test_a_job_moved_to_a_printer_with_matching_cached_trays_wakes(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx, printer_id=1, age_hours=10, required_filament_types=json.dumps(["PETG"]))
@@ -1144,7 +1094,6 @@ class TestSmartPlugWake:
 
         power_on.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_edited_overrides_that_match_the_cached_trays_wake(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx, printer_id=1, age_hours=10, required_filament_types=json.dumps(["PETG"]))
@@ -1168,7 +1117,6 @@ class TestSmartPlugWake:
             scheduler, "_tray_reading", MagicMock(side_effect=lambda pid: reading if pid == 1 else None)
         )
 
-    @pytest.mark.asyncio
     async def test_an_unforced_colour_override_does_not_decline(self, ctx):
         """A preferred colour is no reason to leave the printer off: switched on, it
         would map the white PLA and print, as it does with the mode off."""
@@ -1193,7 +1141,6 @@ class TestSmartPlugWake:
 
         power_on.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_a_forced_colour_override_still_declines(self, ctx):
         await _mode(ctx)
         overrides = [{"slot_id": 1, "type": "PLA", "color": "#FF0000", "force_color_match": True}]
@@ -1217,7 +1164,6 @@ class TestSmartPlugWake:
         power_on.assert_not_awaited()
         assert (await _get(ctx, item_id)).waiting_reason.startswith("Waiting for filament: PLA")
 
-    @pytest.mark.asyncio
     async def test_no_cached_trays_wakes_once(self, ctx):
         await _mode(ctx)
         await _add_item(ctx, printer_id=1, age_hours=10, required_filament_types=json.dumps(["PETG"]))
@@ -1228,12 +1174,11 @@ class TestSmartPlugWake:
 
         power_on.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_the_declined_wait_is_notified_once_at_priority(self, ctx):
         await _mode(ctx)
         await _add_item(ctx, printer_id=1, age_hours=49)
         scheduler = PrintScheduler()
-        power_on, patches = self._patches(scheduler, shortfall=["PLA (Earth Brown)"])
+        power_on, patches = self._patches(scheduler, shortfall=self._BROWN)
 
         result = await _run(ctx, scheduler, connected=lambda pid: pid != 1, extra_patches=patches)
         await _run(ctx, scheduler, waiting=result.waiting, connected=lambda pid: pid != 1, extra_patches=patches)
@@ -1242,25 +1187,23 @@ class TestSmartPlugWake:
         assert result.waiting.await_count == 1
         assert result.waiting.await_args.kwargs["waiting_reason"].endswith(" · has priority")
 
-    @pytest.mark.asyncio
     async def test_the_declined_wait_is_notified_once_with_no_limit(self, ctx):
         await _mode(ctx, hours="None")
         await _add_item(ctx, printer_id=1)
         scheduler = PrintScheduler()
-        power_on, patches = self._patches(scheduler, shortfall=["PLA (Earth Brown)"])
+        power_on, patches = self._patches(scheduler, shortfall=self._BROWN)
 
         result = await _run(ctx, scheduler, connected=lambda pid: pid != 1, extra_patches=patches)
         await _run(ctx, scheduler, waiting=result.waiting, connected=lambda pid: pid != 1, extra_patches=patches)
 
         assert result.waiting.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_a_prioritised_job_keeps_its_offline_printer_free(self, ctx):
         await _mode(ctx)
         waiting_item = await _add_item(ctx, printer_id=1, position=1, age_hours=49)
         later = await _add_item(ctx, printer_id=1, position=2, age_hours=1)
         scheduler = PrintScheduler()
-        power_on, patches = self._patches(scheduler, shortfall=["PLA (Earth Brown)"])
+        power_on, patches = self._patches(scheduler, shortfall=self._BROWN)
 
         await _run(ctx, scheduler, connected=lambda pid: pid != 1, extra_patches=patches)
 
@@ -1268,7 +1211,6 @@ class TestSmartPlugWake:
         assert (await _get(ctx, waiting_item)).waiting_reason.endswith(" · has priority")
         assert (await _get(ctx, later)).waiting_reason.startswith("Busy: X1C-1")
 
-    @pytest.mark.asyncio
     async def test_a_job_that_has_not_met_its_printer_wakes_it(self, ctx):
         await _mode(ctx)
         await _add_item(ctx, printer_id=1, age_hours=10)
@@ -1279,12 +1221,11 @@ class TestSmartPlugWake:
 
         power_on.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_mode_off_wakes_as_before(self, ctx):
         await _mode(ctx, on=False)
         await _add_item(ctx, printer_id=1, age_hours=10)
         scheduler = PrintScheduler()
-        power_on, patches = self._patches(scheduler, shortfall=["PLA (Earth Brown)"])
+        power_on, patches = self._patches(scheduler, shortfall=self._BROWN)
 
         await _run(ctx, scheduler, connected=lambda pid: pid != 1, extra_patches=patches)
 
@@ -1292,7 +1233,6 @@ class TestSmartPlugWake:
 
 
 class TestReservationDetails:
-    @pytest.mark.asyncio
     async def test_a_reserved_printer_is_not_kept_warm(self, ctx):
         await _mode(ctx)
         await _add_item(ctx, printer_id=1, position=1, age_hours=49)
@@ -1310,7 +1250,6 @@ class TestReservationDetails:
         busy_for_keep_warm = keep_warm.await_args.args[3]
         assert 1 not in busy_for_keep_warm
 
-    @pytest.mark.asyncio
     async def test_the_reservation_skips_a_printer_whose_last_print_failed(self, ctx):
         await _mode(ctx)
         waiting_item = await _add_item(ctx, position=1, age_hours=49, require_previous_success=True)
@@ -1334,7 +1273,6 @@ class TestReservationDetails:
         assert (await _get(ctx, second)).printer_id == 1
         assert (await _get(ctx, pinned_to_two)).waiting_reason.startswith("Busy: X1C-2")
 
-    @pytest.mark.asyncio
     async def test_a_released_race_is_not_announced_as_assigned(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx, age_hours=10)
@@ -1344,7 +1282,6 @@ class TestReservationDetails:
         assert (await _get(ctx, item_id)).printer_id is None
         result.assigned.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_an_assigned_job_is_still_announced(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx, age_hours=10)
@@ -1354,7 +1291,6 @@ class TestReservationDetails:
         assert _dispatched(result) == [item_id]
         result.assigned.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_shortest_first_and_the_mode_together(self, ctx):
         """A priority job that a shorter one jumped keeps the printer, then wins it."""
         await _mode(ctx)
@@ -1410,7 +1346,6 @@ class TestMatcherShortWording:
                     **kwargs,
                 )
 
-    @pytest.mark.asyncio
     async def test_short_printers_stay_out_of_the_colours_to_load(self, ctx):
         printer_id, reason = await self._find(ctx, PrintScheduler(), short={2, 3}, colour_missing={1})
         assert printer_id is None
@@ -1419,7 +1354,6 @@ class TestMatcherShortWording:
             "Waiting for filament: X1C-2 (needs more filament); X1C-3 (needs more filament)"
         )
 
-    @pytest.mark.asyncio
     async def test_only_short_printers_read_as_waiting_for_filament(self, ctx):
         printer_id, reason = await self._find(ctx, PrintScheduler(), short={1, 2, 3}, colour_missing=set())
         assert printer_id is None
@@ -1428,7 +1362,6 @@ class TestMatcherShortWording:
             "X1C-3 (needs more filament)"
         )
 
-    @pytest.mark.asyncio
     async def test_colours_alone_read_as_before(self, ctx):
         printer_id, reason = await self._find(ctx, PrintScheduler(), short=set(), colour_missing={1, 2, 3})
         assert printer_id is None
@@ -1436,7 +1369,6 @@ class TestMatcherShortWording:
 
 
 class TestOptionalIntRange:
-    @pytest.mark.asyncio
     async def test_a_value_outside_the_range_falls_back_to_the_default(self, ctx):
         scheduler = PrintScheduler()
         for stored, expected in (("0", 48), ("8761", 48), ("1", 1), ("8760", 8760), (" 12 ", 12)):
@@ -1483,7 +1415,6 @@ class TestHeldByFilamentRules:
         ):
             assert not _is_filament_wait(reason), reason
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("on", [True, False])
     async def test_a_model_job_its_creator_may_not_print_reads_the_same_in_both_modes(self, ctx, on):
         await _mode(ctx, on=on)
@@ -1510,7 +1441,6 @@ class TestHeldByFilamentRules:
         result.waiting.assert_awaited_once()
         assert result.waiting.await_args.kwargs["waiting_reason"] == _NOT_ALLOWED
 
-    @pytest.mark.asyncio
     async def test_a_variant_that_does_wait_for_filament_still_counts_down(self, ctx):
         """X1C is not allowed, P1S only lacks the spool: that part is a filament wait."""
         await _mode(ctx)
@@ -1532,7 +1462,6 @@ class TestHeldByFilamentRules:
         assert "Waiting for filament: " in reason
         assert reason.endswith(" · priority in 38 h")
 
-    @pytest.mark.asyncio
     async def test_a_pinned_job_is_held_for_the_rule_not_skipped_for_filament(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx, printer_id=1, age_hours=49)
@@ -1544,7 +1473,6 @@ class TestHeldByFilamentRules:
         assert scheduler._filament_wait_notified == {}
         result.waiting.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_model_job_given_back_for_the_rule_is_not_announced(self, ctx):
         await _mode(ctx)
         item_id = await _add_item(ctx, age_hours=49)
@@ -1557,13 +1485,12 @@ class TestHeldByFilamentRules:
         assert scheduler._filament_wait_notified == {}
         result.assigned.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_switched_off_printer_is_woken_as_with_the_mode_off(self, ctx):
         """The cached trays lack the filament, but the job is not waiting for a spool."""
         await _mode(ctx)
         item_id = await _add_item(ctx, printer_id=1, age_hours=49)
         scheduler = PrintScheduler()
-        power_on, patches = TestSmartPlugWake()._patches(scheduler, shortfall=["PETG"])
+        power_on, patches = TestSmartPlugWake()._patches(scheduler, shortfall=("PETG", TodoFilament("PETG", "")))
         patches += _restricted_creator(scheduler, AsyncMock(return_value=_NOT_ALLOWED))
 
         await _run(ctx, scheduler, connected=lambda pid: pid != 1, extra_patches=patches)
@@ -1574,7 +1501,6 @@ class TestHeldByFilamentRules:
 
 
 class TestAssignmentAnnouncedOnce:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("on", [True, False])
     async def test_one_announcement_per_assignment_in_both_modes(self, ctx, on):
         await _mode(ctx, on=on)
@@ -1620,17 +1546,14 @@ class TestReservationAndPlateClear:
             )
         return reserved.id if reserved else None
 
-    @pytest.mark.asyncio
     async def test_the_app_setting_holds_every_printer(self):
         assert await self._reserved(True) is None
         assert await self._reserved(False) == 1
 
-    @pytest.mark.asyncio
     async def test_a_printer_turned_off_is_kept_free_with_the_setting_on(self, overrides):
         overrides.set_override(2, False)
         assert await self._reserved(True) == 2
 
-    @pytest.mark.asyncio
     async def test_a_printer_turned_on_is_passed_over_with_the_setting_off(self, overrides):
         overrides.set_override(1, True)
         assert await self._reserved(False) == 2

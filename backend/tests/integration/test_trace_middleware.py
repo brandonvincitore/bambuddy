@@ -23,7 +23,6 @@ from fastapi.testclient import TestClient
 
 from backend.app.core.trace import (
     generate_trace_id,
-    get_trace_id,
     normalise_inbound_trace_id,
     trace_id_var,
 )
@@ -53,7 +52,7 @@ def _build_app_with_trace_middleware() -> FastAPI:
         # downstream code sees. If these ever diverge, application
         # logs would be stamped with a different ID than the one the
         # client gets back — useless for correlation.
-        return {"trace_id": get_trace_id()}
+        return {"trace_id": trace_id_var.get()}
 
     return app
 
@@ -141,4 +140,4 @@ class TestContextResetAfterRequest:
         client.get("/echo-trace")
         # After the request returns, the test fixture's context should
         # no longer hold the request's ID.
-        assert get_trace_id() == TRACE_ID_PLACEHOLDER
+        assert trace_id_var.get() == TRACE_ID_PLACEHOLDER

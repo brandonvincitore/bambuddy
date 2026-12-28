@@ -150,7 +150,6 @@ def _objects_on_plate():
     )
 
 
-@pytest.mark.asyncio
 async def test_light_is_on_for_the_photo_and_goes_off_after():
     events: list[str] = []
 
@@ -160,7 +159,6 @@ async def test_light_is_on_for_the_photo_and_goes_off_after():
     assert events.count("light:off") == 1
 
 
-@pytest.mark.asyncio
 async def test_light_goes_off_when_detection_raises():
     events: list[str] = []
 
@@ -170,7 +168,6 @@ async def test_light_goes_off_when_detection_raises():
     assert events.index("light:on") < events.index("light:off")
 
 
-@pytest.mark.asyncio
 async def test_a_live_view_opened_during_the_check_keeps_the_light():
     """SP-C11: the viewer found the light already on and so never took it;
     the check then switched it off under them."""
@@ -191,7 +188,6 @@ async def test_a_live_view_opened_during_the_check_keeps_the_light():
     await viewer.__aexit__(None, None, None)
 
 
-@pytest.mark.asyncio
 async def test_light_goes_off_when_pausing_raises():
     events: list[str] = []
 
@@ -203,7 +199,6 @@ async def test_light_goes_off_when_pausing_raises():
     assert "notify" not in events
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("check", "reason"),
     [

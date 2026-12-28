@@ -7,13 +7,13 @@ import os
 import re
 import shutil
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Coroutine, Iterator, Sequence
 from datetime import date, datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 
 from defusedxml import ElementTree as ET
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import NotNullable, and_, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +31,18 @@ from backend.app.utils.safe_path import PathTraversalError, assert_under, safe_j
 from backend.app.utils.threemf_tools import bed_temperature_from_config, used_filament_indexes
 
 logger = logging.getLogger(__name__)
+
+
+def _model_metadata(content: str) -> Iterator[tuple[str, str]]:
+    pattern = r'<metadata\s+name="([^"]+)"[^>]*>([^<]*)</metadata>'
+    for name, value in re.findall(pattern, content):
+        # Bambu Studio can encode entities more than once (#1658).
+        decoded = value.strip()
+        previous = None
+        while previous != decoded:
+            previous = decoded
+            decoded = html.unescape(decoded)
+        yield name, decoded
 
 
 def _copy_and_fsync(src: Path, dst: Path, chunk_size: int = 1024 * 1024) -> None:
@@ -55,21 +67,9 @@ def _copy_and_fsync(src: Path, dst: Path, chunk_size: int = 1024 * 1024) -> None
 
 
 def resolve_display_stem(filename: str) -> str:
-    """Return a clean human-readable stem from a 3MF/gcode filename.
+    """Strip .gcode.3mf, .3mf, or .gcode from the filename for display.
 
-    Bambu Studio's "Send to printer" dialog typically writes files like
-    ``Plate_1.gcode.3mf`` (a sliced gcode payload wrapped in a 3MF container).
-    The naive ``Path(filename).stem`` only drops the last suffix, leaving
-    ``Plate_1.gcode`` — which then surfaces in the archive UI as a confusing
-    ``Plate_1.gcode`` rather than ``Plate_1`` (#1152 follow-up).
-
-    Strip the recognised print-format suffixes in order:
-
-    - ``.gcode.3mf`` → bare stem (Bambu Studio FTP send)
-    - ``.3mf``       → bare stem
-    - ``.gcode``     → bare stem (rare standalone gcode upload)
-
-    Anything else passes through unchanged.
+    For other names, return ``Path(filename).stem``.
     """
     name = Path(filename).name  # drop any path components
     lower = name.lower()
@@ -267,7 +267,6 @@ class ThreeMFParser:
                 # Enhance print_name with plate info if this is a multi-plate export
                 plate_index = self.metadata.get("_plate_index")
                 if plate_index and plate_index > 1:
-                    # Append plate number to distinguish from other plates
                     existing_name = self.metadata.get("print_name", "")
                     if existing_name and f"Plate {plate_index}" not in existing_name:
                         self.metadata["print_name"] = f"{existing_name} - Plate {plate_index}"
@@ -279,7 +278,6 @@ class ThreeMFParser:
                 if self.metadata.get("_slice_filament_color"):
                     self.metadata["filament_color"] = self.metadata["_slice_filament_color"]
 
-                # Clean up internal keys
                 self.metadata.pop("_slice_filament_type", None)
                 self.metadata.pop("_slice_filament_color", None)
                 self.metadata.pop("_plate_index", None)
@@ -390,56 +388,36 @@ class ThreeMFParser:
                 if any_grams_seen:
                     self.metadata["filament_used_grams"] = round(summed_grams, 2)
 
-                # Get filament info from filaments ACTUALLY USED in the print
-                # slice_info has <filament id="1" type="PLA" color="#FFFFFF" used_g="100" />
-                # Only include filaments where used_g > 0
-                filaments = root.findall(".//filament")
-                if filaments:
-                    # Collect unique filament types and colors for filaments that are actually used
-                    types = []
-                    colors = []
-                    for f in filaments:
-                        # Check if this filament is actually used in the print
-                        used_g = f.get("used_g", "0")
-                        try:
-                            used_amount = float(used_g)
-                        except (ValueError, TypeError):
-                            used_amount = 0
+                types = []
+                colors = []
+                used_filaments = []
+                for filament in root.findall(".//filament"):
+                    try:
+                        used_g = float(filament.get("used_g", "0"))
+                    except (ValueError, TypeError):
+                        continue
+                    if not (used_g > 0):
+                        continue
 
-                        # Only include if used_g > 0 (filament is actually consumed)
-                        if used_amount > 0:
-                            ftype = f.get("type")
-                            fcolor = f.get("color")
-                            if ftype and ftype not in types:
-                                types.append(ftype)
-                            if fcolor and fcolor not in colors:
-                                colors.append(fcolor)
+                    filament_type = filament.get("type", "")
+                    color = filament.get("color", "")
+                    if filament_type and filament_type not in types:
+                        types.append(filament_type)
+                    if color and color not in colors:
+                        colors.append(color)
+                    if slot_id := filament.get("id"):
+                        used_filaments.append((slot_id, used_g, filament_type, color))
 
-                    if types:
-                        self.metadata["_slice_filament_type"] = ", ".join(types)
-                    if colors:
-                        self.metadata["_slice_filament_color"] = ",".join(colors)
-
-                    # Collect per-slot filament usage for tracking & notifications
-                    filament_slots = []
-                    for f in filaments:
-                        slot_id = f.get("id")
-                        used_g_str = f.get("used_g", "0")
-                        try:
-                            used_g = float(used_g_str)
-                        except (ValueError, TypeError):
-                            used_g = 0
-                        if used_g > 0 and slot_id:
-                            filament_slots.append(
-                                {
-                                    "slot_id": int(slot_id),
-                                    "used_g": round(used_g, 2),
-                                    "type": f.get("type", ""),
-                                    "color": f.get("color", ""),
-                                }
-                            )
-                    if filament_slots:
-                        self.metadata["filament_slots"] = filament_slots
+                if types:
+                    self.metadata["_slice_filament_type"] = ", ".join(types)
+                if colors:
+                    self.metadata["_slice_filament_color"] = ",".join(colors)
+                if used_filaments:
+                    # A malformed slot ID must leave the type and color metadata available.
+                    self.metadata["filament_slots"] = [
+                        {"slot_id": int(slot_id), "used_g": round(used_g, 2), "type": filament_type, "color": color}
+                        for slot_id, used_g, filament_type, color in used_filaments
+                    ]
         except Exception:
             pass  # Skip unparseable slice_info metadata
 
@@ -499,7 +477,6 @@ class ThreeMFParser:
             with zf.open(gcode_path) as f:
                 header = f.read(_GCODE_SCAN_BYTES).decode("utf-8", errors="ignore")
 
-            # Look for "; total layer number: XX" pattern
             match = re.search(r";\s*total\s+layer\s+number[:\s]+(\d+)", header, re.IGNORECASE)
             if match:
                 self.metadata["total_layers"] = int(match.group(1))
@@ -585,21 +562,12 @@ class ThreeMFParser:
     def _extract_print_settings(self, data: dict):
         """Extract print settings from JSON config."""
         try:
-            # Layer height - usually an array, get first value
-            if "layer_height" in data:
-                val = data["layer_height"]
+            for key in ("layer_height", "nozzle_diameter"):
+                val = data.get(key)
                 if isinstance(val, list) and val:
-                    self.metadata["layer_height"] = float(val[0])
+                    self.metadata[key] = float(val[0])
                 elif isinstance(val, (int, float, str)):
-                    self.metadata["layer_height"] = float(val)
-
-            # Nozzle diameter
-            if "nozzle_diameter" in data:
-                val = data["nozzle_diameter"]
-                if isinstance(val, list) and val:
-                    self.metadata["nozzle_diameter"] = float(val[0])
-                elif isinstance(val, (int, float, str)):
-                    self.metadata["nozzle_diameter"] = float(val)
+                    self.metadata[key] = float(val)
 
             # Bed temperature, for the plate this project is sliced for. This
             # used to look for `bed_temperature` alone, a key BambuStudio does
@@ -622,7 +590,6 @@ class ThreeMFParser:
                         self.metadata["nozzle_temperature"] = int(float(val))
                     break
 
-            # Printer model (extract and normalize)
             if "printer_model" in data:
                 from backend.app.utils.printer_models import normalize_printer_model
 
@@ -646,25 +613,7 @@ class ThreeMFParser:
 
             content = read_3dmodel_without_meshes(zf, model_path)
 
-            # Parse XML metadata elements
-            # MakerWorld adds metadata like: <metadata name="Designer">username</metadata>
-            metadata_pattern = r'<metadata\s+name="([^"]+)"[^>]*>([^<]*)</metadata>'
-            matches = re.findall(metadata_pattern, content)
-
-            # 3MF metadata values are XML-encoded — `&` becomes `&amp;`, etc.
-            # ProjectPageParser learned this the hard way: BambuStudio sometimes
-            # writes triple-encoded payloads (`&amp;amp;amp;`), so we unescape
-            # in a loop until the string stabilises. Without this, a Title like
-            # "Foo & Bar" lands in the DB as raw "Foo &amp; Bar" and React then
-            # double-escapes it on render to "Foo &amp;amp; Bar" (#1658).
-            makerworld_fields = {}
-            for name, value in matches:
-                decoded = value.strip()
-                prev = None
-                while prev != decoded:
-                    prev = decoded
-                    decoded = html.unescape(decoded)
-                makerworld_fields[name] = decoded
+            makerworld_fields = dict(_model_metadata(content))
 
             # Check for direct MakerWorld URL in content
             url_pattern = r'https?://makerworld\.com/[^\s<>"\']+/models/(\d+)'
@@ -684,7 +633,6 @@ class ThreeMFParser:
                     self.metadata["makerworld_url"] = f"https://makerworld.com/en/models/{model_id}"
                     self.metadata["makerworld_model_id"] = model_id
 
-            # Store designer info
             if "Designer" in makerworld_fields:
                 self.metadata["designer"] = makerworld_fields["Designer"]
             if "Title" in makerworld_fields:
@@ -700,7 +648,6 @@ class ThreeMFParser:
         """
         thumbnail_paths = []
 
-        # If a specific plate was printed, try that thumbnail first
         if self.plate_number:
             thumbnail_paths.append(f"Metadata/plate_{self.plate_number}.png")
 
@@ -803,7 +750,6 @@ def extract_printable_objects_from_3mf(
             # selects the plate_N.json the positions come from.
             plate_idx = _read_plate_index(plate) or 1
 
-            # Load position data from plate_N.json if we need positions
             # Build a lookup by name - use list to handle duplicate names
             bbox_by_name: dict[str, list[list]] = {}
             if include_positions:
@@ -823,7 +769,6 @@ def extract_printable_objects_from_3mf(
                     except (json.JSONDecodeError, KeyError):
                         pass  # Position data is optional; objects will lack x/y coordinates
 
-            # Extract objects from slice_info.config
             for obj in plate.findall("object"):
                 identify_id = obj.get("identify_id")
                 name = obj.get("name")
@@ -863,8 +808,6 @@ class ProjectPageParser:
 
     def parse(self, archive_id: int) -> dict:
         """Extract project page metadata and images from 3MF file."""
-        import html
-
         result = {
             "title": None,
             "description": None,
@@ -890,15 +833,9 @@ class ProjectPageParser:
 
         try:
             with zipfile.ZipFile(self.file_path, "r") as zf:
-                # Parse 3D/3dmodel.model for metadata
                 model_path = "3D/3dmodel.model"
                 if model_path in zf.namelist():
                     content = read_3dmodel_without_meshes(zf, model_path)
-
-                    # Extract metadata elements using regex
-                    # Format: <metadata name="Key">Value</metadata> or <metadata name="Key" />
-                    metadata_pattern = r'<metadata\s+name="([^"]+)"[^>]*>([^<]*)</metadata>'
-                    matches = re.findall(metadata_pattern, content)
 
                     field_mapping = {
                         "Title": "title",
@@ -920,52 +857,32 @@ class ProjectPageParser:
                         "DesignRegion": "design_region",
                     }
 
-                    for name, value in matches:
+                    for name, value in _model_metadata(content):
                         if name in field_mapping:
-                            # Decode HTML entities multiple times (content is often triple-encoded)
-                            decoded = value.strip()
-                            prev = None
-                            while prev != decoded:
-                                prev = decoded
-                                decoded = html.unescape(decoded)
-                            # Normalize non-breaking spaces to regular spaces
-                            decoded = decoded.replace("\xa0", " ")
-                            result[field_mapping[name]] = decoded if decoded else None
+                            decoded = value.replace("\xa0", " ")
+                            result[field_mapping[name]] = decoded or None
 
-                # List images in Auxiliaries folder
                 from urllib.parse import quote
 
+                image_groups = {
+                    "Auxiliaries/Model Pictures/": "model_pictures",
+                    "Auxiliaries/Profile Pictures/": "profile_pictures",
+                    "Auxiliaries/.thumbnails/": "thumbnails",
+                }
                 for name in zf.namelist():
-                    if name.startswith("Auxiliaries/Model Pictures/"):
-                        filename = name.split("/")[-1]
-                        if filename:
-                            result["model_pictures"].append(
+                    filename = name.rsplit("/", 1)[-1]
+                    if not filename:
+                        continue
+                    for prefix, group in image_groups.items():
+                        if name.startswith(prefix):
+                            result[group].append(
                                 {
                                     "name": filename,
                                     "path": name,
                                     "url": f"/api/v1/archives/{archive_id}/project-image/{quote(name, safe='')}",
                                 }
                             )
-                    elif name.startswith("Auxiliaries/Profile Pictures/"):
-                        filename = name.split("/")[-1]
-                        if filename:
-                            result["profile_pictures"].append(
-                                {
-                                    "name": filename,
-                                    "path": name,
-                                    "url": f"/api/v1/archives/{archive_id}/project-image/{quote(name, safe='')}",
-                                }
-                            )
-                    elif name.startswith("Auxiliaries/.thumbnails/"):
-                        filename = name.split("/")[-1]
-                        if filename:
-                            result["thumbnails"].append(
-                                {
-                                    "name": filename,
-                                    "path": name,
-                                    "url": f"/api/v1/archives/{archive_id}/project-image/{quote(name, safe='')}",
-                                }
-                            )
+                            break
 
         except Exception as e:
             result["_error"] = str(e)
@@ -981,7 +898,6 @@ class ProjectPageParser:
             with zipfile.ZipFile(self.file_path, "r") as zf:
                 if image_path in zf.namelist():
                     data = zf.read(image_path)
-                    # Determine content type from extension
                     ext = image_path.lower().split(".")[-1]
                     content_types = {
                         "png": "image/png",
@@ -1005,20 +921,16 @@ class ProjectPageParser:
         Returns:
             True if successful, False otherwise.
         """
-        import html
         import tempfile
 
         try:
-            # Read the 3MF file
             with zipfile.ZipFile(self.file_path, "r") as zf_read:
-                # Find and read the 3dmodel.model file
                 model_path = "3D/3dmodel.model"
                 if model_path not in zf_read.namelist():
                     return False
 
                 content = zf_read.read(model_path).decode("utf-8")
 
-                # Update metadata fields
                 field_mapping = {
                     "title": "Title",
                     "description": "Description",
@@ -1037,11 +949,9 @@ class ProjectPageParser:
                         replacement = rf"\g<1>{new_value}\g<2>"
                         content = re.sub(pattern, replacement, content)
 
-                # Write to a temporary file first
                 with tempfile.NamedTemporaryFile(delete=False, suffix=".3mf") as tmp:
                     tmp_path = Path(tmp.name)
 
-                # Create new zip with updated content
                 with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf_write:
                     for item in zf_read.namelist():
                         if item == model_path:
@@ -1049,7 +959,6 @@ class ProjectPageParser:
                         else:
                             zf_write.writestr(item, zf_read.read(item))
 
-            # Replace original file with updated one
             shutil.move(tmp_path, self.file_path)
             return True
 
@@ -1083,35 +992,47 @@ async def _null_print_log_thumbnail_paths(db: AsyncSession, archive_id: int) -> 
     )
 
 
-async def _delete_related_queue_items(db: AsyncSession, archive_id: int) -> int:
+def _copy_archive_metadata(archive: PrintArchive, metadata: dict, cost: float | None, quantity: int) -> None:
+    for field in (
+        "print_time_seconds",
+        "filament_used_grams",
+        "filament_type",
+        "filament_color",
+        "layer_height",
+        "total_layers",
+        "nozzle_diameter",
+        "bed_temperature",
+        "bed_type",
+        "nozzle_temperature",
+        "sliced_for_model",
+        "makerworld_url",
+        "designer",
+    ):
+        value = metadata.get(field)
+        if value is not None:
+            setattr(archive, field, value)
+    if cost is not None:
+        archive.cost = cost
+    archive.quantity = quantity
+
+
+async def _delete_related_queue_items(db: AsyncSession, archive_id: int) -> None:
     """Delete every queue item pointing at *archive_id* (#1734).
 
     Called from ``soft_delete_archive``. Hard-delete is covered by the
-    ``ON DELETE CASCADE`` on ``print_queue.archive_id`` — same end state
-    via the FK. Pre-#1734 this helper merely flipped pending rows to
-    ``status='cancelled'`` while leaving every other status alone and
-    leaving the rows in the DB, which surprised users who expected the
-    queue lines to disappear when their backing archive went away. Worse,
-    a Send-All archive backed N queue items (one per plate, #1733) — soft-
-    deleting that archive left N "cancelled" rows behind, none of which
-    could ever dispatch.
-
-    Now we delete unconditionally regardless of status. ``printing`` rows
+    ``ON DELETE CASCADE`` on ``print_queue.archive_id``. ``printing`` rows
     are blocked one layer up at the route (``delete_archive`` returns 409
     when a related row is mid-print) so we never delete an actively-
     running queue row out from under the dispatcher. Completed / failed
     / cancelled rows go too — they're queue history, not print history.
     PrintLogEntry rows are the authoritative print history and are
     untouched (FK ``ON DELETE SET NULL``).
-
-    Returns the number of rows removed so the caller can report it.
     """
     from sqlalchemy import delete as sa_delete
 
     from backend.app.models.print_queue import PrintQueueItem
 
-    result = await db.execute(sa_delete(PrintQueueItem).where(PrintQueueItem.archive_id == archive_id))
-    return result.rowcount or 0
+    await db.execute(sa_delete(PrintQueueItem).where(PrintQueueItem.archive_id == archive_id))
 
 
 async def _count_related_queue_items(db: AsyncSession, archive_id: int) -> tuple[int, int]:
@@ -1125,21 +1046,13 @@ async def _count_related_queue_items(db: AsyncSession, archive_id: int) -> tuple
 
     from backend.app.models.print_queue import PrintQueueItem
 
-    total = (
+    total, printing = (
         await db.execute(
-            sa_select(sa_func.count()).select_from(PrintQueueItem).where(PrintQueueItem.archive_id == archive_id)
-        )
-    ).scalar_one()
-    printing = (
-        await db.execute(
-            sa_select(sa_func.count())
+            sa_select(sa_func.count(), sa_func.count().filter(PrintQueueItem.status == "printing"))
             .select_from(PrintQueueItem)
-            .where(
-                PrintQueueItem.archive_id == archive_id,
-                PrintQueueItem.status == "printing",
-            )
+            .where(PrintQueueItem.archive_id == archive_id)
         )
-    ).scalar_one()
+    ).one()
     return int(total or 0), int(printing or 0)
 
 
@@ -1166,24 +1079,12 @@ class ArchiveService:
         """Compute SHA256 hash of a file for duplicate detection."""
         sha256 = hashlib.sha256()
         with open(file_path, "rb") as f:
-            # Read in chunks to handle large files
             for chunk in iter(lambda: f.read(8192), b""):
                 sha256.update(chunk)
         return sha256.hexdigest()
 
-    async def get_duplicate_hashes_and_names(
-        self, visible: Sequence[Any] = ()
-    ) -> tuple[set[str], set[tuple[str, str]]]:
-        """Get all content hashes and (print name, hash) pairs that appear more than once.
-
-        ``visible`` limits the count to archives the caller may see.
-
-        For hashes: returns all hashes with > 1 archive (true duplicates).
-        For name/hash pairs: returns only pairs that have > 1 archive
-                     (i.e., same file archived multiple times, not different files with same name).
-
-        Returns a tuple of (duplicate_hashes, duplicate_name_hash_pairs).
-        """
+    async def get_duplicate_hashes(self, visible: Sequence[Any] = ()) -> set[str]:
+        """Hashes shared by multiple live archives visible to the caller."""
         from sqlalchemy import func
 
         # Soft-deleted archives don't appear in the listing (#1343), so they
@@ -1191,29 +1092,12 @@ class ArchiveService:
         # group with 1 live + 4 soft-deleted would still be flagged as a
         # duplicate even though the user only sees one row.
         result = await self.db.execute(
-            select(PrintArchive.content_hash)
+            select(NotNullable(PrintArchive.content_hash))
             .where(PrintArchive.content_hash.isnot(None), PrintArchive.deleted_at.is_(None), *visible)
             .group_by(PrintArchive.content_hash)
             .having(func.count(PrintArchive.id) > 1)
         )
-        duplicate_hashes = {row[0] for row in result.all()}
-
-        # Find print names that have multiple archives with the SAME hash
-        # This avoids marking different files with the same name as duplicates
-        result = await self.db.execute(
-            select(func.lower(PrintArchive.print_name), PrintArchive.content_hash)
-            .where(
-                PrintArchive.print_name.isnot(None),
-                PrintArchive.content_hash.isnot(None),
-                PrintArchive.deleted_at.is_(None),
-                *visible,
-            )
-            .group_by(func.lower(PrintArchive.print_name), PrintArchive.content_hash)
-            .having(func.count(PrintArchive.id) > 1)
-        )
-        duplicate_name_hash_pairs = {(row[0], row[1]) for row in result.all()}
-
-        return duplicate_hashes, duplicate_name_hash_pairs
+        return {row[0] for row in result.all()}
 
     async def find_duplicates(
         self,
@@ -1289,23 +1173,22 @@ class ArchiveService:
                         )
                     )
 
-            if name_conditions:
-                conditions.append(or_(*name_conditions))
+            conditions.append(or_(*name_conditions))
 
-                result = await self.db.execute(
-                    select(PrintArchive).where(and_(*conditions)).order_by(PrintArchive.created_at.desc()).limit(10)
-                )
-                for archive in result.scalars().all():
-                    # Don't add if already in duplicates (exact match)
-                    if not any(d["id"] == archive.id for d in duplicates):
-                        duplicates.append(
-                            {
-                                "id": archive.id,
-                                "print_name": archive.print_name,
-                                "created_at": archive.created_at,
-                                "match_type": "similar",
-                            }
-                        )
+            result = await self.db.execute(
+                select(PrintArchive).where(and_(*conditions)).order_by(PrintArchive.created_at.desc()).limit(10)
+            )
+            for archive in result.scalars().all():
+                # Don't add if already in duplicates (exact match)
+                if not any(d["id"] == archive.id for d in duplicates):
+                    duplicates.append(
+                        {
+                            "id": archive.id,
+                            "print_name": archive.print_name,
+                            "created_at": archive.created_at,
+                            "match_type": "similar",
+                        }
+                    )
 
         return duplicates
 
@@ -1394,18 +1277,15 @@ class ArchiveService:
                 does a name set by hand. Status and start are the caller's: the run
                 is opened as for any print of an existing archive.
         """
-        # Verify printer exists if specified
         if printer_id is not None:
             result = await self.db.execute(select(Printer).where(Printer.id == printer_id))
             printer = result.scalar_one_or_none()
             if not printer:
                 return None
 
-        # Create archive directory structure
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         display_stem = resolve_display_stem(original_filename if original_filename else source_file.name)
         archive_name = f"{timestamp}_{display_stem}"
-        # Use "unassigned" folder for archives without a printer
         printer_folder = str(printer_id) if printer_id is not None else "unassigned"
         archive_dir = (
             settings.archive_dir / printer_folder / archive_name
@@ -1503,11 +1383,9 @@ class ArchiveService:
             # the plate sent (#1166). Without it the parser describes another.
             plate_number = plate_id
 
-        # Parse 3MF metadata
         parser = ThreeMFParser(dest_file, plate_number=plate_number)
         metadata = parser.parse()
 
-        # Save thumbnail if present
         thumbnail_path = None
         if "_thumbnail_data" in metadata:
             thumb_file = archive_dir / f"thumbnail{metadata['_thumbnail_ext']}"
@@ -1516,7 +1394,6 @@ class ArchiveService:
             del metadata["_thumbnail_data"]
             del metadata["_thumbnail_ext"]
 
-        # Merge with print data from MQTT
         if print_data:
             metadata["_print_data"] = print_data
 
@@ -1539,7 +1416,6 @@ class ArchiveService:
                 "printer_id": slicer_ams_mapping_printer_id,
             }
 
-        # Determine status and timestamps
         status = print_data.get("status", "completed") if print_data else "archived"
         started_at = (started_at or datetime.now(timezone.utc)) if status == "printing" else None
         completed_at = datetime.now(timezone.utc) if status in ("completed", "failed", "archived") else None
@@ -1554,18 +1430,19 @@ class ArchiveService:
             quantity = len(printable_objects)
             logger.debug("Auto-detected %s parts from 3MF printable objects", quantity)
 
-        # Recovery of an existing fallback row: assign the freshly-parsed values
-        # onto it rather than adding a second archive for the same print (#2957).
+        # Clean before falling back so a whitespace-only embedded title uses the file name (#2832).
+        print_name = (
+            clean_display_name(display_stem)
+            if prefer_filename_for_name
+            else clean_display_name(metadata.get("print_name")) or clean_display_name(display_stem)
+        )
+
         if replacing is not None:
             return await self._take_replacement_file(
                 replacing,
                 dest_file=dest_file,
                 filename=original_filename or source_file.name,
-                print_name=(
-                    clean_display_name(display_stem)
-                    if prefer_filename_for_name
-                    else (clean_display_name(metadata.get("print_name")) or clean_display_name(display_stem))
-                ),
+                print_name=print_name,
                 content_hash=content_hash,
                 gcode_hash=gcode_hash,
                 thumbnail_path=thumbnail_path,
@@ -1600,36 +1477,12 @@ class ArchiveService:
             existing.content_hash = content_hash
             existing.gcode_hash = gcode_hash
             existing.thumbnail_path = thumbnail_path
-            existing.print_name = (
-                clean_display_name(display_stem)
-                if prefer_filename_for_name
-                else (clean_display_name(metadata.get("print_name")) or clean_display_name(display_stem))
-            )
+            existing.print_name = print_name
             # Only overwrite what the 3MF actually knows. A fallback archive
             # recovered mid-print has a real print_time_seconds from MQTT and a
             # filament type/colour from the AMS; a 3MF that omits a field must
             # not blank them back out.
-            for field in (
-                "print_time_seconds",
-                "filament_used_grams",
-                "filament_type",
-                "filament_color",
-                "layer_height",
-                "total_layers",
-                "nozzle_diameter",
-                "bed_temperature",
-                "bed_type",
-                "nozzle_temperature",
-                "sliced_for_model",
-                "makerworld_url",
-                "designer",
-            ):
-                value = metadata.get(field)
-                if value is not None:
-                    setattr(existing, field, value)
-            if cost is not None:
-                existing.cost = cost
-            existing.quantity = quantity
+            _copy_archive_metadata(existing, metadata, cost, quantity)
             existing.extra_data = merged
             if plate_id is not None:
                 existing.plate_id = plate_id
@@ -1642,7 +1495,6 @@ class ArchiveService:
             await self.db.refresh(existing)
             return existing
 
-        # Create archive record
         archive = PrintArchive(
             printer_id=printer_id,
             filename=original_filename or source_file.name,
@@ -1651,17 +1503,7 @@ class ArchiveService:
             content_hash=content_hash,
             gcode_hash=gcode_hash,
             thumbnail_path=thumbnail_path,
-            # clean_display_name because the 3MF's own metadata reaches this
-            # verbatim, and a control character in it renders nowhere and
-            # truncates somewhere (#2832). The schema does the same for names
-            # arriving over the API. Cleaned before the fallback rather than
-            # after it, so an embedded name that is only whitespace still falls
-            # through to the filename instead of leaving the archive nameless.
-            print_name=(
-                clean_display_name(display_stem)
-                if prefer_filename_for_name
-                else (clean_display_name(metadata.get("print_name")) or clean_display_name(display_stem))
-            ),
+            print_name=print_name,
             print_time_seconds=metadata.get("print_time_seconds"),
             filament_used_grams=metadata.get("filament_used_grams"),
             filament_type=metadata.get("filament_type"),
@@ -1750,27 +1592,7 @@ class ArchiveService:
         if thumbnail_path is not None:
             archive.thumbnail_path = thumbnail_path
         # The same G-code, so what the new 3MF leaves out the old one said.
-        for field in (
-            "print_time_seconds",
-            "filament_used_grams",
-            "filament_type",
-            "filament_color",
-            "layer_height",
-            "total_layers",
-            "nozzle_diameter",
-            "bed_temperature",
-            "bed_type",
-            "nozzle_temperature",
-            "sliced_for_model",
-            "makerworld_url",
-            "designer",
-        ):
-            value = metadata.get(field)
-            if value is not None:
-                setattr(archive, field, value)
-        if cost is not None:
-            archive.cost = cost
-        archive.quantity = quantity
+        _copy_archive_metadata(archive, metadata, cost, quantity)
         # The new file's description. Of what is not the file's, only the saved
         # AMS pick is the archive's (a pause warning is its last run's).
         extra = dict(metadata)
@@ -2097,8 +1919,6 @@ class ArchiveService:
         one it shows, its newest. Without one (attached by hand) it is the
         archive's and its newest run's.
         """
-        import asyncio
-
         from backend.app.services.print_log import drop_earlier_plate_videos, is_newest_run, newest_run, run_of
 
         archive = await self.get_archive(archive_id)
@@ -2175,12 +1995,8 @@ class ArchiveService:
 
         # For non-MP4 videos (e.g. AVI from P1S), kick off background conversion
         if not filename.lower().endswith(".mp4"):
-            from backend.app.services import archive_work
-
-            # Held from the spawn, not from when the task first runs: a merge
-            # in between would move the video out from under it.
             spawn_background_task(
-                archive_work.held_while(archive_id, _convert_held_timelapse(archive_id, timelapse_file)),
+                _convert_timelapse_to_mp4(archive_id, timelapse_file),
                 name=f"timelapse-convert-{archive_id}",
             )
 
@@ -2222,27 +2038,18 @@ async def _announce_timelapse(archive_id: int, *, attached: bool) -> None:
         logger.debug("Could not announce the timelapse of archive %s", archive_id, exc_info=True)
 
 
-async def _convert_timelapse_to_mp4(archive_id: int, source_path: Path) -> None:
-    """Background task: convert non-MP4 timelapse (e.g. AVI from P1S) to MP4.
-
-    Runs with low CPU priority (-threads 1, nice) so it doesn't starve
-    other processes on resource-constrained devices like Raspberry Pi. Holds
-    the archive meanwhile (archive_work): a merge would move the video out
-    from under it.
-    """
+def _convert_timelapse_to_mp4(archive_id: int, source_path: Path) -> Coroutine[Any, Any, None]:
+    # Acquire the hold before scheduling. A merge could move the video
+    # between spawning the task and its first step.
     from backend.app.services import archive_work
 
-    await archive_work.held_while(archive_id, _convert_held_timelapse(archive_id, source_path))
+    return archive_work.held_while(archive_id, _convert_held_timelapse(archive_id, source_path))
 
 
 async def _convert_held_timelapse(archive_id: int, source_path: Path) -> None:
-    """``_convert_timelapse_to_mp4``'s conversion."""
-    import asyncio
-
+    """Convert with low CPU priority to leave resources for printer monitoring."""
     from backend.app.core.database import async_session
     from backend.app.services.camera import get_ffmpeg_path
-
-    logger = logging.getLogger(__name__)
 
     ffmpeg = get_ffmpeg_path()
     if not ffmpeg:
@@ -2304,9 +2111,7 @@ async def _convert_held_timelapse(archive_id: int, source_path: Path) -> None:
                 mp4_path.unlink()
             return
 
-        # Update DB path to the new MP4 file
         async with async_session() as db:
-            from backend.app.models.archive import PrintArchive
             from backend.app.services.print_log import runs_with_timelapse
 
             result = await db.execute(select(PrintArchive).where(PrintArchive.id == archive_id))
@@ -2330,7 +2135,6 @@ async def _convert_held_timelapse(archive_id: int, source_path: Path) -> None:
             await db.commit()
         await _announce_timelapse(archive_id, attached=True)
 
-        # Remove original non-MP4 file
         if source_path.exists():
             source_path.unlink()
 

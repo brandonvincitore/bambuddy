@@ -6,7 +6,6 @@ import pytest
 from httpx import AsyncClient
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_channel_toggle_saves_on_create_and_update(async_client: AsyncClient):
     data = {
@@ -28,7 +27,6 @@ async def test_channel_toggle_saves_on_create_and_update(async_client: AsyncClie
     assert next(p for p in listed.json() if p["id"] == provider_id)["on_print_pause_upcoming"] is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_channel_toggle_off_by_default(async_client: AsyncClient):
     data = {"name": "Plain", "provider_type": "ntfy", "config": {"server": "https://ntfy.sh", "topic": "t"}}
@@ -36,7 +34,6 @@ async def test_channel_toggle_off_by_default(async_client: AsyncClient):
     assert created.json()["on_print_pause_upcoming"] is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_heads_up_minutes_setting(async_client: AsyncClient):
     assert (await async_client.get("/api/v1/settings")).json()["pause_warning_minutes"] == 5
@@ -49,7 +46,6 @@ async def test_heads_up_minutes_setting(async_client: AsyncClient):
         assert (await async_client.patch("/api/v1/settings", json={"pause_warning_minutes": bad})).status_code == 422
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_heads_up_reads_the_saved_setting(async_client: AsyncClient, db_session):
     from backend.app.services.pause_eta import warning_minutes
@@ -58,7 +54,6 @@ async def test_heads_up_reads_the_saved_setting(async_client: AsyncClient, db_se
     assert await warning_minutes(db_session) == 20
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_status_reports_the_next_pause(async_client: AsyncClient, printer_factory):
     from backend.app.services.bambu_mqtt import PrinterState
@@ -81,7 +76,6 @@ async def test_status_reports_the_next_pause(async_client: AsyncClient, printer_
     assert response.json()["next_pause"] == {"layer": 3, "minutes": 32}
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_unparseable_stored_value_reads_back_as_the_default(async_client: AsyncClient, db_session):
     from backend.app.models.settings import Settings

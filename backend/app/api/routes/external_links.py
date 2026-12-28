@@ -34,7 +34,6 @@ from backend.app.schemas.external_link import (
 )
 from backend.app.utils.local_time import utcnow_naive
 
-# Directory for storing custom icons
 ICONS_DIR = app_settings.base_dir / "icons"
 ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico"}
 
@@ -59,6 +58,15 @@ def _same_place(url: str) -> tuple[str, str, int | None, str]:
     except ValueError:
         port = None
     return scheme, (parts.hostname or "").lower(), port, parts.path.rstrip("/")
+
+
+async def _get_link_or_404(db: AsyncSession, link_id: int) -> ExternalLink:
+    result = await db.execute(select(ExternalLink).where(ExternalLink.id == link_id))
+    link = result.scalar_one_or_none()
+
+    if not link:
+        raise HTTPException(status_code=404, detail="External link not found")
+    return link
 
 
 @router.get("/", response_model=list[ExternalLinkResponse])
@@ -152,11 +160,7 @@ async def get_external_link(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.EXTERNAL_LINKS_READ),
 ):
     """Get a specific external link."""
-    result = await db.execute(select(ExternalLink).where(ExternalLink.id == link_id))
-    link = result.scalar_one_or_none()
-
-    if not link:
-        raise HTTPException(status_code=404, detail="External link not found")
+    link = await _get_link_or_404(db, link_id)
 
     return link
 
@@ -169,13 +173,8 @@ async def update_external_link(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.EXTERNAL_LINKS_UPDATE),
 ):
     """Update an external link."""
-    result = await db.execute(select(ExternalLink).where(ExternalLink.id == link_id))
-    link = result.scalar_one_or_none()
+    link = await _get_link_or_404(db, link_id)
 
-    if not link:
-        raise HTTPException(status_code=404, detail="External link not found")
-
-    # Update only provided fields
     update_dict = update_data.model_dump(exclude_unset=True)
     for key, value in update_dict.items():
         setattr(link, key, value)
@@ -195,11 +194,7 @@ async def delete_external_link(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.EXTERNAL_LINKS_DELETE),
 ):
     """Delete an external link."""
-    result = await db.execute(select(ExternalLink).where(ExternalLink.id == link_id))
-    link = result.scalar_one_or_none()
-
-    if not link:
-        raise HTTPException(status_code=404, detail="External link not found")
+    link = await _get_link_or_404(db, link_id)
 
     name = link.name
     await db.delete(link)
@@ -217,7 +212,6 @@ async def reorder_external_links(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.EXTERNAL_LINKS_UPDATE),
 ):
     """Update the sort order of external links."""
-    # Update sort_order for each link based on position in the list
     for index, link_id in enumerate(reorder_data.ids):
         result = await db.execute(select(ExternalLink).where(ExternalLink.id == link_id))
         link = result.scalar_one_or_none()
@@ -226,7 +220,6 @@ async def reorder_external_links(
 
     await db.commit()
 
-    # Return updated list
     result = await db.execute(select(ExternalLink).order_by(ExternalLink.sort_order, ExternalLink.id))
     links = result.scalars().all()
 
@@ -243,13 +236,8 @@ async def upload_icon(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.EXTERNAL_LINKS_UPDATE),
 ):
     """Upload a custom icon for an external link."""
-    result = await db.execute(select(ExternalLink).where(ExternalLink.id == link_id))
-    link = result.scalar_one_or_none()
+    link = await _get_link_or_404(db, link_id)
 
-    if not link:
-        raise HTTPException(status_code=404, detail="External link not found")
-
-    # Validate file extension
     if not file.filename:
         raise HTTPException(status_code=400, detail="No filename provided")
 
@@ -260,22 +248,18 @@ async def upload_icon(
     # Create icons directory if it doesn't exist
     ICONS_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Delete old custom icon if exists
     if link.custom_icon:
         old_path = ICONS_DIR / link.custom_icon
         if old_path.exists():
             old_path.unlink()
 
-    # Generate unique filename
     filename = f"{uuid.uuid4().hex}{ext}"
     filepath = ICONS_DIR / filename
 
-    # Save file
     content = await file.read()
     with open(filepath, "wb") as f:
         f.write(content)
 
-    # Update link
     link.custom_icon = filename
     await db.commit()
     await db.refresh(link)
@@ -292,11 +276,7 @@ async def delete_icon(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.EXTERNAL_LINKS_UPDATE),
 ):
     """Delete the custom icon for an external link."""
-    result = await db.execute(select(ExternalLink).where(ExternalLink.id == link_id))
-    link = result.scalar_one_or_none()
-
-    if not link:
-        raise HTTPException(status_code=404, detail="External link not found")
+    link = await _get_link_or_404(db, link_id)
 
     if link.custom_icon:
         filepath = ICONS_DIR / link.custom_icon
@@ -323,11 +303,7 @@ async def get_icon(
     Previously it took the camera-stream token, so a sidebar icon was visible
     only to users who could also watch the printer camera (#3025).
     """
-    result = await db.execute(select(ExternalLink).where(ExternalLink.id == link_id))
-    link = result.scalar_one_or_none()
-
-    if not link:
-        raise HTTPException(status_code=404, detail="External link not found")
+    link = await _get_link_or_404(db, link_id)
 
     if not link.custom_icon:
         raise HTTPException(status_code=404, detail="No custom icon set")

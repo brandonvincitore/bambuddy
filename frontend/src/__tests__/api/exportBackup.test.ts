@@ -6,16 +6,10 @@
  * the body is the ZIP.
  */
 
-import { describe, it, expect, beforeAll, afterEach, afterAll } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { http, HttpResponse } from 'msw';
-import { setupServer } from 'msw/node';
+import { server } from '../mocks/server';
 import { api, ApiError } from '../../api/client';
-
-const server = setupServer();
-
-beforeAll(() => server.listen({ onUnhandledRequest: 'bypass' }));
-afterEach(() => server.resetHandlers());
-afterAll(() => server.close());
 
 const zip = (headers: Record<string, string> = {}) =>
   new HttpResponse('PK', {

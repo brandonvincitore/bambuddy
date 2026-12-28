@@ -7,21 +7,9 @@
  * crash hit inventory search and the write-tag New Spool fields alike.
  */
 
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { describe, it, expect } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { VirtualKeyboard } from '../../components/VirtualKeyboard';
-
-// focusin schedules a 100ms scrollIntoView on the focused input; jsdom doesn't
-// implement it, so stub it or the deferred call throws an unhandled error after
-// the test completes.
-beforeEach(() => {
-  Element.prototype.scrollIntoView = vi.fn();
-});
-
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-});
 
 describe('VirtualKeyboard (#2616)', () => {
   it('renders the keyboard when a text input is focused (no invalid-element-type crash)', () => {

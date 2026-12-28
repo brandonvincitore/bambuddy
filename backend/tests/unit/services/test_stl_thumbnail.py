@@ -20,17 +20,6 @@ def _check_trimesh_available():
 class TestStlThumbnailService:
     """Tests for STL thumbnail generation service."""
 
-    def test_generate_stl_thumbnail_imports_available(self):
-        """Test that required imports are available."""
-        try:
-            import matplotlib
-            import trimesh
-
-            assert trimesh is not None
-            assert matplotlib is not None
-        except ImportError as e:
-            pytest.skip(f"Required dependencies not installed: {e}")
-
     def test_generate_stl_thumbnail_returns_none_on_missing_deps(self):
         """Test graceful degradation when dependencies are missing."""
         from backend.app.services.stl_thumbnail import generate_stl_thumbnail
@@ -422,12 +411,9 @@ class TestStlThumbnailConstants:
         from backend.app.services.stl_thumbnail import MIN_USABLE_STL_BYTES
 
         assert MIN_USABLE_STL_BYTES == 200
-        # Verify it sits between "smaller than smallest real STL" and
-        # "common stub size" — the 24-byte ``solid test\nendsolid test``
-        # stubs that triggered the warning storm.
-        assert MIN_USABLE_STL_BYTES > 134  # smallest binary STL with one triangle
-        assert MIN_USABLE_STL_BYTES > 150  # smallest ASCII STL with one triangle
-        assert MIN_USABLE_STL_BYTES > 24  # the ZIP-stub case in the bug report
+        # This floor is above the smallest one-triangle binary and ASCII STLs
+        # (134 and 150 bytes), and rejects the 24-byte ``solid test\nendsolid test``
+        # ZIP stub that triggered repeated warnings.
 
     def test_font_manager_logger_demoted_to_warning(self):
         """matplotlib.font_manager's per-font INFO scan is demoted at module
@@ -448,10 +434,6 @@ class TestStlThumbnailConstants:
 
         # Ensure we start with no value so the helper actually runs.
         monkeypatch.delenv("MPLCONFIGDIR", raising=False)
-        monkeypatch.setattr(
-            "backend.app.services.stl_thumbnail.Path",
-            __import__("pathlib").Path,
-        )
 
         # Stub settings.base_dir to point inside tmp_path.
         from backend.app.core import config as core_config
@@ -483,8 +465,6 @@ class TestStlThumbnailConstants:
         ZIP. Per-file content observations stay observable in debug logs
         but don't spam production journals."""
         import logging
-        import tempfile
-        from pathlib import Path
 
         from backend.app.services.stl_thumbnail import generate_stl_thumbnail
 

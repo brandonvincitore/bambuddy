@@ -51,8 +51,37 @@ async def _run_ams_change(printer_id: int, ams_data: list):
         await on_ams_change(printer_id, ams_data)
 
 
+async def _assignments_after_ams_change(db_session, printer_factory, *, spoolman_enabled):
+    printer = await printer_factory(name="P1S")
+    spool = Spool(material="PLA", rgba="FF0000FF")
+    db_session.add(spool)
+    await db_session.flush()
+    db_session.add(Settings(key="spoolman_enabled", value=spoolman_enabled))
+    db_session.add(
+        SpoolAssignment(
+            spool_id=spool.id,
+            printer_id=printer.id,
+            ams_id=0,
+            tray_id=0,
+            fingerprint_color="FF0000FF",
+            fingerprint_type="PLA",
+        )
+    )
+    await db_session.commit()
+
+    await _run_ams_change(
+        printer.id,
+        [{"id": 0, "tray": [{"id": 0, "tray_type": "PETG", "tray_color": "00FF00FF", "state": 11}]}],
+    )
+
+    return (
+        (await db_session.execute(select(SpoolAssignment).where(SpoolAssignment.printer_id == printer.id)))
+        .scalars()
+        .all()
+    )
+
+
 class TestAutoUnlinkRespectsTheActiveMode:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spoolman_mode_does_not_unlink_built_in_assignments(
         self, async_client: AsyncClient, printer_factory, db_session: AsyncSession
@@ -61,66 +90,13 @@ class TestAutoUnlinkRespectsTheActiveMode:
         every measure. In built-in mode that is a genuine unlink. In Spoolman
         mode these rows are the user's preserved configuration, waiting for
         them to switch back, and nothing here is entitled to delete them."""
-        printer = await printer_factory(name="P1S")
-        spool = Spool(material="PLA", rgba="FF0000FF")
-        db_session.add(spool)
-        await db_session.flush()
-        db_session.add(Settings(key="spoolman_enabled", value="true"))
-        db_session.add(
-            SpoolAssignment(
-                spool_id=spool.id,
-                printer_id=printer.id,
-                ams_id=0,
-                tray_id=0,
-                fingerprint_color="FF0000FF",
-                fingerprint_type="PLA",
-            )
-        )
-        await db_session.commit()
-
-        await _run_ams_change(
-            printer.id,
-            [{"id": 0, "tray": [{"id": 0, "tray_type": "PETG", "tray_color": "00FF00FF", "state": 11}]}],
-        )
-
-        rows = (
-            (await db_session.execute(select(SpoolAssignment).where(SpoolAssignment.printer_id == printer.id)))
-            .scalars()
-            .all()
-        )
+        rows = await _assignments_after_ams_change(db_session, printer_factory, spoolman_enabled="true")
         assert len(rows) == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_built_in_mode_still_unlinks_a_stale_assignment(
         self, async_client: AsyncClient, printer_factory, db_session: AsyncSession
     ):
         """The guard must not switch the feature off for the mode that owns it."""
-        printer = await printer_factory(name="P1S")
-        spool = Spool(material="PLA", rgba="FF0000FF")
-        db_session.add(spool)
-        await db_session.flush()
-        db_session.add(Settings(key="spoolman_enabled", value="false"))
-        db_session.add(
-            SpoolAssignment(
-                spool_id=spool.id,
-                printer_id=printer.id,
-                ams_id=0,
-                tray_id=0,
-                fingerprint_color="FF0000FF",
-                fingerprint_type="PLA",
-            )
-        )
-        await db_session.commit()
-
-        await _run_ams_change(
-            printer.id,
-            [{"id": 0, "tray": [{"id": 0, "tray_type": "PETG", "tray_color": "00FF00FF", "state": 11}]}],
-        )
-
-        rows = (
-            (await db_session.execute(select(SpoolAssignment).where(SpoolAssignment.printer_id == printer.id)))
-            .scalars()
-            .all()
-        )
+        rows = await _assignments_after_ams_change(db_session, printer_factory, spoolman_enabled="false")
         assert rows == []

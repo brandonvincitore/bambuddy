@@ -15,6 +15,7 @@ from sqlalchemy import select
 from backend.app.models.archive import PrintArchive
 from backend.app.models.finance import BudgetReservation, CostCenter, WalletTransaction
 from backend.app.models.print_queue import PrintQueueItem
+from backend.app.models.user import User
 from backend.app.services.finance_billing import apply_print_charge_for_archive
 from backend.tests.unit.services.test_finance_service_billing import enable_billing
 
@@ -67,11 +68,11 @@ async def _orphaned_print(db_session, *, cost_center: bool):
     return archive, item, reservation, center
 
 
-async def _charge(db_session, archive, item, center):
+async def _charge(db_session, archive, item, center, *, charged_user_id=None):
     return await apply_print_charge_for_archive(
         db_session,
         archive.id,
-        charged_user_id=None,
+        charged_user_id=charged_user_id,
         cost_center_id=center.id if center else None,
         print_queue_id=item.id,
         print_run_id="run-of-a-deleted-user",
@@ -123,12 +124,10 @@ async def test_the_same_run_is_not_charged_twice(db_session):
 async def test_a_private_cost_centre_of_a_deleted_user_is_charged(db_session):
     """With billing on a "personal" print goes through the user's own private
     cost centre, which stays after the user (its owner set to none)."""
-    from backend.app.models.finance import CostCenter
 
     archive, item, reservation, center = await _orphaned_print(db_session, cost_center=True)
-    private = await db_session.get(CostCenter, center.id)
-    private.is_private = True
-    private.owner_user_id = None
+    center.is_private = True
+    center.owner_user_id = None
     await db_session.commit()
 
     assert await _charge(db_session, archive, item, center) is True
@@ -144,7 +143,6 @@ async def test_deleting_a_user_with_their_items_releases_their_reservations(asyn
     """Their archives and queue items are deleted, so no completion can settle
     the reservations (it finds no archive): they held budget for good, and the
     cost centre could not be deleted."""
-    from backend.app.models.user import User
 
     user = User(username="leaver", password_hash="x", role="user")
     db_session.add(user)
@@ -168,7 +166,6 @@ async def test_deleting_a_user_with_their_items_releases_their_reservations(asyn
 async def test_a_reprint_by_a_deleted_user_is_not_put_on_the_archives_owner(db_session):
     """A queue print's user is the one who queued it. A reprint reuses the
     source archive, whose creator is someone else: that owner did not print it."""
-    from backend.app.models.user import User
 
     owner = User(username="archive_owner", password_hash="x", role="user")
     db_session.add(owner)
@@ -188,7 +185,6 @@ async def test_deleting_a_user_with_their_items_keeps_a_print_still_running(asyn
     """A running reprint of another user's archive: its queue row went, and the
     completion then charged the archive's owner, who never printed it. Running,
     it is detached (no user) instead, and billed to its cost centre as such."""
-    from backend.app.models.user import User
 
     owner = User(username="archive_owner", password_hash="x", role="user")
     leaver = User(username="leaver", password_hash="x", role="user")
@@ -221,7 +217,6 @@ async def test_deleting_a_user_with_their_items_keeps_a_print_still_running(asyn
 async def test_deleting_a_user_with_their_items_keeps_their_own_archive_still_printing(async_client, db_session):
     """Their own archive of a running print: deleted, the completion found no
     archive and the print went unbilled. Detached, it is billed as "No user"."""
-    from backend.app.models.user import User
 
     leaver = User(username="leaver", password_hash="x", role="user")
     db_session.add(leaver)
@@ -262,7 +257,6 @@ async def test_deleting_a_user_with_their_items_keeps_their_archive_another_user
     """Another user's reprint of their archive, dispatched (queue row printing)
     before the printer's start marked the archive printing: deleted, the archive
     took that user's queue row with it and their print was never billed."""
-    from backend.app.models.user import User
 
     leaver = User(username="leaver", password_hash="x", role="user")
     printer_user = User(username="reprinter", password_hash="x", role="user")
@@ -296,17 +290,7 @@ async def test_a_billing_user_deleted_just_before_the_charge_counts_as_none(db_s
     reservation_id = reservation.id
     gone_user_id = 987654  # no such user any more
 
-    assert (
-        await apply_print_charge_for_archive(
-            db_session,
-            archive.id,
-            charged_user_id=gone_user_id,
-            cost_center_id=center.id,
-            print_queue_id=item.id,
-            print_run_id="run-of-a-deleted-user",
-        )
-        is True
-    )
+    assert await _charge(db_session, archive, item, center, charged_user_id=gone_user_id) is True
     await db_session.commit()
 
     (charge,) = await _charges(db_session)

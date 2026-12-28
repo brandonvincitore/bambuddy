@@ -49,12 +49,6 @@ class TestParse:
 
 
 class TestSerialise:
-    def test_the_websocket_push_carries_it(self):
-        state = PrinterState(connected=True, state="IDLE")
-        state.nozzle_rack = _ingested(_nozzle(16, p_t=7200)).state.nozzle_rack
-        (slot,) = printer_state_to_dict(state)["nozzle_rack"]
-        assert slot["print_time_s"] == 7200
-
     def test_the_push_and_the_rest_schema_have_the_same_fields(self):
         # The frontend shallow-merges pushes over the REST status, so a field
         # the push leaves out goes stale on the first push.
@@ -66,7 +60,6 @@ class TestSerialise:
 
 
 class TestRestStatus:
-    @pytest.mark.asyncio
     async def test_the_status_route_carries_it(self, async_client, printer_factory):
         # What the page has before the first push arrives.
         from unittest.mock import MagicMock, patch

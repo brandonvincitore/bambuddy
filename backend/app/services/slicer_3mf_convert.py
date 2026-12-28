@@ -1,15 +1,7 @@
 """Per-slice 3MF input normalisation for the slicer pipeline.
 
-This module currently exposes one helper, :func:`substitute_unused_plate_filaments`,
-which rewrites the user's filament list so unused-slot entries don't trip
-BambuStudio's loaded-filament temperature validator. The original goal of
-this module — a two-pass cross-nozzle-class config-splice (#1493) — was
-replaced by a simpler approach: forwarding the sidecar's existing
-``--arrange`` flag (see ``slicer_api.SlicerApiService.slice_with_profiles``
-and ``_run_slicer_with_fallback`` in ``api/routes/library.py``). BambuStudio
-itself reconciles the embedded ``project_settings.config`` against the
-target printer when ``--arrange`` is on, so Bambuddy never has to reproduce
-that schema logic locally.
+Helpers inspect plate and filament metadata, rewrite per-plate filament
+mappings and unused-slot presets, and merge separately sliced plate outputs.
 """
 
 from __future__ import annotations
@@ -300,7 +292,6 @@ def merge_plate_3mfs(
 
     base_num, base_bytes = ordered[0]
     out_buf = BytesIO()
-    base_zip_names: set[str] = set()
     with (
         zipfile.ZipFile(BytesIO(repair_3mf_model_settings(base_bytes)), "r") as base_zf,
         zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as out_zf,
@@ -314,12 +305,8 @@ def merge_plate_3mfs(
             key=lambda name: int(name.removeprefix("Metadata/plate_").removesuffix(".gcode")),
         )
 
-        # Pass 1: emit base entries, with the files every plate writes its
-        # own part of merged. Track which per-plate-N thumbnails the base
-        # actually had so the fallback pass below can fill in the ones
-        # that are missing.
+        # Pass 1: preserve base entries, replacing the merged metadata.
         for item in base_zf.infolist():
-            base_zip_names.add(item.filename)
             payload = base_zf.read(item.filename)
             if item.filename == _SLICE_INFO_PATH:
                 payload = combined_slice_info
@@ -336,9 +323,9 @@ def merge_plate_3mfs(
         # Source-thumbnail fallback for the base plate when the slicer
         # didn't write its own preview.
         for name, payload in _source_thumbnail_fallback(base_num).items():
-            if name not in base_zip_names:
+            if name not in base_names:
                 out_zf.writestr(name, payload)
-                base_zip_names.add(name)
+                base_names.add(name)
 
         # Pass 2: overlay per-plate artifacts from the other plates'
         # 3MFs, falling back to the source for any plate-N thumbnails
@@ -347,7 +334,7 @@ def merge_plate_3mfs(
             for name, payload in artifacts.items():
                 out_zf.writestr(name, payload)
             for name, payload in _source_thumbnail_fallback(plate_num).items():
-                if name not in artifacts and name not in base_zip_names:
+                if name not in artifacts and name not in base_names:
                     out_zf.writestr(name, payload)
 
     return out_buf.getvalue()
@@ -499,8 +486,6 @@ def plate_used_slots(
     """
     if plate_id is None or plate_id < 1:
         return None
-    # Local import keeps the bytes->ZipFile boundary in this module and
-    # avoids dragging zipfile into every caller.
     from backend.app.utils.mixed_filaments import project_mixed_filaments, with_mix_components
     from backend.app.utils.threemf_tools import (
         extract_plate_extruder_set_from_3mf,
@@ -572,14 +557,6 @@ def substitute_unused_plate_filaments(
       empty set — treat as "every slot is used", same fallback the
       SliceModal uses),
     - ``items`` has fewer than 2 entries (nothing to substitute).
-
-    The ``0`` guard is load-bearing rather than cosmetic. Plate ids are
-    1-indexed, so the geometry lookup for plate 0 matches nothing — but
-    the support-filament slots unioned in below come from the project
-    config and carry no plate scope at all. Without the guard a slice-all
-    of a project with a dedicated support slot would see ``used`` as just
-    that one slot, anchor on it, and rewrite every colour in the project
-    to the support material (#2711).
     """
     if len(items) < 2:
         return items

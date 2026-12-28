@@ -1,25 +1,9 @@
-/**
- * Tests for AmsUnitCard component:
- * - Renders slot circles for a 4-slot AMS
- * - Shows slot labels (1, 2, 3, 4)
- * - Shows fill level bars
- */
 
 import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { AmsUnitCard } from '../../../components/spoolbuddy/AmsUnitCard';
 import type { AMSUnit, AMSTray } from '../../../api/client';
-
-vi.mock('../../../utils/amsHelpers', async (importOriginal) => ({
-  // Keep the real getEmptySlotKind: the "Empty" vs "?" cases below test it.
-  ...(await importOriginal<typeof import('../../../utils/amsHelpers')>()),
-  getFillBarColor: (fill: number) => {
-    if (fill > 50) return '#00ae42';
-    if (fill >= 15) return '#f59e0b';
-    return '#ef4444';
-  },
-}));
 
 function makeTray(overrides: Partial<AMSTray> = {}): AMSTray {
   return {
@@ -70,12 +54,10 @@ describe('AmsUnitCard', () => {
     const { container } = render(
       <AmsUnitCard unit={makeUnit()} activeSlot={null} />
     );
-    // 4 slot numbers should be visible (1, 2, 3, 4)
     expect(screen.getByText('1')).toBeDefined();
     expect(screen.getByText('2')).toBeDefined();
     expect(screen.getByText('3')).toBeDefined();
     expect(screen.getByText('4')).toBeDefined();
-    // grid-cols-4 class should be present
     const grid = container.querySelector('.grid-cols-4');
     expect(grid).not.toBeNull();
   });
@@ -139,9 +121,7 @@ describe('AmsUnitCard', () => {
     const { container } = render(
       <AmsUnitCard unit={makeUnit()} activeSlot={null} />
     );
-    // Look for fill bar elements (they have style width set to fill%)
     const fillBars = container.querySelectorAll('.h-full.rounded-full.transition-all');
-    // 3 populated slots should have fill bars (slot 4 is empty)
     expect(fillBars.length).toBe(3);
   });
 

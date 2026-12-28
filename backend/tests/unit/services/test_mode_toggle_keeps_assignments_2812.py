@@ -31,9 +31,6 @@ class _Result:
     def scalars(self):
         return self
 
-    def first(self):
-        return self._value
-
     def all(self):
         return [self._value] if self._value is not None else []
 
@@ -60,7 +57,6 @@ class TestKProfileIgnoresTheInactiveModesTable:
     binding -- the symptom #1556 reported from the other direction.
     """
 
-    @pytest.mark.asyncio
     async def test_spoolman_mode_does_not_read_the_built_in_table(self):
         session = _TableRoutingSession(
             {
@@ -82,7 +78,6 @@ class TestKProfileIgnoresTheInactiveModesTable:
         assert result is None
         assert "SpoolAssignment" not in session.queried
 
-    @pytest.mark.asyncio
     async def test_built_in_mode_does_not_read_the_spoolman_table(self):
         session = _TableRoutingSession(
             {
@@ -151,13 +146,11 @@ class TestCostEstimateIgnoresTheInactiveModesTable:
                 printer_id=1,
             )
 
-    @pytest.mark.asyncio
     async def test_spoolman_mode_does_not_price_from_built_in_spools(self):
         # 100 g at the 25/kg default. The AsyncMock would raise if the
         # built-in assignment table were queried.
         assert await self._estimate(spoolman_mode=True) == pytest.approx(2.5)
 
-    @pytest.mark.asyncio
     async def test_built_in_mode_still_reads_its_own_table(self):
         """The guard must not switch the built-in path off as well."""
         with pytest.raises(AssertionError, match="must not be queried"):
@@ -177,7 +170,6 @@ class TestCompletionNotifiesTheLostDebit:
     correct to stay quiet, because at that moment the assignments existed.
     """
 
-    @pytest.mark.asyncio
     async def test_a_skipped_debit_notifies_at_completion(self):
         from backend.app.services.spool_assignment_notifications import (
             notify_missing_spool_assignments_on_print_complete,
@@ -208,7 +200,6 @@ class TestCompletionNotifiesTheLostDebit:
         assert mock_ws.await_args.kwargs["missing_slots"] == [{"slot": "A3", "profile": "Unknown", "color": "Unknown"}]
         mock_notify.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_a_print_that_debited_everything_stays_quiet(self):
         from backend.app.services.spool_assignment_notifications import (
             notify_missing_spool_assignments_on_print_complete,
@@ -225,7 +216,6 @@ class TestCompletionNotifiesTheLostDebit:
 
         mock_ws.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_failure_here_never_fails_the_completed_print(self):
         """The print is already done and its spools already written. A
         notification that cannot be sent must not surface as a failed

@@ -184,9 +184,6 @@ export function computeAmsMapping(
   );
 }
 
-/**
- * Represents a loaded filament in the printer's AMS/HT/External spool holder.
- */
 export interface LoadedFilament {
   type: string;
   color: string;
@@ -197,7 +194,6 @@ export interface LoadedFilament {
   isExternal: boolean;
   label: string;
   globalTrayId: number;
-  /** Unique spool identifier (e.g., "GFA00", "P4d64437") */
   trayInfoIdx?: string;
   /** Filament subtype name (e.g., "PLA Basic", "PLA Matte", "PETG HF") */
   traySubBrands?: string;
@@ -223,15 +219,11 @@ export interface LoadedFilament {
   blocked?: boolean;
 }
 
-/**
- * Represents a required filament from the 3MF file.
- */
 export interface FilamentRequirement {
   slot_id: number;
   type: string;
   color: string;
   used_grams: number;
-  /** Unique spool identifier from slicing (e.g., "GFA00", "P4d64437") */
   tray_info_idx?: string;
   /** Target nozzle for dual-nozzle printers (0=right, 1=left) */
   nozzle_id?: number;
@@ -244,14 +236,8 @@ export interface FilamentRequirement {
   group?: RackGroupInfo;
 }
 
-/**
- * Status of filament comparison between required and loaded.
- */
 export type FilamentStatus = 'match' | 'type_only' | 'mismatch' | 'empty';
 
-/**
- * Result of comparing a required filament with loaded filaments.
- */
 export interface FilamentComparison extends FilamentRequirement {
   loaded: LoadedFilament | undefined;
   hasFilament: boolean;
@@ -266,31 +252,16 @@ export interface FilamentRequirementsResponse {
 }
 
 interface UseFilamentMappingResult {
-  /** List of all filaments loaded in the printer */
   loadedFilaments: LoadedFilament[];
-  /** Comparison results for each required filament */
   filamentComparison: FilamentComparison[];
-  /** AMS mapping array for the print command */
   amsMapping: number[] | undefined;
-  /** Whether any required filament type is not loaded */
   hasTypeMismatch: boolean;
-  /** Whether any required filament has a color mismatch */
   hasColorMismatch: boolean;
 }
 
-/**
- * Hook to build loaded filaments list from printer status.
- * Extracts filaments from all AMS units (regular and HT) and external spool.
- */
-export function useLoadedFilaments(
-  printerStatus: PrinterStatus | undefined,
-  slotSpools?: SlotSpoolIdentities,
-  policies?: FilamentPolicy[] | null,
-  externalSlots?: ExternalSlotSettings,
-): LoadedFilament[] {
-  return useMemo(() => {
-    return buildLoadedFilaments(printerStatus, slotSpools, policies, externalSlots);
-  }, [printerStatus, slotSpools, policies, externalSlots]);
+function matchStatus(typeMatch: boolean, colorMatch: boolean): FilamentStatus {
+  if (!typeMatch) return 'mismatch';
+  return colorMatch ? 'match' : 'type_only';
 }
 
 /**
@@ -348,14 +319,7 @@ export function buildFilamentComparison(
     if (!manualLoaded) return undefined;
     const typeMatch = filamentTypesCompatible(manualLoaded.type, req.type);
     const colorMatch = coloursMatch(manualLoaded.color, req.color);
-    let status: FilamentStatus;
-    if (typeMatch && colorMatch) {
-      status = 'match';
-    } else if (typeMatch) {
-      status = 'type_only';
-    } else {
-      status = 'mismatch';
-    }
+    const status = matchStatus(typeMatch, colorMatch);
     return { ...req, loaded: manualLoaded, hasFilament: true, typeMatch, colorMatch, status, isManual: true };
   });
 
@@ -384,6 +348,13 @@ export function buildFilamentComparison(
     return available;
   };
 
+  const findCompatibleColour = (trays: LoadedFilament[], req: FilamentRequirement) => {
+    const compatible = trays.filter((f) => filamentTypesCompatible(f.type, req.type));
+    const requiredColor = normalizeColorForCompare(req.color);
+    return compatible.find((f) => normalizeColorForCompare(f.color) === requiredColor) ??
+      findNearestSimilar(compatible, req.color, (f) => f.color);
+  };
+
   // Priority: tray_info_idx match of the right colour > exact color > similar color
   // (pass 1) > tray_info_idx match of another colour > type-only (pass 2), the
   // fallbacks taking the nearest colour (#3733, #3917).
@@ -397,18 +368,11 @@ export function buildFilamentComparison(
         if (coloursMatch(idxMatches[0].color, req.color)) return idxMatches[0];
       } else if (idxMatches.length > 1) {
         // Multiple trays with same tray_info_idx - use color matching among them
-        const compatible = idxMatches.filter((f) => filamentTypesCompatible(f.type, req.type));
-        const match =
-          compatible.find((f) => normalizeColorForCompare(f.color) === normalizeColorForCompare(req.color)) ??
-          findNearestSimilar(compatible, req.color, (f) => f.color);
+        const match = findCompatibleColour(idxMatches, req);
         if (match) return match;
       }
     }
-    const compatible = available.filter((f) => filamentTypesCompatible(f.type, req.type));
-    return (
-      compatible.find((f) => normalizeColorForCompare(f.color) === normalizeColorForCompare(req.color)) ??
-      findNearestSimilar(compatible, req.color, (f) => f.color)
-    );
+    return findCompatibleColour(available, req);
   };
 
   const fallbackMatch = (req: FilamentRequirement): LoadedFilament | undefined => {
@@ -445,16 +409,7 @@ export function buildFilamentComparison(
     // colour it is. Variant still decides *selection* (#2650: Basic is not
     // Matte) — it just no longer decides the verdict.
     const colorMatch = hasFilament && coloursMatch(loaded.color, req.color);
-    // No tray of the required type at all is a type mismatch; otherwise the
-    // colour decides between a full match and type-only.
-    let status: FilamentStatus;
-    if (!hasFilament) {
-      status = 'mismatch';
-    } else if (colorMatch) {
-      status = 'match';
-    } else {
-      status = 'type_only';
-    }
+    const status = matchStatus(typeMatch, colorMatch);
     return { ...req, loaded, hasFilament, typeMatch, colorMatch, status, isManual: false };
   };
 
@@ -491,14 +446,6 @@ export function buildAmsMapping(filamentComparison: FilamentComparison[]): numbe
   return mapping;
 }
 
-/**
- * Hook to compare required filaments with loaded filaments and build AMS mapping.
- * Handles both auto-matching and manual overrides.
- *
- * @param filamentReqs - Required filaments from the 3MF file
- * @param printerStatus - Current printer status with AMS information
- * @param manualMappings - Manual slot overrides (slot_id -> globalTrayId)
- */
 export function useFilamentMapping(
   filamentReqs: FilamentRequirementsResponse | undefined,
   printerStatus: PrinterStatus | undefined,
@@ -511,7 +458,10 @@ export function useFilamentMapping(
   /** The printer's user-given external input names (#3874), from `useExternalSlots` */
   externalSlots?: ExternalSlotSettings,
 ): UseFilamentMappingResult {
-  const loadedFilaments = useLoadedFilaments(printerStatus, slotSpools, policies, externalSlots);
+  const loadedFilaments = useMemo(
+    () => buildLoadedFilaments(printerStatus, slotSpools, policies, externalSlots),
+    [printerStatus, slotSpools, policies, externalSlots],
+  );
 
   // FTS routes any AMS slot to any extruder, so per-nozzle slot restriction
   // doesn't apply when it's installed (#1162).

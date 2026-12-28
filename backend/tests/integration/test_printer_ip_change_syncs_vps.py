@@ -24,7 +24,6 @@ def vp_sync():
         yield sync
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_ip_change_syncs_virtual_printers(async_client: AsyncClient, printer_factory, vp_sync):
     printer = await printer_factory(ip_address="192.168.1.50")
@@ -35,7 +34,6 @@ async def test_ip_change_syncs_virtual_printers(async_client: AsyncClient, print
     vp_sync.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_unchanged_ip_does_not_sync(async_client: AsyncClient, printer_factory, vp_sync):
     printer = await printer_factory(ip_address="192.168.1.50")
@@ -48,7 +46,6 @@ async def test_unchanged_ip_does_not_sync(async_client: AsyncClient, printer_fac
     vp_sync.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_failed_sync_does_not_fail_the_update(async_client: AsyncClient, printer_factory, vp_sync):
     printer = await printer_factory(ip_address="192.168.1.50")

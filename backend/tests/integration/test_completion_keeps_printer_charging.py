@@ -32,10 +32,8 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 @pytest.fixture(autouse=True)
 def _no_sessions_or_marks():
-    _active_sessions.clear()
     usage_tracker._completing.clear()
     yield
-    _active_sessions.clear()
     usage_tracker._completing.clear()
 
 

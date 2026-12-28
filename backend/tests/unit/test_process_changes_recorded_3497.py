@@ -218,7 +218,6 @@ async def _slice(request: SliceRequest, *, model: str = "stl", embedded_fallback
     return _config(result.content)["different_settings_to_system"]
 
 
-@pytest.mark.asyncio
 class TestTheSlice:
     async def test_the_reporters_overrides_are_listed(self):
         listed = await _slice(

@@ -71,50 +71,55 @@ class GitHubBackend(GitProviderBackend):
                     "permissions": None,
                 }
 
-            if response.status_code != 200:
-                return {
-                    "success": False,
-                    "message": f"API error: {response.status_code}",
-                    "repo_name": None,
-                    "permissions": None,
-                }
+            return self._repository_access(response)
+        except Exception as e:
+            logger.exception("Git connection test failed")
+            return self._connection_failure(e)
 
-            data = response.json()
-            permissions = data.get("permissions", {})
-            is_private = bool(data.get("private", False))
-
-            if not permissions.get("push", False):
-                return {
-                    "success": False,
-                    "message": "Token does not have push permission to this repository",
-                    "repo_name": data.get("full_name"),
-                    "permissions": permissions,
-                    "is_private": is_private,
-                }
-
+    @staticmethod
+    def _repository_access(response: httpx.Response) -> dict:
+        if response.status_code != 200:
             return {
-                "success": True,
-                "message": "Connection successful",
+                "success": False,
+                "message": f"API error: {response.status_code}",
+                "repo_name": None,
+                "permissions": None,
+            }
+
+        data = response.json()
+        permissions = data.get("permissions", {})
+        is_private = bool(data.get("private", False))
+
+        if not permissions.get("push", False):
+            return {
+                "success": False,
+                "message": "Token does not have push permission to this repository",
                 "repo_name": data.get("full_name"),
                 "permissions": permissions,
                 "is_private": is_private,
             }
 
-        except Exception as e:
-            logger.exception("Git connection test failed")
-            detail = str(e)[:200]
-            message = (
-                f"Connection failed: {type(e).__name__}: {detail}"
-                if detail
-                else f"Connection failed: {type(e).__name__}"
-            )
-            return {
-                "success": False,
-                "message": message,
-                "repo_name": None,
-                "permissions": None,
-                "is_private": None,
-            }
+        return {
+            "success": True,
+            "message": "Connection successful",
+            "repo_name": data.get("full_name"),
+            "permissions": permissions,
+            "is_private": is_private,
+        }
+
+    @staticmethod
+    def _connection_failure(e: Exception) -> dict:
+        detail = str(e)[:200]
+        message = (
+            f"Connection failed: {type(e).__name__}: {detail}" if detail else f"Connection failed: {type(e).__name__}"
+        )
+        return {
+            "success": False,
+            "message": message,
+            "repo_name": None,
+            "permissions": None,
+            "is_private": None,
+        }
 
     async def list_commits(
         self,

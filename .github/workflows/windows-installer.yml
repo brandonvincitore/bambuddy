@@ -1,11 +1,5 @@
 name: Windows Installer
 
-# Build the Windows installer .exe.
-#
-# Triggers:
-#   - Tag push matching v* (release builds, uploaded as a release asset)
-#   - Manual dispatch (for testing the build pipeline)
-#
 # Release tags are Authenticode-signed through the SignPath Foundation OSS
 # program. Daily prereleases are deliberately left unsigned so they don't burn
 # the OSS signing quota; use the `sign` dispatch input to exercise the signing
@@ -53,8 +47,7 @@ jobs:
     timeout-minutes: 30
 
     outputs:
-      # The artifact id is how SignPath addresses the thing to sign; see the
-      # upload step below for why that indirection exists.
+      # SignPath uses the uploaded artifact ID to select what to sign.
       artifact-id: ${{ steps.upload_unsigned.outputs.artifact-id }}
       sign: ${{ steps.decide.outputs.sign }}
 
@@ -67,8 +60,6 @@ jobs:
       # falsy (an empty string here, not `false`), so this normalises the answer
       # to the literal strings 'true'/'false' once, in one place, and every use
       # site compares against 'true' rather than treating it as a boolean.
-      # Echoing the decision makes "why wasn't my tag signed?" answerable from
-      # the run log alone.
       - name: Decide whether this build gets signed
         id: decide
         shell: bash

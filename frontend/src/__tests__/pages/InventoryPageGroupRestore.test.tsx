@@ -10,68 +10,19 @@ import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
 
 const baseSettings = {
-  auto_archive: true,
-  save_thumbnails: true,
-  capture_finish_photo: true,
-  default_filament_cost: 25.0,
   currency: 'USD',
-  energy_cost_per_kwh: 0.15,
-  energy_tracking_mode: 'total',
   spoolman_enabled: false,
-  spoolman_url: '',
-  spoolman_sync_mode: 'auto',
-  spoolman_disable_weight_sync: false,
-  spoolman_report_partial_usage: true,
-  check_updates: true,
-  check_printer_firmware: true,
-  include_beta_updates: false,
-  language: 'en',
-  notification_language: 'en',
-  bed_cooled_threshold: 35,
-  ams_humidity_good: 40,
-  ams_humidity_fair: 60,
-  ams_temp_good: 28,
-  ams_temp_fair: 35,
-  ams_history_retention_days: 30,
-  per_printer_mapping_expanded: false,
   date_format: 'system',
-  time_format: 'system',
-  default_printer_id: null,
   dark_style: 'classic',
   dark_background: 'neutral',
   dark_accent: 'green',
   light_style: 'classic',
   light_background: 'neutral',
   light_accent: 'green',
-  ftp_retry_enabled: true,
-  ftp_retry_count: 3,
-  ftp_retry_delay: 2,
-  ftp_timeout: 30,
-  mqtt_enabled: false,
-  mqtt_broker: '',
-  mqtt_port: 1883,
-  mqtt_username: '',
-  mqtt_password: '',
-  mqtt_topic_prefix: 'bambuddy',
-  mqtt_use_tls: false,
-  external_url: '',
-  ha_enabled: false,
-  ha_url: '',
-  ha_token: '',
-  ha_url_from_env: false,
-  ha_token_from_env: false,
-  ha_env_managed: false,
-  library_disk_warning_gb: 5.0,
-  camera_view_mode: 'window',
-  preferred_slicer: 'bambu_studio',
-  prometheus_enabled: false,
-  prometheus_token: '',
   low_stock_threshold: 20.0,
 };
 
 const archivedSpool = {
-    // Archived spool: 500 g consumed. Pre-fix this consumption disappeared
-    // from "Total Consumed" the moment the spool was archived (#1390 fb).
     id: 2,
     material: 'PETG',
     subtype: null,
@@ -124,10 +75,6 @@ describe('InventoryPage — restore inside a group row', () => {
         return HttpResponse.json({ ...archivedSpool, id: Number(params.id), archived_at: null });
       }),
     );
-  });
-
-  afterEach(() => {
-    localStorage.removeItem('bambuddy-inventory-group');
   });
 
   it('restores the spool whose button was clicked', async () => {

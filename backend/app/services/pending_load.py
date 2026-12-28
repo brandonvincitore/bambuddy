@@ -61,9 +61,6 @@ from backend.app.utils.ams_drying import is_drying_active
 
 logger = logging.getLogger(__name__)
 
-TIMEOUT_MIN_S = 10
-TIMEOUT_MAX_S = 600
-TIMEOUT_DEFAULT_S = 60
 # How long a loaded slot gets to reach tray state 11 before it is read again.
 SETTLE_TIMEOUT_S = 30.0
 SETTLE_POLL_S = 1.0
@@ -430,19 +427,17 @@ class PendingLoads:
         from backend.app.core.database import async_session  # noqa: PLC0415
 
         if load.spoolman:
-            query = select(SpoolmanSlotAssignment.printer_id).where(
-                SpoolmanSlotAssignment.printer_id == load.printer_id,
-                SpoolmanSlotAssignment.ams_id == ams_id,
-                SpoolmanSlotAssignment.tray_id == tray_id,
-                SpoolmanSlotAssignment.spoolman_spool_id == load.spool_id,
-            )
+            model = SpoolmanSlotAssignment
+            spool_id = SpoolmanSlotAssignment.spoolman_spool_id
         else:
-            query = select(SpoolAssignment.printer_id).where(
-                SpoolAssignment.printer_id == load.printer_id,
-                SpoolAssignment.ams_id == ams_id,
-                SpoolAssignment.tray_id == tray_id,
-                SpoolAssignment.spool_id == load.spool_id,
-            )
+            model = SpoolAssignment
+            spool_id = SpoolAssignment.spool_id
+        query = select(model.printer_id).where(
+            model.printer_id == load.printer_id,
+            model.ams_id == ams_id,
+            model.tray_id == tray_id,
+            spool_id == load.spool_id,
+        )
         try:
             async with async_session() as db:
                 return (await db.execute(query)).first() is not None

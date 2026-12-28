@@ -15,6 +15,7 @@ import pytest
 
 from backend.app.api.routes import camera
 from backend.app.services.camera_profiles import CameraProfile
+from backend.tests.unit.test_camera_ffmpeg_termination import FakeServer
 
 PRINTER_ID = 3218
 STREAM_ID = f"{PRINTER_ID}-fanout-frozen"
@@ -30,14 +31,6 @@ class _Clock:
 
     def __call__(self) -> float:
         return self.now
-
-
-class _FakeServer:
-    def close(self) -> None:
-        pass
-
-    async def wait_closed(self) -> None:
-        pass
 
 
 class _Stdout:
@@ -89,7 +82,7 @@ def rtsp(monkeypatch):
         return proc
 
     async def _fake_proxy(_ip: str, _port: int):
-        return 48997, _FakeServer()
+        return 48997, FakeServer()
 
     async def _no_sleep(_seconds, *args, **kwargs):
         await real_sleep(0)

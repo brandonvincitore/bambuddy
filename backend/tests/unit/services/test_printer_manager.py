@@ -3,12 +3,14 @@
 Tests printer connection management, status tracking, and print control.
 """
 
+import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from backend.app.schemas.printer import AMSUnit
+from backend.app.services.bambu_mqtt import PrinterState
 from backend.app.services.printer_manager import (
     PrinterManager,
     display_temperatures,
@@ -18,6 +20,7 @@ from backend.app.services.printer_manager import (
     init_printer_connections,
     parse_plate_id,
     printer_state_to_dict,
+    resolve_plate_id,
     supports_chamber_temp,
     supports_drying,
     supports_drying_while_printing,
@@ -55,76 +58,53 @@ class TestPrinterManager:
         client.state.raw_data = {}
         client.logging_enabled = False
 
-        # mark_power_off is real logic on BambuMQTTClient (#2629) — mirror it so
-        # the manager tests still exercise the state transition they assert on.
-        # The real implementation (and its recovery path) is covered in
+        # MQTT transition and recovery are covered in
         # test_bambu_mqtt.py::TestPresumedPowerOffRecovery.
-        def _mark_power_off():
-            if not client.state.connected:
-                return False
-            client.state.connected = False
-            client.state.state = "unknown"
-            return True
-
-        client.mark_power_off.side_effect = _mark_power_off
+        client.mark_power_off.return_value = True
         return client
 
-    # ========================================================================
     # Tests for initialization
-    # ========================================================================
 
     def test_init_creates_empty_clients_dict(self, manager):
-        """Verify manager initializes with empty clients dict."""
         assert manager._clients == {}
 
     def test_init_callbacks_are_none(self, manager):
-        """Verify all callbacks are initially None."""
         assert manager._on_print_start is None
         assert manager._on_print_complete is None
         assert manager._on_status_change is None
         assert manager._on_ams_change is None
 
     def test_init_loop_is_none(self, manager):
-        """Verify event loop is initially None."""
         assert manager._loop is None
 
-    # ========================================================================
     # Tests for callback setters
-    # ========================================================================
 
     def test_set_event_loop(self, manager):
-        """Verify event loop can be set."""
         mock_loop = MagicMock()
         manager.set_event_loop(mock_loop)
         assert manager._loop == mock_loop
 
     def test_set_print_start_callback(self, manager):
-        """Verify print start callback can be set."""
         callback = MagicMock()
         manager.set_print_start_callback(callback)
         assert manager._on_print_start == callback
 
     def test_set_print_complete_callback(self, manager):
-        """Verify print complete callback can be set."""
         callback = MagicMock()
         manager.set_print_complete_callback(callback)
         assert manager._on_print_complete == callback
 
     def test_set_status_change_callback(self, manager):
-        """Verify status change callback can be set."""
         callback = MagicMock()
         manager.set_status_change_callback(callback)
         assert manager._on_status_change == callback
 
     def test_set_ams_change_callback(self, manager):
-        """Verify AMS change callback can be set."""
         callback = MagicMock()
         manager.set_ams_change_callback(callback)
         assert manager._on_ams_change == callback
 
-    # ========================================================================
     # Tests for _schedule_async
-    # ========================================================================
 
     def test_schedule_async_with_running_loop(self, manager):
         """Verify async coroutine is scheduled when loop is running."""
@@ -161,7 +141,6 @@ class TestPrinterManager:
         does at shutdown. Returns the future ``_schedule_async`` created,
         settled, with its done-callback already run.
         """
-        import asyncio
         import concurrent.futures
         import threading
 
@@ -200,8 +179,6 @@ class TestPrinterManager:
 
     def test_schedule_async_cancelled_callback_is_not_an_error(self, manager, caplog):
         """#3243: shutdown cancels pending callbacks; that must not log an ERROR."""
-        import asyncio
-        import logging
 
         async def slow():
             await asyncio.sleep(10)
@@ -213,8 +190,6 @@ class TestPrinterManager:
         assert "Exception in scheduled callback" not in caplog.text
 
     def test_schedule_async_failing_callback_is_still_logged(self, manager, caplog):
-        import logging
-
         async def boom():
             raise RuntimeError("callback failed")
 
@@ -237,13 +212,9 @@ class TestPrinterManager:
         manager._schedule_async(coro)
         coro.close()
 
-    # ========================================================================
     # Tests for connect_printer
-    # ========================================================================
 
-    @pytest.mark.asyncio
     async def test_connect_printer_creates_client(self, manager, mock_printer):
-        """Verify connecting creates an MQTT client."""
         with patch("backend.app.services.printer_manager.BambuMQTTClient") as MockClient:
             mock_instance = MagicMock()
             mock_instance.state = MagicMock()
@@ -257,9 +228,7 @@ class TestPrinterManager:
             assert mock_printer.id in manager._clients
             assert result is True
 
-    @pytest.mark.asyncio
     async def test_connect_printer_disconnects_existing(self, manager, mock_printer, mock_client):
-        """Verify connecting disconnects existing client first."""
         manager._clients[mock_printer.id] = mock_client
 
         with patch("backend.app.services.printer_manager.BambuMQTTClient") as MockClient:
@@ -272,9 +241,7 @@ class TestPrinterManager:
 
             mock_client.disconnect.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_connect_printer_returns_false_on_failure(self, manager, mock_printer):
-        """Verify returns False when connection fails."""
         with patch("backend.app.services.printer_manager.BambuMQTTClient") as MockClient:
             mock_instance = MagicMock()
             mock_instance.state = MagicMock()
@@ -285,12 +252,9 @@ class TestPrinterManager:
 
             assert result is False
 
-    # ========================================================================
     # Tests for disconnect_printer
-    # ========================================================================
 
     def test_disconnect_printer_removes_client(self, manager, mock_client):
-        """Verify disconnecting removes and disconnects client."""
         manager._clients[1] = mock_client
 
         manager.disconnect_printer(1)
@@ -302,12 +266,9 @@ class TestPrinterManager:
         """Verify disconnecting non-existent printer doesn't raise."""
         manager.disconnect_printer(999)  # Should not raise
 
-    # ========================================================================
     # Tests for disconnect_all
-    # ========================================================================
 
     def test_disconnect_all_disconnects_all_clients(self, manager):
-        """Verify all clients are disconnected."""
         client1 = MagicMock()
         client2 = MagicMock()
         manager._clients[1] = client1
@@ -319,12 +280,9 @@ class TestPrinterManager:
         client2.disconnect.assert_called_once()
         assert len(manager._clients) == 0
 
-    # ========================================================================
     # Tests for get_status
-    # ========================================================================
 
     def test_get_status_returns_state(self, manager, mock_client):
-        """Verify get_status returns client state."""
         manager._clients[1] = mock_client
 
         result = manager.get_status(1)
@@ -333,16 +291,12 @@ class TestPrinterManager:
         assert result == mock_client.state
 
     def test_get_status_returns_none_for_unknown(self, manager):
-        """Verify get_status returns None for unknown printer."""
         result = manager.get_status(999)
         assert result is None
 
-    # ========================================================================
     # Tests for get_all_statuses
-    # ========================================================================
 
     def test_get_all_statuses_returns_all(self, manager):
-        """Verify all statuses are returned."""
         client1 = MagicMock()
         client1.state = MagicMock(connected=True)
         client2 = MagicMock()
@@ -358,12 +312,9 @@ class TestPrinterManager:
         client1.check_staleness.assert_called_once()
         client2.check_staleness.assert_called_once()
 
-    # ========================================================================
     # Tests for is_connected
-    # ========================================================================
 
     def test_is_connected_returns_true(self, manager, mock_client):
-        """Verify is_connected returns True for connected printer."""
         mock_client.check_staleness.return_value = True
         manager._clients[1] = mock_client
 
@@ -372,16 +323,12 @@ class TestPrinterManager:
         assert result is True
 
     def test_is_connected_returns_false_for_unknown(self, manager):
-        """Verify is_connected returns False for unknown printer."""
         result = manager.is_connected(999)
         assert result is False
 
-    # ========================================================================
     # Tests for get_client
-    # ========================================================================
 
     def test_get_client_returns_client(self, manager, mock_client):
-        """Verify get_client returns the client."""
         manager._clients[1] = mock_client
 
         result = manager.get_client(1)
@@ -389,78 +336,39 @@ class TestPrinterManager:
         assert result == mock_client
 
     def test_get_client_returns_none_for_unknown(self, manager):
-        """Verify get_client returns None for unknown printer."""
         result = manager.get_client(999)
         assert result is None
 
-    # ========================================================================
     # Tests for mark_printer_offline
-    # ========================================================================
 
-    def test_mark_printer_offline_updates_state(self, manager, mock_client):
-        """Verify mark_printer_offline updates client state."""
-        mock_client.state.connected = True
+    @pytest.mark.parametrize("changed", [True, False], ids=["transitioned", "already-offline"])
+    def test_mark_printer_offline_schedules_status_only_on_transition(self, manager, mock_client, changed):
+        mock_client.mark_power_off.return_value = changed
         manager._clients[1] = mock_client
+        callback = AsyncMock()
+        manager._on_status_change = callback
 
-        manager.mark_printer_offline(1)
-
-        assert mock_client.state.connected is False
-        assert mock_client.state.state == "unknown"
-
-    def test_mark_printer_offline_triggers_callback(self, manager, mock_client):
-        """Verify mark_printer_offline triggers status callback."""
-        mock_client.state.connected = True
-        manager._clients[1] = mock_client
-
-        # Callback must return a coroutine
-        async def async_callback(printer_id, state):
-            pass
-
-        manager._on_status_change = async_callback
-
-        # Need a running loop for callback
-        mock_loop = MagicMock()
-        mock_loop.is_running.return_value = True
-        manager._loop = mock_loop
-
-        # The stand-in loop never runs the callback, so the scheduled
-        # coroutine is closed here instead of being reported in a later test.
-        def _close_and_stand_in(coro, loop):
+        def close_coroutine(coro):
             coro.close()
-            return MagicMock()
 
-        with patch(
-            "backend.app.services.printer_manager.asyncio.run_coroutine_threadsafe",
-            side_effect=_close_and_stand_in,
-        ) as scheduled:
+        with patch.object(manager, "_schedule_async", side_effect=close_coroutine) as schedule:
             manager.mark_printer_offline(1)
 
-        # Callback should be scheduled via run_coroutine_threadsafe
-        mock_loop.is_running.assert_called()
-        scheduled.assert_called_once()
-        # State should be updated
-        assert mock_client.state.connected is False
+        mock_client.mark_power_off.assert_called_once_with()
+        if changed:
+            callback.assert_called_once_with(1, mock_client.state)
+            schedule.assert_called_once()
+        else:
+            callback.assert_not_called()
+            schedule.assert_not_called()
 
     def test_mark_printer_offline_handles_unknown(self, manager):
         """Verify mark_printer_offline handles unknown printer."""
         manager.mark_printer_offline(999)  # Should not raise
 
-    def test_mark_printer_offline_skips_already_offline(self, manager, mock_client):
-        """Verify mark_printer_offline skips already offline printer."""
-        mock_client.state.connected = False
-        manager._clients[1] = mock_client
-
-        manager.mark_printer_offline(1)
-
-        # State should remain unchanged
-        assert mock_client.state.connected is False
-
-    # ========================================================================
     # Tests for start_print
-    # ========================================================================
 
     def test_start_print_calls_client(self, manager, mock_client):
-        """Verify start_print calls client method."""
         mock_client.start_print.return_value = True
         manager._clients[1] = mock_client
 
@@ -493,7 +401,6 @@ class TestPrinterManager:
         assert mock_client.start_print.call_args.kwargs["plate_uses_only_external"] is True
 
     def test_start_print_returns_false_for_unknown(self, manager):
-        """Verify start_print returns False for unknown printer."""
         result = manager.start_print(999, "test.gcode")
         assert result is False
 
@@ -521,12 +428,9 @@ class TestPrinterManager:
         print_cmd_logs = [r for r in caplog.records if "PRINT COMMAND" in r.message]
         assert len(print_cmd_logs) == 1
 
-    # ========================================================================
     # Tests for stop_print
-    # ========================================================================
 
     def test_stop_print_calls_client(self, manager, mock_client):
-        """Verify stop_print calls client method."""
         mock_client.stop_print.return_value = True
         manager._clients[1] = mock_client
 
@@ -536,13 +440,10 @@ class TestPrinterManager:
         assert result is True
 
     def test_stop_print_returns_false_for_unknown(self, manager):
-        """Verify stop_print returns False for unknown printer."""
         result = manager.stop_print(999)
         assert result is False
 
-    # ========================================================================
     # Tests for is_print_active (#1890)
-    # ========================================================================
 
     @pytest.mark.parametrize(
         "state,expected",
@@ -580,12 +481,9 @@ class TestPrinterManager:
         """Unknown printer id → not active (no client)."""
         assert manager.is_print_active(999) is False
 
-    # ========================================================================
     # Tests for logging methods
-    # ========================================================================
 
     def test_enable_logging_calls_client(self, manager, mock_client):
-        """Verify enable_logging calls client method."""
         manager._clients[1] = mock_client
 
         result = manager.enable_logging(1, True)
@@ -594,12 +492,10 @@ class TestPrinterManager:
         assert result is True
 
     def test_enable_logging_returns_false_for_unknown(self, manager):
-        """Verify enable_logging returns False for unknown printer."""
         result = manager.enable_logging(999, True)
         assert result is False
 
     def test_get_logs_returns_logs(self, manager, mock_client):
-        """Verify get_logs returns client logs."""
         mock_logs = [MagicMock(), MagicMock()]
         mock_client.get_logs.return_value = mock_logs
         manager._clients[1] = mock_client
@@ -609,12 +505,10 @@ class TestPrinterManager:
         assert result == mock_logs
 
     def test_get_logs_returns_empty_for_unknown(self, manager):
-        """Verify get_logs returns empty list for unknown printer."""
         result = manager.get_logs(999)
         assert result == []
 
     def test_clear_logs_calls_client(self, manager, mock_client):
-        """Verify clear_logs calls client method."""
         manager._clients[1] = mock_client
 
         result = manager.clear_logs(1)
@@ -623,12 +517,10 @@ class TestPrinterManager:
         assert result is True
 
     def test_clear_logs_returns_false_for_unknown(self, manager):
-        """Verify clear_logs returns False for unknown printer."""
         result = manager.clear_logs(999)
         assert result is False
 
     def test_is_logging_enabled_returns_status(self, manager, mock_client):
-        """Verify is_logging_enabled returns client status."""
         mock_client.logging_enabled = True
         manager._clients[1] = mock_client
 
@@ -637,16 +529,12 @@ class TestPrinterManager:
         assert result is True
 
     def test_is_logging_enabled_returns_false_for_unknown(self, manager):
-        """Verify is_logging_enabled returns False for unknown printer."""
         result = manager.is_logging_enabled(999)
         assert result is False
 
-    # ========================================================================
     # Tests for request_status_update
-    # ========================================================================
 
     def test_request_status_update_calls_client(self, manager, mock_client):
-        """Verify request_status_update calls client method."""
         mock_client.request_status_update.return_value = True
         manager._clients[1] = mock_client
 
@@ -656,17 +544,12 @@ class TestPrinterManager:
         assert result is True
 
     def test_request_status_update_returns_false_for_unknown(self, manager):
-        """Verify request_status_update returns False for unknown printer."""
         result = manager.request_status_update(999)
         assert result is False
 
-    # ========================================================================
     # Tests for test_connection
-    # ========================================================================
 
-    @pytest.mark.asyncio
     async def test_test_connection_success(self, manager):
-        """Verify test_connection returns success on connection."""
         with patch("backend.app.services.printer_manager.BambuMQTTClient") as MockClient:
             mock_instance = MagicMock()
             mock_instance.state = MagicMock()
@@ -682,9 +565,7 @@ class TestPrinterManager:
             assert result["model"] == "X1C"
             mock_instance.disconnect.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_test_connection_failure(self, manager):
-        """Verify test_connection returns failure on connection error."""
         with patch("backend.app.services.printer_manager.BambuMQTTClient") as MockClient:
             mock_instance = MagicMock()
             mock_instance.state = MagicMock()
@@ -703,14 +584,12 @@ class TestPrinterManager:
             assert result["state"] is None
             mock_instance.disconnect.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_test_connection_polls_and_returns_early_on_connect(self, manager):
         """#1445: a slow printer that finishes its handshake mid-probe must
         not be reported as a failure. Previously a fixed 2s sleep meant P1S
         TLS / CONNACK that took 3-5s got falsely rejected; now we poll and
         early-return as soon as connected flips True.
         """
-        import asyncio
         import time
 
         with patch("backend.app.services.printer_manager.BambuMQTTClient") as MockClient:
@@ -745,7 +624,6 @@ class TestPrinterManager:
             # timeout once connected flips. ~0.5s + one poll interval is plenty.
             assert elapsed < 1.5, f"probe should have early-returned shortly after 0.5s, took {elapsed:.2f}s"
 
-    @pytest.mark.asyncio
     async def test_test_connection_disconnect_runs_off_loop(self, manager):
         """#1445: the root cause of the "Docker container hangs" symptom was
         `client.disconnect()` running on the asyncio thread — paho's
@@ -754,22 +632,18 @@ class TestPrinterManager:
         seconds. This test pins the off-loop teardown so a regression that
         reintroduces sync disconnect breaks CI immediately.
         """
-        import asyncio
         import threading
         import time
 
         with patch("backend.app.services.printer_manager.BambuMQTTClient") as MockClient:
             asyncio_thread_id = threading.get_ident()
             disconnect_thread_ids: list[int] = []
-            disconnect_blocked_for: list[float] = []
 
             def slow_blocking_disconnect():
                 # Mirrors paho.Client.loop_stop()'s thread-join semantics —
                 # if this runs on the asyncio thread the event loop stalls.
                 disconnect_thread_ids.append(threading.get_ident())
-                start = time.monotonic()
                 time.sleep(0.4)
-                disconnect_blocked_for.append(time.monotonic() - start)
 
             mock_instance = MagicMock()
             mock_instance.state = MagicMock()
@@ -811,12 +685,9 @@ class TestPrinterManager:
                 f"(only {event_loop_alive_ticks} heartbeats; expected >=3)"
             )
 
-    # ========================================================================
     # Tests for current print user tracking (Issue #206)
-    # ========================================================================
 
     def test_set_current_print_user(self, manager):
-        """Verify current print user can be set."""
         manager.set_current_print_user(1, 42, "testuser")
 
         assert 1 in manager._current_print_user
@@ -824,7 +695,6 @@ class TestPrinterManager:
         assert manager._current_print_user[1]["username"] == "testuser"
 
     def test_get_current_print_user_returns_user(self, manager):
-        """Verify get_current_print_user returns the stored user."""
         manager.set_current_print_user(1, 42, "testuser")
 
         result = manager.get_current_print_user(1)
@@ -834,12 +704,10 @@ class TestPrinterManager:
         assert result["username"] == "testuser"
 
     def test_get_current_print_user_returns_none_for_unknown(self, manager):
-        """Verify get_current_print_user returns None for unknown printer."""
         result = manager.get_current_print_user(999)
         assert result is None
 
     def test_clear_current_print_user(self, manager):
-        """Verify current print user can be cleared."""
         manager.set_current_print_user(1, 42, "testuser")
         manager.clear_current_print_user(1)
 
@@ -852,7 +720,6 @@ class TestPrinterManager:
         manager.clear_current_print_user(999)
 
     def test_set_current_print_user_overwrites_existing(self, manager):
-        """Verify setting user overwrites existing value."""
         manager.set_current_print_user(1, 42, "user1")
         manager.set_current_print_user(1, 99, "user2")
 
@@ -861,7 +728,6 @@ class TestPrinterManager:
         assert result["username"] == "user2"
 
     def test_multiple_printers_have_separate_users(self, manager):
-        """Verify each printer tracks its own user separately."""
         manager.set_current_print_user(1, 42, "user1")
         manager.set_current_print_user(2, 99, "user2")
 
@@ -1350,14 +1216,10 @@ class TestPrinterStateToDict:
         assert "chamber" not in result["temperatures"]
 
     def test_chamber_temp_kept_when_no_model(self, mock_state):
-        """Verify chamber temperature is kept when model is not specified (conservative approach)."""
         mock_state.temperatures = {"nozzle": 200, "bed": 60, "chamber": 25}
 
         result = printer_state_to_dict(mock_state)  # No model specified
 
-        # When model is unknown, we can't filter - leave as is
-        # Actually supports_chamber_temp returns False for None, so it will filter
-        # Let's check the actual behavior
         assert "chamber" not in result["temperatures"]
 
     def test_ams_drying_fields_included(self, mock_state):
@@ -1457,6 +1319,28 @@ class TestPrinterStateToDict:
             printer_manager._printer_info.pop(55555, None)
 
 
+def _state_with_ams(ams_data: dict) -> object:
+    state = MagicMock()
+    state.connected = True
+    state.state = "IDLE"
+    state.current_print = None
+    state.subtask_name = None
+    state.gcode_file = None
+    state.progress = 0
+    state.remaining_time = 0
+    state.layer_num = 0
+    state.total_layers = 0
+    state.temperatures = {"nozzle": 25, "bed": 25}
+    state.hms_errors = []
+    state.ams_status_main = 0
+    state.ams_status_sub = 0
+    state.tray_now = None
+    state.wifi_signal = -50
+    state.stg_cur = -1
+    state.raw_data = {"ams": [ams_data]}
+    return state
+
+
 class TestStatusKeyDryingDedup:
     """Regression tests for WebSocket dedup including drying fields.
 
@@ -1467,26 +1351,8 @@ class TestStatusKeyDryingDedup:
 
     def test_dry_time_change_changes_status_key(self):
         """Verify dry_time is present in AMS unit data so dedup can detect changes."""
-        state = MagicMock()
-        state.connected = True
-        state.state = "IDLE"
-        state.current_print = None
-        state.subtask_name = None
-        state.gcode_file = None
-        state.progress = 0
-        state.remaining_time = 0
-        state.layer_num = 0
-        state.total_layers = 0
-        state.temperatures = {"nozzle": 25, "bed": 25}
-        state.hms_errors = []
-        state.ams_status_main = 0
-        state.ams_status_sub = 0
-        state.tray_now = None
-        state.wifi_signal = -50
-        state.stg_cur = -1
-
-        # First state: drying active with 30 minutes remaining
-        state.raw_data = {"ams": [{"id": 0, "dry_time": 30, "module_type": "n3f", "tray": [{"id": 0}]}]}
+        # First state: drying active with 30 minutes remaining.
+        state = _state_with_ams({"id": 0, "dry_time": 30, "module_type": "n3f", "tray": [{"id": 0}]})
         result1 = printer_state_to_dict(state)
 
         # Second state: drying time decreased
@@ -1507,31 +1373,10 @@ class TestDryingTargetExposure:
     The badge needs the cached target so it can render "PETG @ 65°C".
     """
 
-    def _state_with_ams(self, ams_data: dict) -> object:
-        state = MagicMock()
-        state.connected = True
-        state.state = "IDLE"
-        state.current_print = None
-        state.subtask_name = None
-        state.gcode_file = None
-        state.progress = 0
-        state.remaining_time = 0
-        state.layer_num = 0
-        state.total_layers = 0
-        state.temperatures = {"nozzle": 25, "bed": 25}
-        state.hms_errors = []
-        state.ams_status_main = 0
-        state.ams_status_sub = 0
-        state.tray_now = None
-        state.wifi_signal = -50
-        state.stg_cur = -1
-        state.raw_data = {"ams": [ams_data]}
-        return state
-
     def test_cached_target_wins_over_tray_fallback(self):
         """When the cache has a target for this AMS, use it verbatim — even
         if the loaded tray's filament/recommended-drying-temp differ."""
-        state = self._state_with_ams(
+        state = _state_with_ams(
             {
                 "id": 0,
                 "dry_time": 600,
@@ -1546,7 +1391,7 @@ class TestDryingTargetExposure:
 
     def test_cycle_length_from_cache(self):
         """The cycle's length we sent, for the popover's progress bar (#3892)."""
-        state = self._state_with_ams({"id": 0, "dry_time": 600, "tray": [{"id": 0}]})
+        state = _state_with_ams({"id": 0, "dry_time": 600, "tray": [{"id": 0}]})
         result = printer_state_to_dict(state, drying_targets={0: {"filament": "PLA", "temp": 55, "duration_hours": 12}})
         assert result["ams"][0]["dry_duration_hours"] == 12
         AMSUnit(**result["ams"][0])  # the REST schema takes it
@@ -1562,7 +1407,7 @@ class TestDryingTargetExposure:
     )
     def test_cycle_length_unknown(self, targets):
         """No known length: None, so the popover hides the bar and keeps the time left."""
-        state = self._state_with_ams({"id": 0, "dry_time": 600, "tray": [{"id": 0}]})
+        state = _state_with_ams({"id": 0, "dry_time": 600, "tray": [{"id": 0}]})
         result = printer_state_to_dict(state, drying_targets=targets)
         assert result["ams"][0]["dry_duration_hours"] is None
 
@@ -1570,7 +1415,7 @@ class TestDryingTargetExposure:
         """No cached target → name the filament from the loaded trays when they
         agree on a type. The temperature stays unknown: only the cache records
         what we actually sent."""
-        state = self._state_with_ams(
+        state = _state_with_ams(
             {
                 "id": 0,
                 "dry_time": 600,
@@ -1585,7 +1430,7 @@ class TestDryingTargetExposure:
 
     def test_returns_none_when_no_cache_and_empty_trays(self):
         """No cache + no loaded tray with tray_type → both fields are None."""
-        state = self._state_with_ams(
+        state = _state_with_ams(
             {
                 "id": 0,
                 "dry_time": 600,
@@ -1598,7 +1443,7 @@ class TestDryingTargetExposure:
 
     def test_targets_for_other_ams_id_dont_leak(self):
         """A cached target for AMS 1 must not surface on AMS 0."""
-        state = self._state_with_ams(
+        state = _state_with_ams(
             {
                 "id": 0,
                 "dry_time": 600,
@@ -1615,7 +1460,7 @@ class TestDryingTargetExposure:
         A mixed unit gives no evidence of what the cycle is running, so the
         badge must show the countdown alone rather than a confident wrong
         answer."""
-        state = self._state_with_ams(
+        state = _state_with_ams(
             {
                 "id": 0,
                 "dry_time": 719,
@@ -1634,7 +1479,7 @@ class TestDryingTargetExposure:
     def test_fallback_survives_multiple_trays_of_one_type(self):
         """Agreement across slots is still evidence of the filament — a unit
         loaded entirely with PLA keeps the name the mixed case gives up."""
-        state = self._state_with_ams(
+        state = _state_with_ams(
             {
                 "id": 0,
                 "dry_time": 719,
@@ -1654,7 +1499,7 @@ class TestDryingTargetExposure:
         answered with the RFID recommendation and read "PLA @ 55°C". Every
         spool agreeing tells us the filament; it tells us nothing about a
         temperature the user chose freely in the popover."""
-        state = self._state_with_ams(
+        state = _state_with_ams(
             {
                 "id": 0,
                 "dry_time": 719,
@@ -1671,7 +1516,7 @@ class TestDryingTargetExposure:
     def test_cached_temp_survives_a_unit_whose_trays_disagree(self):
         """The cache is authoritative for both fields. A mixed unit costs us the
         filament fallback but must not touch a target we actually sent."""
-        state = self._state_with_ams(
+        state = _state_with_ams(
             {
                 "id": 0,
                 "dry_time": 719,
@@ -1879,15 +1724,11 @@ class TestDryingScreenOnly:
         # Not firmware-gated: even the newest firmware won't take the command.
         assert supports_drying(model, "99.99.99.99") is False
 
+    # The A1 has no drying-capable AMS. The P1S has one but cannot control
+    # drying remotely. The UI needs to distinguish these cases.
     @pytest.mark.parametrize("model", ["X1C", "P2S", "H2D", "A1", None])
     def test_other_models_are_not_screen_only(self, model):
         assert drying_screen_only(model) is False
-
-    def test_screen_only_is_not_the_same_as_unsupported(self):
-        # The A1 has no drying-capable AMS at all; the P1S does, it just can't be
-        # driven remotely. The UI needs to tell those two apart.
-        assert drying_screen_only("A1") is False
-        assert supports_drying("A1", "99.99.99.99") is False
 
 
 class TestSupportsDryingWhilePrinting:
@@ -2092,7 +1933,6 @@ class TestHasStgCurIdleBug:
 class TestInitPrinterConnections:
     """Tests for init_printer_connections function."""
 
-    @pytest.mark.asyncio
     async def test_connects_all_active_printers(self):
         """Verify all active printers are connected."""
         mock_db = AsyncMock()
@@ -2109,7 +1949,6 @@ class TestInitPrinterConnections:
 
             assert mock_manager.connect_printer.call_count == 2
 
-    @pytest.mark.asyncio
     async def test_handles_empty_printer_list(self):
         """Verify empty printer list is handled."""
         mock_db = AsyncMock()
@@ -2124,7 +1963,6 @@ class TestInitPrinterConnections:
 
             mock_manager.connect_printer.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_one_failing_printer_does_not_abort_the_rest(self):
         """A single unreachable printer must not abort startup or the others (#2572).
 
@@ -2156,35 +1994,25 @@ class TestInitPrinterConnections:
             assert mock_manager.connect_printer.call_count == 3
 
 
-class TestAmsChangeCallback:
-    """Tests for AMS change callback functionality."""
+async def test_ams_change_callback_receives_printer_and_payload():
+    manager = PrinterManager()
+    callback = AsyncMock()
+    manager.set_ams_change_callback(callback)
+    printer = MagicMock(id=7)
+    ams = [{"id": 0, "tray": [{"id": 1, "tray_type": "PLA"}]}]
+    scheduled = []
 
-    @pytest.fixture
-    def manager(self):
-        """Create a fresh PrinterManager instance."""
-        return PrinterManager()
+    with (
+        patch("backend.app.services.printer_manager.BambuMQTTClient") as client,
+        patch("backend.app.services.printer_manager.asyncio.sleep", new_callable=AsyncMock),
+        patch.object(manager, "_schedule_async", side_effect=scheduled.append),
+    ):
+        await manager.connect_printer(printer)
+        client.call_args.kwargs["on_ams_change"](ams)
 
-    def test_ams_change_callback_is_triggered(self, manager):
-        """Verify AMS change callback is called when AMS data changes."""
-        callback = MagicMock()
-        manager.set_ams_change_callback(callback)
-
-        # Verify callback was set
-        assert manager._on_ams_change == callback
-
-    def test_ams_change_callback_receives_correct_data(self, manager):
-        """Verify AMS change callback receives the correct AMS data format."""
-        received_data = []
-
-        def capture_callback(printer_id, ams_data):
-            received_data.append((printer_id, ams_data))
-
-        manager.set_ams_change_callback(capture_callback)
-
-        # The callback should accept printer_id and ams_data
-        # This tests the callback signature
-        assert manager._on_ams_change is not None
-        assert callable(manager._on_ams_change)
+    for coro in scheduled:
+        await coro
+    callback.assert_awaited_once_with(7, ams)
 
 
 class TestParsePlateId:
@@ -2216,8 +2044,6 @@ class TestParsePlateId:
         assert parse_plate_id("/upload/my-model.gcode") is None
 
     def test_similar_but_non_matching_names(self):
-        # "plate.gcode" (no number) and "nameplate_2.gcode" (substring) must not
-        # be mistaken for real plate markers. The regex anchors on `plate_<num>`.
         assert parse_plate_id("/Metadata/plate.gcode") is None
         assert parse_plate_id("/plates/3.gcode") is None
 
@@ -2238,21 +2064,11 @@ class TestResolvePlateId:
     the gcode_file regex when subtask_name matches.
     """
 
-    def _make_state(self, **kwargs):
-        from backend.app.services.bambu_mqtt import PrinterState
-
-        state = PrinterState()
-        for k, v in kwargs.items():
-            setattr(state, k, v)
-        return state
-
     def test_dispatched_plate_wins_when_subtask_matches(self):
         # User dispatches plate 4 via Bambuddy. Printer reflects subtask_name
         # but firmware drops the plate path from gcode_file. Without the dispatch
         # record we'd default to plate 1.
-        from backend.app.services.printer_manager import resolve_plate_id
-
-        state = self._make_state(
+        state = PrinterState(
             gcode_file="MyModel.3mf",  # No plate path — firmware bug
             subtask_name="MyModel",
             dispatched_plate_id=4,
@@ -2264,9 +2080,7 @@ class TestResolvePlateId:
         # Bambuddy's dispatch record is for a previous print; the printer is
         # now running a different subtask (Studio-direct dispatch). The stale
         # record must not be used — fall back to gcode_file regex.
-        from backend.app.services.printer_manager import resolve_plate_id
-
-        state = self._make_state(
+        state = PrinterState(
             gcode_file="/Metadata/plate_2.gcode",
             subtask_name="DifferentPrint",
             dispatched_plate_id=4,
@@ -2277,9 +2091,7 @@ class TestResolvePlateId:
     def test_falls_back_to_gcode_regex_without_dispatch(self):
         # Studio-direct dispatch — no Bambuddy dispatch record. Existing logic
         # (parse_plate_id on gcode_file) must still work.
-        from backend.app.services.printer_manager import resolve_plate_id
-
-        state = self._make_state(
+        state = PrinterState(
             gcode_file="/Metadata/plate_3.gcode",
             subtask_name="MyModel",
         )
@@ -2288,9 +2100,7 @@ class TestResolvePlateId:
     def test_returns_none_when_nothing_resolvable(self):
         # No dispatch record AND firmware swallowed the plate path. The route
         # uses this signal to invoke the 3MF-scan fallback.
-        from backend.app.services.printer_manager import resolve_plate_id
-
-        state = self._make_state(
+        state = PrinterState(
             gcode_file="MyModel.3mf",
             subtask_name="MyModel",
         )
@@ -2299,9 +2109,7 @@ class TestResolvePlateId:
     def test_dispatched_subtask_required_to_avoid_false_match(self):
         # dispatched_plate_id without dispatched_subtask is incomplete — we
         # can't validate it points at the current print, so we ignore it.
-        from backend.app.services.printer_manager import resolve_plate_id
-
-        state = self._make_state(
+        state = PrinterState(
             gcode_file="MyModel.3mf",
             subtask_name="MyModel",
             dispatched_plate_id=4,

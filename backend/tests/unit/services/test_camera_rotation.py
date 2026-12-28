@@ -9,7 +9,6 @@ here rather than shipping.
 import io
 import logging
 
-import pytest
 from PIL import Image
 
 from backend.app.services.camera import apply_camera_rotation, apply_camera_rotation_to_file
@@ -108,7 +107,6 @@ class TestApplyCameraRotationToFile:
     """The two finish-photo sources that let ffmpeg write the file and never
     hold the bytes: capture_finish_photo and the timelapse last-frame extract."""
 
-    @pytest.mark.asyncio
     async def test_rotates_in_place(self, tmp_path):
         path = tmp_path / "finish.jpg"
         path.write_bytes(_jpeg(64, 32))
@@ -119,7 +117,6 @@ class TestApplyCameraRotationToFile:
         assert out.size == (32, 64)
         assert _brightest_corner(out) == "top-right"
 
-    @pytest.mark.asyncio
     async def test_zero_rotation_leaves_the_file_untouched(self, tmp_path):
         path = tmp_path / "finish.jpg"
         original = _jpeg(64, 32)
@@ -129,7 +126,6 @@ class TestApplyCameraRotationToFile:
 
         assert path.read_bytes() == original
 
-    @pytest.mark.asyncio
     async def test_a_file_that_cannot_be_rotated_is_left_intact(self, tmp_path):
         """Not truncated, not deleted — the caller's unrotated photo survives."""
         path = tmp_path / "finish.jpg"
@@ -139,7 +135,6 @@ class TestApplyCameraRotationToFile:
 
         assert path.read_bytes() == b"not a jpeg at all"
 
-    @pytest.mark.asyncio
     async def test_a_missing_file_does_not_raise(self, tmp_path):
         """Best-effort: this runs after the capture reported success, and must
         not turn a delivered photo into a failed one."""

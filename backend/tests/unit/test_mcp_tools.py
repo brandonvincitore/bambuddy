@@ -105,12 +105,6 @@ def test_every_write_needing_printer_control_is_destructive():
             assert tool.annotations.idempotent_hint is False, tool.name
 
 
-def test_a_create_only_adds():
-    annotations = BY_NAME["create_project"].annotations
-    assert annotations.destructive_hint is False
-    assert annotations.idempotent_hint is False
-
-
 def test_external_services_are_open_world():
     assert BY_NAME["spoolman_create_spool"].annotations.open_world_hint is True
     assert BY_NAME["list_printers"].annotations.open_world_hint is False
@@ -306,6 +300,7 @@ class TestAdditiveNames:
     def test_plain_creates_stay_additive(self):
         for name in ("create_project", "create_location", "create_tag"):
             assert BY_NAME[name].annotations.destructive_hint is False, name
+        assert BY_NAME["create_project"].annotations.idempotent_hint is False
 
 
 class TestFileRoutes:

@@ -16,7 +16,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import selectinload
 
-import backend.app.models  # noqa: F401 - populate Base.metadata
 from backend.app.core.database import Base
 from backend.app.core.printer_scope import ALL_PRINTERS
 from backend.app.models.library import LibraryFile
@@ -31,6 +30,7 @@ from backend.app.services.print_scheduler import (
     _wrong_nozzle_label,
 )
 from backend.tests.unit.test_scheduler_dispatch_order_2915 import PRINTERS as ORDER_PRINTERS, _farm
+from backend.tests.unit.test_scheduler_nozzle_mismatch import _state
 
 # --- Sliced diameter per candidate -------------------------------------------
 
@@ -99,11 +99,6 @@ def test_candidates_carry_their_own_nozzle():
 
 
 # --- Does this nozzle fit? ---------------------------------------------------
-
-
-def _state(*diameters: str):
-    """PrinterState-shaped namespace with the given nozzle diameter strings."""
-    return SimpleNamespace(nozzles=[SimpleNamespace(nozzle_diameter=d) for d in diameters])
 
 
 def _h2c(*rack: tuple[int, str], mounted: str = "0.4"):
@@ -212,42 +207,36 @@ async def _find(ctx, scheduler, states, *, model="A1", exclude=frozenset(), conn
 
 
 class TestMatcherNozzle:
-    @pytest.mark.asyncio
     async def test_skips_the_printer_with_the_wrong_nozzle(self, a1_farm):
         states = {1: _state("0.4"), 2: _state("0.6")}
         assert await _find(a1_farm, PrintScheduler(), states, sliced_nozzle=0.6) == (2, None)
 
-    @pytest.mark.asyncio
     async def test_no_printer_fits_names_every_nozzle(self, a1_farm):
         states = {1: _state("0.4"), 2: _state("0.4")}
-        assert await _find(a1_farm, PrintScheduler(), states, sliced_nozzle=0.6) == (
-            None,
-            "No A1 has a 0.6mm nozzle: A1-1 (0.4mm), A1-2 (0.4mm)",
-        )
+        pick, reason = await _find(a1_farm, PrintScheduler(), states, sliced_nozzle=0.6)
+        assert pick is None
+        assert reason == "No A1 has a 0.6mm nozzle: A1-1 (0.4mm), A1-2 (0.4mm)"
+        assert PrintScheduler._is_busy_only(reason) is False
+        assert _asks_nothing_new(reason) is False
 
-    @pytest.mark.asyncio
     async def test_reason_names_the_location(self, a1_farm):
         states = {1: _state("0.4"), 2: _state("0.4")}
         _, reason = await _find(a1_farm, PrintScheduler(), states, sliced_nozzle=0.6, target_location="Workshop")
         assert reason.startswith("No A1 in Workshop has a 0.6mm nozzle: ")
 
-    @pytest.mark.asyncio
     async def test_float_noise_in_the_sliced_size_is_not_shown(self, a1_farm):
         states = {1: _state("0.4"), 2: _state("0.4")}
         _, reason = await _find(a1_farm, PrintScheduler(), states, sliced_nozzle=0.6000001)
         assert reason.startswith("No A1 has a 0.6mm nozzle: ")
 
-    @pytest.mark.asyncio
     async def test_unknown_sliced_nozzle_behaves_as_before(self, a1_farm):
         states = {1: _state("0.4"), 2: _state("0.6")}
         assert await _find(a1_farm, PrintScheduler(), states, sliced_nozzle=None) == (1, None)
 
-    @pytest.mark.asyncio
     async def test_printer_without_status_fits(self, a1_farm):
         states = {1: None, 2: _state("0.4")}
         assert await _find(a1_farm, PrintScheduler(), states, sliced_nozzle=0.6) == (1, None)
 
-    @pytest.mark.asyncio
     async def test_wrong_nozzle_printer_does_not_hide_a_busy_matching_one(self, a1_farm):
         """The only printer that fits is busy: the job just waits, silently."""
         states = {1: _state("0.4"), 2: _state("0.6")}
@@ -256,7 +245,6 @@ class TestMatcherNozzle:
         assert reason == "Busy: A1-2"
         assert PrintScheduler._is_busy_only(reason) is True
 
-    @pytest.mark.asyncio
     async def test_busy_or_offline_wrong_nozzle_printers_read_as_nozzle_not_busy(self, a1_farm):
         """A1-1 is printing, A1-2 offline, both 0.4: waiting would never help."""
         states = {1: _state("0.4"), 2: _state("0.4")}
@@ -271,20 +259,11 @@ class TestMatcherNozzle:
         assert pick is None
         assert reason == "No A1 has a 0.6mm nozzle: A1-1 (0.4mm), A1-2 (0.4mm)"
 
-    @pytest.mark.asyncio
     async def test_excluded_wrong_nozzle_printer_is_not_listed_as_busy(self, a1_farm):
         states = {1: _state("0.4"), 2: _state("0.4")}
         _, reason = await _find(a1_farm, PrintScheduler(), states, exclude={1, 2}, sliced_nozzle=0.6)
         assert reason.startswith("No A1 has a 0.6mm nozzle: ")
 
-    @pytest.mark.asyncio
-    async def test_nozzle_reason_is_not_busy_only_and_asks_something(self, a1_farm):
-        states = {1: _state("0.4"), 2: _state("0.4")}
-        _, reason = await _find(a1_farm, PrintScheduler(), states, sliced_nozzle=0.6)
-        assert PrintScheduler._is_busy_only(reason) is False
-        assert _asks_nothing_new(reason) is False
-
-    @pytest.mark.asyncio
     async def test_missing_filament_and_wrong_nozzle_mixed(self, a1_farm):
         """A1-1 has the wrong nozzle, A1-2 fits but lacks PETG: only the filament is named."""
         scheduler = PrintScheduler()
@@ -336,11 +315,9 @@ class TestWakeNozzle:
                     require_plate_clear=False,
                 )
 
-    @pytest.mark.asyncio
     async def test_wakes_the_printer_whose_nozzle_fits(self, a1_farm):
         assert await self._wake(a1_farm, 0.6) == (2, 2)
 
-    @pytest.mark.asyncio
     async def test_unknown_sliced_nozzle_wakes_the_least_worn_as_before(self, a1_farm):
         assert await self._wake(a1_farm, None) == (1, 1)
 
@@ -424,7 +401,6 @@ class TestQueuePassNozzle:
             await scheduler.check_queue()
         return launched, dispatched
 
-    @pytest.mark.asyncio
     async def test_waits_with_the_nozzle_reason_when_no_printer_fits(self, a1_farm):
         item_id = await _add_any_a1(a1_farm, 0.6)
         launched, dispatched = await self._pass(a1_farm, {1: _state("0.4"), 2: _state("0.4")})
@@ -436,7 +412,6 @@ class TestQueuePassNozzle:
         launched.assert_not_called()
         dispatched.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_goes_to_the_printer_whose_nozzle_fits(self, a1_farm):
         item_id = await _add_any_a1(a1_farm, 0.6)
         launched, _ = await self._pass(a1_farm, {1: _state("0.4"), 2: _state("0.6")})
@@ -476,11 +451,9 @@ class TestShortHoldNozzle:
                 moved = await scheduler._release_short_model_hold(db, item, set(), False, ALL_PRINTERS)
                 return moved, item.printer_id
 
-    @pytest.mark.asyncio
     async def test_not_moved_to_a_printer_with_the_wrong_nozzle(self, a1_farm):
         assert await self._release(a1_farm, {1: _state("0.6"), 2: _state("0.4")}) == (False, 1)
 
-    @pytest.mark.asyncio
     async def test_moved_to_a_printer_whose_nozzle_fits(self, a1_farm):
         assert await self._release(a1_farm, {1: _state("0.6"), 2: _state("0.6")}) == (True, 2)
 
@@ -498,11 +471,9 @@ class TestDryingPrinterIds:
                 item = await _load(db, item_id)
                 return await PrintScheduler()._model_job_printer_ids(db, item, ALL_PRINTERS, {})
 
-    @pytest.mark.asyncio
     async def test_only_printers_whose_nozzle_fits_count(self, a1_farm):
         assert await self._ids(a1_farm, 0.6, {1: _state("0.4"), 2: _state("0.6")}) == {2}
 
-    @pytest.mark.asyncio
     async def test_unknown_sliced_nozzle_counts_every_printer(self, a1_farm):
         assert await self._ids(a1_farm, None, {1: _state("0.4"), 2: _state("0.6")}) == {1, 2}
 
@@ -525,7 +496,6 @@ class TestPickOrderNozzle:
         finally:
             await engine.dispose()
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("setting", "nozzles", "expected"),
         [
@@ -538,14 +508,12 @@ class TestPickOrderNozzle:
     async def test_the_next_printer_in_the_chosen_order_whose_nozzle_fits(self, setting, nozzles, expected):
         assert await self._pick(setting, nozzles) == (expected, None)
 
-    @pytest.mark.asyncio
     async def test_the_reason_names_the_printers_in_the_chosen_order(self):
         assert await self._pick("priority", {1: "0.4", 2: "0.4", 3: "0.4"}) == (
             None,
             "No X1C has a 0.6mm nozzle: X1C-2 (0.4mm), X1C-1 (0.4mm), X1C-3 (0.4mm)",
         )
 
-    @pytest.mark.asyncio
     async def test_the_wake_step_passes_over_the_first_in_order_with_the_wrong_nozzle(self):
         """All off; X1C-2 (priority 1) last reported 0.4, so X1C-1 is woken instead."""
         engine, ctx = await _farm("priority", **ORDER_PRINTERS)

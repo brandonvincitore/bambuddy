@@ -65,10 +65,7 @@ export function OrcaCloudView() {
     enabled: connected,
   });
 
-  const [lastSyncTime, setLastSyncTime] = useState<Date | undefined>();
-  useEffect(() => {
-    if (profilesUpdatedAt) setLastSyncTime(new Date(profilesUpdatedAt));
-  }, [profilesUpdatedAt]);
+  const lastSyncTime = profilesUpdatedAt ? new Date(profilesUpdatedAt) : undefined;
 
   const finishPairing = () => {
     setPairing(null);

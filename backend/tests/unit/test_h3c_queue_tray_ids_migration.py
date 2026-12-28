@@ -6,7 +6,6 @@ job queued for an H3C then carries 128-136. Other printers' jobs keep theirs.
 
 import json
 
-import pytest
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -70,7 +69,6 @@ async def _run(engine) -> None:
         await _migrate_h3c_queue_tray_ids(conn)
 
 
-@pytest.mark.asyncio
 async def test_h3c_jobs_are_renumbered_and_others_kept(test_engine):
     ids = await _seed(test_engine)
 
@@ -85,7 +83,6 @@ async def test_h3c_jobs_are_renumbered_and_others_kept(test_engine):
     assert got[("v", ids["v_h2d"])] == [131]
 
 
-@pytest.mark.asyncio
 async def test_it_runs_once(test_engine):
     ids = await _seed(test_engine)
     await _run(test_engine)

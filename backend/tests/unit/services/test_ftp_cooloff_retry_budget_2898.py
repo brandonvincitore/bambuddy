@@ -39,17 +39,6 @@ IP = "192.168.50.142"  # the P2S from the report
 LOGGER = "backend.app.services.bambu_ftp"
 
 
-@pytest.fixture(autouse=True)
-def _clean_cooloff():
-    BambuFTPClient._handshake_blocked_until.clear()
-    BambuFTPClient._handshake_skip_logged.clear()
-    BambuFTPClient._mode_cache.clear()
-    yield
-    BambuFTPClient._handshake_blocked_until.clear()
-    BambuFTPClient._handshake_skip_logged.clear()
-    BambuFTPClient._mode_cache.clear()
-
-
 @pytest.fixture()
 def refusing_printer():
     """Answers port 990 with something that is not TLS, every time.
@@ -189,6 +178,26 @@ class TestRetryLoopStopsOnAnArmedCooloff:
 # ---------------------------------------------------------------------------
 # The reported failure, end to end
 # ---------------------------------------------------------------------------
+async def _dispatch_upload(tmp_path, **kwargs):
+    _arm()
+    local = tmp_path / "job.gcode.3mf"
+    local.write_bytes(b"x" * 1024)
+
+    return await with_ftp_retry(
+        upload_file_async,
+        IP,
+        "12345678",
+        local,
+        "/job.gcode.3mf",
+        timeout=5.0,
+        printer_model="P2S",
+        max_retries=3,
+        retry_delay=0.01,
+        operation_name="Upload print to Bambulab P2S-4",
+        **kwargs,
+    )
+
+
 class TestDispatchKeepsItsAttempts:
     async def test_every_upload_attempt_reaches_the_printer(self, refusing_printer, tmp_path):
         """The trace from the report: cool-off armed, then four dead attempts.
@@ -197,23 +206,7 @@ class TestDispatchKeepsItsAttempts:
         a manual connect a second later completes cleanly -- so the retry the
         gate suppressed is precisely the retry that would have worked.
         """
-        _arm()
-        local = tmp_path / "job.gcode.3mf"
-        local.write_bytes(b"x" * 1024)
-
-        result = await with_ftp_retry(
-            upload_file_async,
-            IP,
-            "12345678",
-            local,
-            "/job.gcode.3mf",
-            timeout=5.0,
-            printer_model="P2S",
-            respect_handshake_cooloff=False,
-            max_retries=3,
-            retry_delay=0.01,
-            operation_name="Upload print to Bambulab P2S-4",
-        )
+        result = await _dispatch_upload(tmp_path, respect_handshake_cooloff=False)
 
         assert result is None
         assert refusing_printer.connect.call_count == 4
@@ -224,22 +217,7 @@ class TestDispatchKeepsItsAttempts:
         Without this, ``call_count == 4`` above would pass for the wrong reason
         if the cool-off were ever simply removed.
         """
-        _arm()
-        local = tmp_path / "job.gcode.3mf"
-        local.write_bytes(b"x" * 1024)
-
-        result = await with_ftp_retry(
-            upload_file_async,
-            IP,
-            "12345678",
-            local,
-            "/job.gcode.3mf",
-            timeout=5.0,
-            printer_model="P2S",
-            max_retries=3,
-            retry_delay=0.01,
-            operation_name="Upload print to Bambulab P2S-4",
-        )
+        result = await _dispatch_upload(tmp_path)
 
         assert result is None
         assert refusing_printer.connect.call_count == 0

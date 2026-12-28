@@ -85,7 +85,6 @@ def _ints(**values):
 # ----------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_global_disabled_inherit_skips(scheduler, item, archive):
     """preheat_enabled=False + item.preheat_override='inherit' → no heater dispatch."""
     db = AsyncMock()
@@ -103,7 +102,6 @@ async def test_global_disabled_inherit_skips(scheduler, item, archive):
     client.set_chamber_temperature.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_item_override_off_bypasses_global_on(scheduler, item, archive):
     """preheat_enabled=True + item.preheat_override='off' → preheat suppressed."""
     db = AsyncMock()
@@ -122,7 +120,6 @@ async def test_item_override_off_bypasses_global_on(scheduler, item, archive):
     client.set_chamber_temperature.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_item_override_on_runs_despite_global_off(scheduler, item, archive):
     """preheat_enabled=False + item.preheat_override='on' → preheat runs (bed
     fires, chamber depends on the resolved target)."""
@@ -150,7 +147,6 @@ async def test_item_override_on_runs_despite_global_off(scheduler, item, archive
 # ----------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_chamber_target_override_beats_filament_map(scheduler, item, archive):
     """item.preheat_chamber_target_override is the highest-priority source —
     a PLA-only print with an explicit 50°C override still heats the chamber."""
@@ -173,7 +169,6 @@ async def test_chamber_target_override_beats_filament_map(scheduler, item, archi
     client.set_chamber_temperature.assert_called_once_with(50)
 
 
-@pytest.mark.asyncio
 async def test_filament_map_picks_max_across_loaded_slots(scheduler, item, archive):
     """Mixed PA + PLA load: PA=50 + PLA=0 → chamber target 50 (the max).
     The "lowest common denominator" model is wrong here; PA's requirement
@@ -199,7 +194,6 @@ async def test_filament_map_picks_max_across_loaded_slots(scheduler, item, archi
     client.set_chamber_temperature.assert_called_once_with(50)  # PA's recommendation, not PLA's
 
 
-@pytest.mark.asyncio
 async def test_pla_only_derives_zero_chamber_skips_the_whole_stage(scheduler, item, archive):
     """PLA-only print: the filament map returns 0, and the stage skips entirely.
 
@@ -233,7 +227,6 @@ async def test_pla_only_derives_zero_chamber_skips_the_whole_stage(scheduler, it
     sleeper.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_a_zero_target_still_puts_the_flap_back_to_cooling(scheduler, item, archive):
     """Skipping the stage must not skip the flap.
 
@@ -260,7 +253,6 @@ async def test_a_zero_target_still_puts_the_flap_back_to_cooling(scheduler, item
     client.set_bed_temperature.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_an_explicit_item_zero_still_heats_the_bed_and_soaks(scheduler, item, archive):
     """A 0 typed into the per-item chamber override is not the same as a 0
     derived from the filament map.
@@ -288,7 +280,6 @@ async def test_an_explicit_item_zero_still_heats_the_bed_and_soaks(scheduler, it
     client.set_chamber_temperature.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_forcing_the_item_override_on_still_heats_the_bed(scheduler, item, archive):
     """`preheat_override='on'` for a PLA print is also an explicit act.
 
@@ -316,7 +307,6 @@ async def test_forcing_the_item_override_on_still_heats_the_bed(scheduler, item,
     client.set_chamber_temperature.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_unknown_filament_type_falls_to_default(scheduler, item, archive):
     """A loaded tray with a type not in the map uses the `default` entry —
     keeps users with custom filament names safe.
@@ -344,7 +334,6 @@ async def test_unknown_filament_type_falls_to_default(scheduler, item, archive):
     client.set_chamber_temperature.assert_called_once_with(35)
 
 
-@pytest.mark.asyncio
 async def test_custom_filament_targets_json_parses(scheduler, item, archive):
     """User-customised filament-target JSON overrides the bundled defaults —
     raising PLA to 30°C makes a PLA-only print actually heat the chamber."""
@@ -366,7 +355,6 @@ async def test_custom_filament_targets_json_parses(scheduler, item, archive):
     client.set_chamber_temperature.assert_called_once_with(30)
 
 
-@pytest.mark.asyncio
 async def test_malformed_filament_targets_falls_back_to_defaults(scheduler, item, archive):
     """A corrupted JSON in the setting must not break the scheduler — log
     and use bundled defaults."""
@@ -388,13 +376,6 @@ async def test_malformed_filament_targets_falls_back_to_defaults(scheduler, item
     client.set_chamber_temperature.assert_called_once_with(45)
 
 
-# ----------------------------------------------------------------------------
-# Hardware-tier branching (unchanged from the first cut but updated for new
-# fixtures that include AMS data so the derivation lands at a non-zero target).
-# ----------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
 async def test_no_bed_temperature_but_chamber_needed_heats_bed_to_configured_temp(scheduler, item):
     """Archive without bed_temperature still preheats when the chamber needs heat.
 
@@ -440,7 +421,6 @@ async def test_no_bed_temperature_but_chamber_needed_heats_bed_to_configured_tem
     client.set_bed_temperature.assert_called_once_with(90)
 
 
-@pytest.mark.asyncio
 async def test_no_bed_temperature_and_no_chamber_target_still_skips(scheduler, item):
     """PLA (chamber target 0) with no bed metadata → skip, as before.
 
@@ -465,7 +445,6 @@ async def test_no_bed_temperature_and_no_chamber_target_still_skips(scheduler, i
     client.set_chamber_temperature.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_x1c_skips_m141_but_waits_passively(scheduler, item, archive):
     """X1C has a chamber sensor but no active heater — M141 must NOT fire even
     when the filament map derives a non-zero target."""
@@ -486,9 +465,9 @@ async def test_x1c_skips_m141_but_waits_passively(scheduler, item, archive):
 
     client.set_bed_temperature.assert_called_once_with(60)
     client.set_chamber_temperature.assert_not_called()
+    client.set_airduct_mode.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_p1s_no_chamber_sensor_uses_soak_timer_only(scheduler, item, archive):
     """P1S has no chamber sensor — derived target is ignored for the wait
     loop, only the soak timer applies."""
@@ -514,7 +493,6 @@ async def test_p1s_no_chamber_sensor_uses_soak_timer_only(scheduler, item, archi
     assert sum(call.args[0] for call in sleep_mock.call_args_list) == 600
 
 
-@pytest.mark.asyncio
 async def test_lost_client_skips_silently(scheduler, item, archive):
     """If the MQTT client drops, the helper returns without raising."""
     db = AsyncMock()
@@ -530,7 +508,6 @@ async def test_lost_client_skips_silently(scheduler, item, archive):
     # No exception escaping — the disable path is silent.
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("model", ["H2D", "H2D Pro"])  # an H2D Pro is stored as "H2D Pro" (#3335)
 async def test_h2d_flips_airduct_to_heating_before_m141(scheduler, item, archive, model):
     """H-series + X2D have a cooling/heating airduct flap that DEFAULTS to
@@ -562,7 +539,6 @@ async def test_h2d_flips_airduct_to_heating_before_m141(scheduler, item, archive
     assert call_order == [("airduct", "heating"), ("chamber", 45)]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("model", ["X1E", "C13"])
 async def test_x1e_heats_the_chamber_without_an_airduct(scheduler, item, archive, model):
     """The X1E has a chamber heater (to 60 °C) but no airduct flap: M141 fires,
@@ -585,34 +561,7 @@ async def test_x1e_heats_the_chamber_without_an_airduct(scheduler, item, archive
     client.set_airduct_mode.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_x1c_skips_airduct_no_heater_no_call(scheduler, item, archive):
-    """X1C has neither an active chamber heater nor an airduct flap (the
-    frontend's airduct whitelist is P2S/X2D/H2D/H2C/H2S/H2D Pro — no X1
-    series). The preheat stage's airduct call is gated on supports_airduct
-    AND has_heater, so X1C gets neither call regardless. Important: a
-    spurious set_airduct on X1C wouldn't just be wasted MQTT — there's no
-    flap to set, so the firmware response would be undefined behaviour."""
-    db = AsyncMock()
-    client = _make_client()
-
-    with (
-        patch.object(scheduler, "_get_bool_setting", AsyncMock(return_value=True)),
-        patch.object(scheduler, "_get_int_setting", _ints(preheat_soak_seconds=0)),
-        patch.object(scheduler, "_get_setting", AsyncMock(return_value=None)),
-        patch("backend.app.services.print_scheduler.printer_manager") as pm,
-        patch("backend.app.services.print_scheduler.asyncio.sleep", AsyncMock()),
-    ):
-        pm.get_client.return_value = client
-        pm.get_status.return_value = _make_state(60.0, 46.0, trays=["ABS"])
-        await scheduler._preheat_and_soak(db, item, _make_printer("X1C"), archive)
-
-    client.set_chamber_temperature.assert_not_called()
-    client.set_airduct_mode.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_normalize_filament_type_strips_at_space():
+def test_normalize_filament_type_strips_at_space():
     """`PLA Basic` and `ABS Premium` should normalise to `PLA` and `ABS` so
     they match the map keys. `PA-CF` has no space and stays verbatim."""
     s = PrintScheduler
@@ -623,7 +572,6 @@ async def test_normalize_filament_type_strips_at_space():
     assert s._normalize_filament_type("petg") == "PETG"  # case-folded
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("stored", [None, "", "not json at all", "[1, 2, 3]"])
 async def test_get_preheat_filament_targets_defaults_when_missing(scheduler, stored):
     """Empty / null / malformed setting → bundled defaults are used.
@@ -648,7 +596,6 @@ async def test_get_preheat_filament_targets_defaults_when_missing(scheduler, sto
     assert all(key == key.upper() for key in targets), targets
 
 
-@pytest.mark.asyncio
 async def test_a_configured_map_reaches_the_loop_under_the_same_contract(scheduler):
     """The editor writes the keys it displays, lowercase `default` included, so
     the parsed path has always upper-cased. Both paths agree now."""
@@ -666,32 +613,6 @@ async def test_a_configured_map_reaches_the_loop_under_the_same_contract(schedul
 # ----------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_h2d_chamber_heat_switches_airduct_to_heating(scheduler, item, archive):
-    """H2D in cooling mode (the default; what you get after a PLA print)
-    with chamber_target > 0 must switch the airduct to heating BEFORE the
-    M141 dispatch — otherwise the open exhaust flap actively fights the
-    chamber heater and the chamber never converges."""
-    db = AsyncMock()
-    client = _make_client()
-
-    with (
-        patch.object(scheduler, "_get_bool_setting", AsyncMock(return_value=True)),
-        patch.object(scheduler, "_get_int_setting", _ints(preheat_soak_seconds=0)),
-        patch.object(scheduler, "_get_setting", AsyncMock(return_value=None)),
-        patch("backend.app.services.print_scheduler.printer_manager") as pm,
-        patch("backend.app.services.print_scheduler.asyncio.sleep", AsyncMock()),
-    ):
-        pm.get_client.return_value = client
-        # Currently in cooling (mode 0). ABS loaded → derived target 45.
-        pm.get_status.return_value = _make_state(60.0, 46.0, trays=["ABS"], airduct_mode=0)
-        await scheduler._preheat_and_soak(db, item, _make_printer("H2D"), archive)
-
-    client.set_airduct_mode.assert_called_once_with("heating")
-    client.set_chamber_temperature.assert_called_once_with(45)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("model", ["H2D", "H2D Pro"])
 async def test_h2d_chamber_zero_switches_airduct_to_cooling(scheduler, item, archive, model):
     """H2D running a PLA print (chamber_target derives 0) on an airduct
@@ -717,7 +638,6 @@ async def test_h2d_chamber_zero_switches_airduct_to_cooling(scheduler, item, arc
     client.set_chamber_temperature.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_h2d_airduct_already_correct_idempotent(scheduler, item, archive):
     """If the airduct is already in the desired mode, don't re-send
     `set_airduct` — the firmware accepts it but it generates needless MQTT
@@ -742,38 +662,12 @@ async def test_h2d_airduct_already_correct_idempotent(scheduler, item, archive):
     client.set_chamber_temperature.assert_called_once_with(45)
 
 
-@pytest.mark.asyncio
-async def test_x1c_no_airduct_flap_never_fires_set_airduct(scheduler, item, archive):
-    """X1C has a chamber sensor but no airduct flap — the firmware ignores
-    `set_airduct`. We gate on `supports_airduct(model)` to avoid sending the
-    no-op. Regression guard: wiring this to `supports_chamber_temp` or
-    `supports_chamber_heater` alone would have leaked the command to
-    X1C/X1E or P2S inappropriately."""
-    db = AsyncMock()
-    client = _make_client()
-
-    with (
-        patch.object(scheduler, "_get_bool_setting", AsyncMock(return_value=True)),
-        patch.object(scheduler, "_get_int_setting", _ints(preheat_soak_seconds=0)),
-        patch.object(scheduler, "_get_setting", AsyncMock(return_value=None)),
-        patch("backend.app.services.print_scheduler.printer_manager") as pm,
-        patch("backend.app.services.print_scheduler.asyncio.sleep", AsyncMock()),
-    ):
-        pm.get_client.return_value = client
-        pm.get_status.return_value = _make_state(60.0, 46.0, trays=["ABS"], airduct_mode=0)
-        await scheduler._preheat_and_soak(db, item, _make_printer("X1C"), archive)
-
-    client.set_airduct_mode.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_a_filled_variant_preheats_like_its_base_material(monkeypatch):
+def test_a_filled_variant_preheats_like_its_base_material():
     """#2902 widened the type an AMS slot carries, so a slot that used to say
     "ASA" can now say "ASA-GF". The chamber map has no ASA-GF row, and an
     unknown type preheats to nothing -- so an ASA-GF print would have gone out
     with a cold chamber. The specific type is still tried first, so the rows
     that do exist for a variant (PETG-CF, PA-CF) are not traded down."""
-    from backend.app.services.print_scheduler import PrintScheduler
 
     s = PrintScheduler()
     # The map as every read of it sees it: upper-cased, so "DEFAULT" is the

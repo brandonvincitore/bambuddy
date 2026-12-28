@@ -39,6 +39,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload, undefer
 
 from backend.app.api.routes._oidc_helpers import assert_safe_public_https_url
+
+# Share the auth serializer so MFA and OIDC return the user's actual auth_source (PC-C9).
+from backend.app.api.routes.auth import _user_to_response
 from backend.app.api.routes.settings import get_setting, set_setting
 from backend.app.core.auth import (
     RequireAdminIfAuthEnabled,
@@ -83,7 +86,6 @@ from backend.app.schemas.auth import (
     TwoFAStatusResponse,
     TwoFAVerifyRequest,
     TwoFAVerifyResponse,
-    UserResponse,
 )
 from backend.app.services.email_service import get_smtp_settings, send_email
 from backend.app.services.oidc_icon import OIDCIconError, fetch_icon
@@ -158,16 +160,6 @@ def _etag_matches(if_none_match: str | None, etag_raw: str | None) -> bool:
     return any(tok.removeprefix("W/") == quoted for tok in tokens)
 
 
-def _as_utc(dt: datetime) -> datetime:
-    """Return *dt* with UTC timezone attached.
-
-    DateTime columns come back naive on both SQLite and PostgreSQL – the
-    stored value is always UTC, so we just re-attach the info when doing
-    Python-level comparisons.
-    """
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
-
-
 # ---------------------------------------------------------------------------
 # Passlib context (same scheme as auth.py)
 # ---------------------------------------------------------------------------
@@ -189,18 +181,6 @@ OIDC_EXCHANGE_TTL = timedelta(minutes=2)
 # Router
 # ---------------------------------------------------------------------------
 router = APIRouter(prefix="/auth", tags=["2fa", "oidc"])
-
-
-# ---------------------------------------------------------------------------
-# Helper: user response
-# ---------------------------------------------------------------------------
-def _user_to_response(user: User) -> UserResponse:
-    # The auth routes' builder, not a copy: the copy here left out
-    # ``auth_source``, so a 2FA or OIDC login reported LDAP and OIDC users as
-    # local and the page offered them "Change Password" (PC-C9).
-    from backend.app.api.routes.auth import _user_to_response as build
-
-    return build(user)
 
 
 # ---------------------------------------------------------------------------
@@ -502,20 +482,19 @@ def _resolve_provider_email(provider: OIDCProvider, claims: dict, provider_sub: 
             )
         return None
 
+    # SEC-2: providers may mark non-email values as verified. Reject malformed
+    # standard claims before applying either email_verified policy.
+    if raw_email and not _is_valid_email_shaped(raw_email):
+        logger.warning(
+            "OIDC provider %d: email claim failed shape check for sub=%r, ignoring",
+            provider_id,
+            provider_sub,
+        )
+        return None
+
     email_verified = claims.get("email_verified")
     if provider.require_email_verified:
         # Fall A: standard C1-Guard — fail closed unless email_verified is True.
-        # SEC-2: apply shape check to standard email claim — providers may set
-        # email_verified=True on non-email values (e.g. numeric user IDs).
-        # SEC-3 normalisation applies; existing mixed-case provider_email records
-        # were normalised to lowercase by run_migrations at startup.
-        if raw_email and not _is_valid_email_shaped(raw_email):
-            logger.warning(
-                "OIDC provider %d: email claim failed shape check for sub=%r, ignoring",
-                provider_id,
-                provider_sub,
-            )
-            return None
         if email_verified is True:
             return raw_email
         if raw_email:
@@ -529,15 +508,6 @@ def _resolve_provider_email(provider: OIDCProvider, claims: dict, provider_sub: 
 
     # Fall B: permissive — explicit False drops email, absent/None keeps it.
     # Required for Azure Entra ID which never sends email_verified.
-    # SEC-2: apply shape check before the email_verified=False drop so malformed
-    # values are rejected regardless of the email_verified claim.
-    if raw_email and not _is_valid_email_shaped(raw_email):
-        logger.warning(
-            "OIDC provider %d: email claim failed shape check for sub=%r, ignoring",
-            provider_id,
-            provider_sub,
-        )
-        return None
     if email_verified is False:
         return None
     if email_verified is not True:
@@ -865,8 +835,6 @@ async def regenerate_backup_codes(
             if not decryption_failed:
                 await record_failed_attempt(db, current_user.username)
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid TOTP or backup code")
-        # Remove the used backup code
-        totp_record.backup_code_hashes = [c for i, c in enumerate(totp_record.backup_code_hashes) if i != matched_index]
 
     plain_codes, hashed_codes = _generate_backup_codes()
     totp_record.backup_code_hashes = hashed_codes
@@ -903,7 +871,6 @@ async def enable_email_otp(
 
     # Generate and store the setup token (reuse AuthEphemeralToken with type "email_otp_setup")
     now = datetime.now(timezone.utc)
-    # Prune any existing pending setup tokens for this user
     await db.execute(
         delete(AuthEphemeralToken).where(
             AuthEphemeralToken.token_type == TokenType.EMAIL_OTP_SETUP,
@@ -1121,8 +1088,18 @@ async def send_email_otp(
     # carries forward through the email → verify step.
     fresh_token = await create_pre_auth_token(db, username, challenge_id=challenge_id)
 
-    # Return the fresh pre-auth token so the frontend can proceed to verify
     return {"message": "Code sent to your email address", "pre_auth_token": fresh_token}
+
+
+async def _complete_2fa_login(
+    db: AsyncSession, request: Request, response: Response, user: User, username: str
+) -> TwoFAVerifyResponse:
+    await clear_failed_attempts(db, username)
+
+    access_token = await issue_login_token(db, request, response, user.username)
+    result = await db.execute(select(User).where(User.id == user.id).options(selectinload(User.groups)))
+    user = result.scalar_one()
+    return TwoFAVerifyResponse(access_token=access_token, token_type="bearer", user=_user_to_response(user))
 
 
 @router.post("/2fa/verify", response_model=TwoFAVerifyResponse)
@@ -1236,12 +1213,7 @@ async def verify_2fa(
         updated_codes = [c for i, c in enumerate(totp_record.backup_code_hashes) if i != matched_index]
         totp_record.backup_code_hashes = updated_codes
         await db.commit()
-        await clear_failed_attempts(db, username)
-
-        access_token = await issue_login_token(db, request, response, user.username)
-        result = await db.execute(select(User).where(User.id == user.id).options(selectinload(User.groups)))
-        user = result.scalar_one()
-        return TwoFAVerifyResponse(access_token=access_token, token_type="bearer", user=_user_to_response(user))
+        return await _complete_2fa_login(db, request, response, user, username)
 
     # Verification succeeded (TOTP or email) — consume the pre-auth token.
     # C-1: Check the return value; if None the token was already consumed by a
@@ -1249,19 +1221,7 @@ async def verify_2fa(
     consumed_username = await consume_pre_auth_token(db, body.pre_auth_token, challenge_id=challenge_id)
     if not consumed_username:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired pre-auth token")
-    await clear_failed_attempts(db, username)
-
-    access_token = await issue_login_token(db, request, response, user.username)
-
-    # Reload with groups for permission calculation
-    result = await db.execute(select(User).where(User.id == user.id).options(selectinload(User.groups)))
-    user = result.scalar_one()
-
-    return TwoFAVerifyResponse(
-        access_token=access_token,
-        token_type="bearer",
-        user=_user_to_response(user),
-    )
+    return await _complete_2fa_login(db, request, response, user, username)
 
 
 @router.delete("/2fa/admin/{user_id}")
@@ -1293,13 +1253,10 @@ async def admin_disable_2fa(
     totp = (await db.execute(select(UserTOTP).where(UserTOTP.user_id == user_id))).scalar_one_or_none()
     had_2fa = bool(totp is not None and totp.is_enabled) or await _get_email_2fa_enabled(db, user_id)
 
-    # Delete TOTP record
     await db.execute(delete(UserTOTP).where(UserTOTP.user_id == user_id))
 
-    # Disable email 2FA setting
     await _set_email_2fa_enabled(db, user_id, False)
 
-    # Invalidate all OTP codes
     await db.execute(
         UserOTPCode.__table__.update()  # type: ignore[attr-defined]
         .where(UserOTPCode.user_id == user_id)
@@ -1374,24 +1331,7 @@ async def create_oidc_provider(
     the BLOB columns (#1333). A fetch failure aborts the create with 400 —
     no half-configured provider is left in the DB.
     """
-    if body.default_group_id is not None:
-        grp_chk = await db.execute(select(Group).where(Group.id == body.default_group_id))
-        if not grp_chk.scalar_one_or_none():
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="default_group_id references a non-existent group",
-            )
-
-    # #3107 — every mapping value must reference an existing Bambuddy group,
-    # same answer default_group_id gets. Checked as a set: a mapping with three
-    # entries naming the same group is one lookup, not three.
-    if body.group_mapping:
-        missing_groups = await _missing_group_names(db, set(body.group_mapping.values()))
-        if missing_groups:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"group_mapping references non-existent groups: {', '.join(sorted(missing_groups))}",
-            )
+    await _validate_provider_groups(db, body.default_group_id, body.group_mapping)
 
     # Fetch the icon BEFORE creating the row so a failure leaves the DB clean.
     icon_data: bytes | None = None
@@ -1446,6 +1386,15 @@ def _refuse_if_env_managed(provider: OIDCProvider) -> None:
         )
 
 
+async def _get_mutable_provider(db: AsyncSession, provider_id: int) -> OIDCProvider:
+    result = await db.execute(select(OIDCProvider).where(OIDCProvider.id == provider_id))
+    provider = result.scalar_one_or_none()
+    if provider is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Provider not found")
+    _refuse_if_env_managed(provider)
+    return provider
+
+
 async def _missing_group_names(db: AsyncSession, names: set[str]) -> set[str]:
     """#3107 — names from a group_mapping with no matching Bambuddy group.
 
@@ -1459,6 +1408,29 @@ async def _missing_group_names(db: AsyncSession, names: set[str]) -> set[str]:
         return set()
     exact = set((await db.execute(select(Group.name).where(Group.name.in_(names)))).scalars().all())
     return names - exact
+
+
+async def _validate_provider_groups(
+    db: AsyncSession, default_group_id: int | None, group_mapping: dict[str, str] | None
+) -> None:
+    if default_group_id is not None:
+        grp_chk = await db.execute(select(Group).where(Group.id == default_group_id))
+        if not grp_chk.scalar_one_or_none():
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="default_group_id references a non-existent group",
+            )
+
+    # #3107 — every mapping value must reference an existing Bambuddy group,
+    # same answer default_group_id gets. Checked as a set: a mapping with three
+    # entries naming the same group is one lookup, not three.
+    if group_mapping:
+        missing_groups = await _missing_group_names(db, set(group_mapping.values()))
+        if missing_groups:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"group_mapping references non-existent groups: {', '.join(sorted(missing_groups))}",
+            )
 
 
 @router.put("/oidc/providers/{provider_id}", response_model=OIDCProviderResponse)
@@ -1480,30 +1452,10 @@ async def update_oidc_provider(
     On fetch failure the request aborts with 400 *before* commit, so the
     existing cached bytes (if any) remain untouched.
     """
-    result2 = await db.execute(select(OIDCProvider).where(OIDCProvider.id == provider_id))
-    provider = result2.scalar_one_or_none()
-    if not provider:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Provider not found")
-    _refuse_if_env_managed(provider)
+    provider = await _get_mutable_provider(db, provider_id)
 
-    if body.default_group_id is not None:
-        grp_chk = await db.execute(select(Group).where(Group.id == body.default_group_id))
-        if not grp_chk.scalar_one_or_none():
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="default_group_id references a non-existent group",
-            )
-
-    # #3107 — same existence check as the create route, on the submitted
-    # mapping only. A null group_mapping (field absent) leaves the stored one
-    # alone; an explicit {} empties it, and emptiness needs no group lookup.
-    if body.group_mapping:
-        missing_groups = await _missing_group_names(db, set(body.group_mapping.values()))
-        if missing_groups:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"group_mapping references non-existent groups: {', '.join(sorted(missing_groups))}",
-            )
+    # A null mapping leaves the stored one alone, while an explicit {} empties it.
+    await _validate_provider_groups(db, body.default_group_id, body.group_mapping)
 
     dumped = body.model_dump(exclude_none=True)
 
@@ -1570,11 +1522,7 @@ async def delete_oidc_provider(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> dict:
     """Delete an OIDC provider and all its user links (admin only)."""
-    result2 = await db.execute(select(OIDCProvider).where(OIDCProvider.id == provider_id))
-    provider = result2.scalar_one_or_none()
-    if not provider:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Provider not found")
-    _refuse_if_env_managed(provider)
+    provider = await _get_mutable_provider(db, provider_id)
 
     await db.delete(provider)
     await db.commit()
@@ -1640,11 +1588,7 @@ async def delete_oidc_provider_icon(
     the login page rendered a blank fallback (confusing half-state).
     To re-add an icon the admin re-types the URL in the edit form.
     """
-    result = await db.execute(select(OIDCProvider).where(OIDCProvider.id == provider_id))
-    provider = result.scalar_one_or_none()
-    if provider is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Provider not found")
-    _refuse_if_env_managed(provider)
+    provider = await _get_mutable_provider(db, provider_id)
 
     # Setting deferred columns is safe — no read happens, just a write.
     provider.icon_url = None
@@ -1674,11 +1618,7 @@ async def refresh_oidc_provider_icon(
     Failure to refetch returns 400 *before* commit, so the previously cached
     bytes survive intact.
     """
-    result = await db.execute(select(OIDCProvider).where(OIDCProvider.id == provider_id))
-    provider = result.scalar_one_or_none()
-    if provider is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Provider not found")
-    _refuse_if_env_managed(provider)
+    provider = await _get_mutable_provider(db, provider_id)
     if not provider.icon_url:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1707,7 +1647,6 @@ async def oidc_authorize(
     if not provider:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Provider not found or not enabled")
 
-    # Fetch discovery document
     discovery_url = f"{provider.issuer_url.rstrip('/')}/.well-known/openid-configuration"
     try:
         async with httpx.AsyncClient(timeout=10) as client:
@@ -1735,7 +1674,6 @@ async def oidc_authorize(
     redirect_uri = f"{external_url}/api/v1/auth/oidc/callback"
 
     now = datetime.now(timezone.utc)
-    # Prune expired OIDC states from the DB
     await db.execute(
         delete(AuthEphemeralToken).where(
             AuthEphemeralToken.token_type == TokenType.OIDC_STATE,
@@ -1821,7 +1759,6 @@ async def oidc_callback(
         provider_id, nonce, code_verifier = state_row
         await db.commit()
 
-        # Load provider
         result = await db.execute(select(OIDCProvider).where(OIDCProvider.id == provider_id))
         provider = result.scalar_one_or_none()
         if not provider:
@@ -1976,7 +1913,6 @@ async def oidc_callback(
             user: User | None = None
 
             if link:
-                # Existing link → load the linked user
                 user_result = await db.execute(
                     select(User).where(User.id == link.user_id).options(selectinload(User.groups))
                 )
@@ -2227,10 +2163,6 @@ async def oidc_exchange(
     user = await get_user_by_username(db, username)
     if not user or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found or inactive")
-
-    # Reload with groups
-    result = await db.execute(select(User).where(User.id == user.id).options(selectinload(User.groups)))
-    user = result.scalar_one()
 
     # C4: Check whether the user has any 2FA method enabled.
     totp_result = await db.execute(select(UserTOTP).where(UserTOTP.user_id == user.id))

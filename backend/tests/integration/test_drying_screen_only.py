@@ -40,7 +40,6 @@ def live_state():
         yield m
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("model", ["P1S", "P1P"])
 @pytest.mark.parametrize("action", ["start", "stop"])
@@ -58,7 +57,6 @@ async def test_screen_only_model_refuses_drying(
     mqtt_send.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("action", ["start", "stop"])
 async def test_commandable_model_still_dries(async_client: AsyncClient, printer_factory, mqtt_send, live_state, action):

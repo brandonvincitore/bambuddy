@@ -57,9 +57,10 @@ describe('LinkTagModal', () => {
 
     expect(screen.getByText('Move tag to another spool')).toBeInTheDocument();
     expect(screen.getByText(/already booked to #61 stays with #61/)).toBeInTheDocument();
-    await waitFor(() => expect(screen.getAllByRole('radio')).toHaveLength(2));
     // The spool that has the tag is no choice.
-    expect(screen.getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['64', '73']);
+    await waitFor(() => {
+      expect(screen.getAllByRole<HTMLInputElement>('radio').map((radio) => radio.value)).toEqual(['64', '73']);
+    });
 
     fireEvent.click(screen.getAllByRole('radio')[1]);
     fireEvent.click(screen.getByRole('button', { name: 'Move to #73' }));

@@ -80,11 +80,11 @@
 .ws-main .ws-files-actions > div:first-child { background: var(--ws-card); border: 1px solid var(--ws-line); border-radius: 11px; }
 .ws-main .ws-files-actions > div:first-child button { padding: 8px; }
 .ws-main .ws-files-actions > div:first-child .text-white { color: var(--ws-green); background: var(--ws-tint); border-radius: 7px; }
-.ws-main .ws-stock-summary, .ws-main .ws-queue-summary {
+.ws-main .ws-stock-summary{
   gap: 0; background: var(--ws-card); border: 1px solid var(--ws-line); border-radius: 16px;
   grid-template-columns: repeat(5, minmax(0,1fr)); display: grid; padding: 5px;
 }
-.ws-main .ws-stock-summary > div, .ws-main .ws-queue-summary > div {
+.ws-main .ws-stock-summary > div{
   padding: 14px; background: transparent; border-radius: 0; min-width: 0; overflow-wrap: anywhere;
 }
 .ws-main .ws-inventory > :not(:last-child) { margin-bottom: 14px; }
@@ -100,12 +100,8 @@
 .ws-main .ws-stock-search > div:first-child { flex: 1 1 140px; min-width: 0; }
 .ws-main .ws-stock-views { margin-left: auto; }
 .ws-main .ws-stock-summary .uppercase { text-transform: none; letter-spacing: 0; font-size: 13px; }
-.ws-main .ws-stock-summary > div > div:first-child svg, .ws-main .ws-queue-summary svg { color: var(--ws-muted); }
+.ws-main .ws-stock-summary > div > div:first-child svg{ color: var(--ws-muted); }
 .ws-main .ws-stock-summary form { flex-wrap: wrap; }
-.ws-main .ws-queue-summary > div > span { display: none; }
-.ws-main .ws-queue-summary > div > div { display: grid; grid-template-columns: auto 1fr; }
-.ws-main .ws-queue-summary .text-white { font-size: 20px; grid-row: 2; grid-column: 1 / -1; }
-.ws-main .ws-queue-summary .text-bambu-gray { font-size: 13px; }
 .ws-main .ws-filter-trigger {
   display: flex; gap: 6px; align-items: center; font-size: 14px; font-weight: 550;
   min-height: 38px; background: var(--ws-card); border: 1px solid var(--ws-line); padding: 6px 12px; border-radius: 10px;
@@ -126,10 +122,9 @@
   .ws-main .fixed.bottom-0.z-20 { bottom: var(--ws-bottom); }
 }
 @media (max-width: 900px) {
-  .ws-main .ws-stock-summary, .ws-main .ws-queue-summary { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .ws-main .ws-stock-summary > div, .ws-main .ws-queue-summary > div { padding: 10px; }
+  .ws-main .ws-stock-summary{ grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .ws-main .ws-stock-summary > div{ padding: 10px; }
   .ws-main .ws-stock-summary > .ws-stock-materials { order: 1; grid-column: 1/-1; }
-  .ws-main .ws-queue-summary > div:last-child { display: none; } /* History count also appears on its tab. */
   .ws-main .ws-stock-summary > .ws-stock-materials > div:first-child { display: none; }
   .ws-main .ws-stock-summary > .ws-stock-materials > div { margin: 0; }
 }

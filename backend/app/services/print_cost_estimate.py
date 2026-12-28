@@ -20,7 +20,6 @@ from backend.app.services.inventory_mode import spoolman_owns_assignments
 from backend.app.services.printer_manager import printer_tray_layout
 from backend.app.utils import threemf_tools
 from backend.app.utils.safe_path import safe_join_under
-from backend.app.utils.tray_ids import TrayLayout
 
 if TYPE_CHECKING:
     from backend.app.services.archive_cost_estimate import SpoolmanOnce
@@ -164,10 +163,6 @@ def _parse_mapping(mapping: list[int] | str | None) -> list[int] | None:
             return None
         return parsed if isinstance(parsed, list) else None
     return None
-
-
-def _global_tray_id(assignment, layout: TrayLayout) -> int:
-    return layout.tray_from_slot_key(assignment.ams_id, assignment.tray_id)
 
 
 async def _spoolman_cost_by_tray(
@@ -391,7 +386,7 @@ async def _cost_at_mapped_spools(
             .all()
         )
         layout = printer_tray_layout(printer_id)
-        cost_by_tray = {_global_tray_id(a, layout): a.spool.cost_per_kg for a in assignments}
+        cost_by_tray = {layout.tray_from_slot_key(a.ams_id, a.tray_id): a.spool.cost_per_kg for a in assignments}
 
     total = 0.0
     slot_grams = 0.0

@@ -8,9 +8,6 @@
  * scheduler uses that bit to decide whether a hold is worth a notification
  * (`PrintScheduler._is_busy_only`), and the UI needs the same distinction to
  * decide whether a held item still belongs on a forecast.
- *
- * Kept in one place on this side too, so the two halves of the contract are one
- * grep apart.
  */
 
 /** Does this reason mean "waiting its turn", rather than "waiting for you"? */
@@ -46,10 +43,8 @@ type Translate = (key: string, options?: Record<string, unknown>) => string;
 /**
  * Render the scheduler's English `waiting_reason` in the user's language (#3587).
  *
- * Wire format: " | "-separated parts, optionally followed (at the very end of
- * the whole string) by " · priority in N h" or " · has priority". Only the
- * "Waiting for filament: " prefix and that suffix are translated; every other
- * part (Busy, offline, matcher text) stays as the backend wrote it.
+ * Translate recognized clauses separated by " | " and the optional priority suffix.
+ * Preserve unfamiliar clauses as the backend sent them.
  */
 export function formatWaitingReason(reason: string, t: Translate): string {
   let body = reason;

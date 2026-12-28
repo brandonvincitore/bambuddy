@@ -4,8 +4,6 @@ import asyncio
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.services.spoolbuddy_ssh import (
     _get_ssh_key_dir,
     _run_ssh_command,
@@ -37,7 +35,6 @@ def test_get_ssh_key_dir_returns_existing(tmp_path):
 # -- get_or_create_keypair -----------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_get_or_create_keypair_returns_existing(tmp_path):
     ssh_dir = tmp_path / "spoolbuddy" / "ssh"
     ssh_dir.mkdir(parents=True)
@@ -52,7 +49,6 @@ async def test_get_or_create_keypair_returns_existing(tmp_path):
         assert result == (priv, pub)
 
 
-@pytest.mark.asyncio
 async def test_get_or_create_keypair_generates_new(tmp_path):
     """Key generation runs in-process via `cryptography` — no ssh-keygen subprocess.
 
@@ -83,7 +79,6 @@ async def test_get_or_create_keypair_generates_new(tmp_path):
         assert isinstance(loaded, ed25519.Ed25519PrivateKey)
 
 
-@pytest.mark.asyncio
 async def test_get_or_create_keypair_does_not_shell_out(tmp_path):
     """Regression guard: must not invoke any subprocess (fixes Docker PUID bug)."""
     with (
@@ -98,7 +93,6 @@ async def test_get_or_create_keypair_does_not_shell_out(tmp_path):
 # -- get_public_key ------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_get_public_key(tmp_path):
     ssh_dir = tmp_path / "spoolbuddy" / "ssh"
     ssh_dir.mkdir(parents=True)
@@ -199,8 +193,6 @@ def test_detect_branch_default_main(tmp_path):
         patch("backend.app.services.spoolbuddy_ssh._APP_DIR", tmp_path),
         patch.dict(os.environ, {}, clear=True),
     ):
-        # Remove GIT_BRANCH if present
-        os.environ.pop("GIT_BRANCH", None)
         assert detect_current_branch() == "main"
 
 
@@ -213,15 +205,11 @@ def test_detect_branch_default_main(tmp_path):
 # subprocess entirely.
 
 
-@pytest.mark.asyncio
 async def test_run_ssh_command_success(tmp_path):
     key_file = tmp_path / "key"
     key_file.write_text("KEY")
 
-    mock_result = MagicMock()
-    mock_result.stdout = "hello\n"
-    mock_result.stderr = ""
-    mock_result.exit_status = 0
+    mock_result = MagicMock(stdout="hello\n", stderr="", exit_status=0)
 
     mock_server_key = MagicMock()
     mock_server_key.export_public_key.return_value = b"ssh-ed25519 AAAA test"
@@ -255,7 +243,6 @@ async def test_run_ssh_command_success(tmp_path):
     assert run_args.kwargs.get("check") is False
 
 
-@pytest.mark.asyncio
 async def test_run_ssh_command_with_known_hosts_skips_capture(tmp_path):
     """When known_hosts is provided, observed_host_key must be None."""
     import asyncssh
@@ -263,10 +250,7 @@ async def test_run_ssh_command_with_known_hosts_skips_capture(tmp_path):
     key_file = tmp_path / "key"
     key_file.write_text("KEY")
 
-    mock_result = MagicMock()
-    mock_result.stdout = ""
-    mock_result.stderr = ""
-    mock_result.exit_status = 0
+    mock_result = MagicMock(stdout="", stderr="", exit_status=0)
 
     mock_conn = AsyncMock()
     mock_conn.run = AsyncMock(return_value=mock_result)
@@ -283,7 +267,6 @@ async def test_run_ssh_command_with_known_hosts_skips_capture(tmp_path):
     mock_conn.get_server_host_key.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_run_ssh_command_host_key_mismatch(tmp_path):
     """HostKeyNotVerifiable must surface as rc=255 with a safe message (H1)."""
     import asyncssh
@@ -302,16 +285,12 @@ async def test_run_ssh_command_host_key_mismatch(tmp_path):
     assert observed_key is None
 
 
-@pytest.mark.asyncio
 async def test_run_ssh_command_no_subprocess(tmp_path):
     """Regression guard: _run_ssh_command must not spawn any subprocess."""
     key_file = tmp_path / "key"
     key_file.write_text("KEY")
 
-    mock_result = MagicMock()
-    mock_result.stdout = ""
-    mock_result.stderr = ""
-    mock_result.exit_status = 0
+    mock_result = MagicMock(stdout="", stderr="", exit_status=0)
 
     mock_conn = AsyncMock()
     mock_conn.run = AsyncMock(return_value=mock_result)
@@ -328,7 +307,6 @@ async def test_run_ssh_command_no_subprocess(tmp_path):
     mock_exec.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_run_ssh_command_connection_failure(tmp_path):
     """Connection errors should surface as rc=255 with the asyncssh message."""
     import asyncssh
@@ -347,7 +325,6 @@ async def test_run_ssh_command_connection_failure(tmp_path):
     assert "Connection refused" in stderr
 
 
-@pytest.mark.asyncio
 async def test_run_ssh_command_os_error(tmp_path):
     """OS-level connection errors (DNS, route) also map to rc=255."""
     key_file = tmp_path / "key"
@@ -363,7 +340,6 @@ async def test_run_ssh_command_os_error(tmp_path):
     assert "Network is unreachable" in stderr
 
 
-@pytest.mark.asyncio
 async def test_run_ssh_command_timeout(tmp_path):
     """asyncio.timeout should convert long-running commands into rc=-1."""
     key_file = tmp_path / "key"
@@ -389,6 +365,11 @@ async def test_run_ssh_command_timeout(tmp_path):
 
 def _make_update_mocks(tmp_path):
     """Create common mocks for perform_ssh_update tests."""
+    ssh_dir = tmp_path / "spoolbuddy" / "ssh"
+    ssh_dir.mkdir(parents=True)
+    (ssh_dir / "id_ed25519").write_text("PRIVATE")
+    (ssh_dir / "id_ed25519.pub").write_text("PUBLIC")
+
     mock_db_device = MagicMock()
     mock_db_device.update_status = None
     mock_db_device.update_message = None
@@ -412,14 +393,19 @@ def _make_update_mocks(tmp_path):
     return mock_db_device, mock_ctx, mock_ws
 
 
-@pytest.mark.asyncio
+async def _run_update(tmp_path, mock_ssh, branch, mock_ctx, mock_ws):
+    with (
+        patch("backend.app.services.spoolbuddy_ssh.settings", base_dir=tmp_path),
+        patch("backend.app.services.spoolbuddy_ssh._run_ssh_command", side_effect=mock_ssh),
+        patch("backend.app.services.spoolbuddy_ssh.detect_current_branch", return_value=branch),
+        patch("backend.app.core.database.async_session", return_value=mock_ctx),
+        patch("backend.app.api.routes.spoolbuddy.ws_manager", mock_ws),
+    ):
+        await perform_ssh_update("sb-test", "10.0.0.1")
+
+
 async def test_perform_ssh_update_success(tmp_path):
     """Full update flow: all SSH commands succeed."""
-    ssh_dir = tmp_path / "spoolbuddy" / "ssh"
-    ssh_dir.mkdir(parents=True)
-    (ssh_dir / "id_ed25519").write_text("PRIVATE")
-    (ssh_dir / "id_ed25519.pub").write_text("PUBLIC")
-
     ssh_calls = []
 
     async def mock_ssh(ip, cmd, key, *, known_hosts=None, timeout=60):
@@ -428,16 +414,8 @@ async def test_perform_ssh_update_success(tmp_path):
 
     _, mock_ctx, mock_ws = _make_update_mocks(tmp_path)
 
-    with (
-        patch("backend.app.services.spoolbuddy_ssh.settings") as mock_settings,
-        patch("backend.app.services.spoolbuddy_ssh._run_ssh_command", side_effect=mock_ssh),
-        patch("backend.app.services.spoolbuddy_ssh.detect_current_branch", return_value="dev"),
-        patch("backend.app.services.spoolbuddy_ssh.asyncssh.import_known_hosts", return_value=MagicMock()),
-        patch("backend.app.core.database.async_session", return_value=mock_ctx),
-        patch("backend.app.api.routes.spoolbuddy.ws_manager", mock_ws),
-    ):
-        mock_settings.base_dir = tmp_path
-        await perform_ssh_update("sb-test", "10.0.0.1")
+    with patch("backend.app.services.spoolbuddy_ssh.asyncssh.import_known_hosts", return_value=MagicMock()):
+        await _run_update(tmp_path, mock_ssh, "dev", mock_ctx, mock_ws)
 
     # Should have run: echo ok, git fetch, git checkout+reset, pip install,
     # systemctl restart, find (SW cleanup), systemctl restart getty
@@ -453,15 +431,9 @@ async def test_perform_ssh_update_success(tmp_path):
     assert mock_ws.broadcast.call_count >= 4
 
 
-@pytest.mark.asyncio
 async def test_perform_ssh_update_branch_is_shell_quoted(tmp_path):
     """Branch name with shell-special chars must be quoted in all git commands (L1 fix)."""
     import shlex
-
-    ssh_dir = tmp_path / "spoolbuddy" / "ssh"
-    ssh_dir.mkdir(parents=True)
-    (ssh_dir / "id_ed25519").write_text("PRIVATE")
-    (ssh_dir / "id_ed25519.pub").write_text("PUBLIC")
 
     # A branch name containing a semicolon — shell-injection without quoting
     dangerous_branch = "dev; echo pwned"
@@ -475,16 +447,8 @@ async def test_perform_ssh_update_branch_is_shell_quoted(tmp_path):
 
     _, mock_ctx, mock_ws = _make_update_mocks(tmp_path)
 
-    with (
-        patch("backend.app.services.spoolbuddy_ssh.settings") as mock_settings,
-        patch("backend.app.services.spoolbuddy_ssh._run_ssh_command", side_effect=mock_ssh),
-        patch("backend.app.services.spoolbuddy_ssh.detect_current_branch", return_value=dangerous_branch),
-        patch("backend.app.services.spoolbuddy_ssh.asyncssh.import_known_hosts", return_value=MagicMock()),
-        patch("backend.app.core.database.async_session", return_value=mock_ctx),
-        patch("backend.app.api.routes.spoolbuddy.ws_manager", mock_ws),
-    ):
-        mock_settings.base_dir = tmp_path
-        await perform_ssh_update("sb-test", "10.0.0.1")
+    with patch("backend.app.services.spoolbuddy_ssh.asyncssh.import_known_hosts", return_value=MagicMock()):
+        await _run_update(tmp_path, mock_ssh, dangerous_branch, mock_ctx, mock_ws)
 
     # All git commands must use the shell-quoted form, never the raw dangerous string
     git_cmds = [c for c in ssh_calls if "fetch" in c or "checkout" in c or "reset" in c]
@@ -493,14 +457,8 @@ async def test_perform_ssh_update_branch_is_shell_quoted(tmp_path):
         assert dangerous_branch not in cmd.replace(safe_branch, ""), f"Raw dangerous branch in: {cmd}"
 
 
-@pytest.mark.asyncio
 async def test_perform_ssh_update_tofu_stores_host_key(tmp_path):
     """On first connect (no stored key), the observed host key must be persisted (H1)."""
-    ssh_dir = tmp_path / "spoolbuddy" / "ssh"
-    ssh_dir.mkdir(parents=True)
-    (ssh_dir / "id_ed25519").write_text("PRIVATE")
-    (ssh_dir / "id_ed25519.pub").write_text("PUBLIC")
-
     FAKE_HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 fakehostkey"
     call_count = 0
 
@@ -514,28 +472,15 @@ async def test_perform_ssh_update_tofu_stores_host_key(tmp_path):
     mock_device, mock_ctx, mock_ws = _make_update_mocks(tmp_path)
     mock_device.ssh_host_key = None  # no stored key
 
-    with (
-        patch("backend.app.services.spoolbuddy_ssh.settings") as mock_settings,
-        patch("backend.app.services.spoolbuddy_ssh._run_ssh_command", side_effect=mock_ssh),
-        patch("backend.app.services.spoolbuddy_ssh.detect_current_branch", return_value="main"),
-        patch("backend.app.services.spoolbuddy_ssh.asyncssh.import_known_hosts", return_value=MagicMock()),
-        patch("backend.app.core.database.async_session", return_value=mock_ctx),
-        patch("backend.app.api.routes.spoolbuddy.ws_manager", mock_ws),
-    ):
-        mock_settings.base_dir = tmp_path
-        await perform_ssh_update("sb-test", "10.0.0.1")
+    with patch("backend.app.services.spoolbuddy_ssh.asyncssh.import_known_hosts", return_value=MagicMock()):
+        await _run_update(tmp_path, mock_ssh, "main", mock_ctx, mock_ws)
 
     # Device's ssh_host_key should have been set to the observed key
     assert mock_device.ssh_host_key == FAKE_HOST_KEY
 
 
-@pytest.mark.asyncio
 async def test_perform_ssh_update_ssh_failure(tmp_path):
     """SSH connectivity check fails — should set error status."""
-    ssh_dir = tmp_path / "spoolbuddy" / "ssh"
-    ssh_dir.mkdir(parents=True)
-    (ssh_dir / "id_ed25519").write_text("PRIVATE")
-    (ssh_dir / "id_ed25519.pub").write_text("PUBLIC")
 
     async def mock_ssh(ip, cmd, key, *, known_hosts=None, timeout=60):
         if "echo ok" in cmd:
@@ -544,15 +489,7 @@ async def test_perform_ssh_update_ssh_failure(tmp_path):
 
     mock_device, mock_ctx, mock_ws = _make_update_mocks(tmp_path)
 
-    with (
-        patch("backend.app.services.spoolbuddy_ssh.settings") as mock_settings,
-        patch("backend.app.services.spoolbuddy_ssh._run_ssh_command", side_effect=mock_ssh),
-        patch("backend.app.services.spoolbuddy_ssh.detect_current_branch", return_value="main"),
-        patch("backend.app.core.database.async_session", return_value=mock_ctx),
-        patch("backend.app.api.routes.spoolbuddy.ws_manager", mock_ws),
-    ):
-        mock_settings.base_dir = tmp_path
-        await perform_ssh_update("sb-test", "10.0.0.1")
+    await _run_update(tmp_path, mock_ssh, "main", mock_ctx, mock_ws)
 
     # Should broadcast error status
     error_broadcasts = [c for c in mock_ws.broadcast.call_args_list if c[0][0].get("update_status") == "error"]
@@ -560,14 +497,8 @@ async def test_perform_ssh_update_ssh_failure(tmp_path):
     assert "SSH connection failed" in error_broadcasts[0][0][0]["update_message"]
 
 
-@pytest.mark.asyncio
 async def test_perform_ssh_update_git_fetch_failure(tmp_path):
     """Git fetch fails — should set error and stop."""
-    ssh_dir = tmp_path / "spoolbuddy" / "ssh"
-    ssh_dir.mkdir(parents=True)
-    (ssh_dir / "id_ed25519").write_text("PRIVATE")
-    (ssh_dir / "id_ed25519.pub").write_text("PUBLIC")
-
     ssh_calls = []
 
     async def mock_ssh(ip, cmd, key, *, known_hosts=None, timeout=60):
@@ -578,30 +509,16 @@ async def test_perform_ssh_update_git_fetch_failure(tmp_path):
 
     _, mock_ctx, mock_ws = _make_update_mocks(tmp_path)
 
-    with (
-        patch("backend.app.services.spoolbuddy_ssh.settings") as mock_settings,
-        patch("backend.app.services.spoolbuddy_ssh._run_ssh_command", side_effect=mock_ssh),
-        patch("backend.app.services.spoolbuddy_ssh.detect_current_branch", return_value="main"),
-        patch("backend.app.services.spoolbuddy_ssh.asyncssh.import_known_hosts", return_value=MagicMock()),
-        patch("backend.app.core.database.async_session", return_value=mock_ctx),
-        patch("backend.app.api.routes.spoolbuddy.ws_manager", mock_ws),
-    ):
-        mock_settings.base_dir = tmp_path
-        await perform_ssh_update("sb-test", "10.0.0.1")
+    with patch("backend.app.services.spoolbuddy_ssh.asyncssh.import_known_hosts", return_value=MagicMock()):
+        await _run_update(tmp_path, mock_ssh, "main", mock_ctx, mock_ws)
 
     # Should stop after git fetch — no checkout, pip, restart
     assert len(ssh_calls) == 2  # echo ok + git fetch
     assert not any("checkout" in c for c in ssh_calls)
 
 
-@pytest.mark.asyncio
 async def test_perform_ssh_update_uses_stored_host_key(tmp_path):
     """When device already has ssh_host_key set, all SSH calls must receive non-None known_hosts (Gap 1)."""
-    ssh_dir = tmp_path / "spoolbuddy" / "ssh"
-    ssh_dir.mkdir(parents=True)
-    (ssh_dir / "id_ed25519").write_text("PRIVATE")
-    (ssh_dir / "id_ed25519.pub").write_text("PUBLIC")
-
     STORED_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 storedkey"
     SENTINEL_KNOWN_HOSTS = MagicMock(name="known_hosts_sentinel")
     received_known_hosts = []
@@ -613,19 +530,11 @@ async def test_perform_ssh_update_uses_stored_host_key(tmp_path):
     mock_device, mock_ctx, mock_ws = _make_update_mocks(tmp_path)
     mock_device.ssh_host_key = STORED_KEY
 
-    with (
-        patch("backend.app.services.spoolbuddy_ssh.settings") as mock_settings,
-        patch("backend.app.services.spoolbuddy_ssh._run_ssh_command", side_effect=mock_ssh),
-        patch("backend.app.services.spoolbuddy_ssh.detect_current_branch", return_value="main"),
-        patch(
-            "backend.app.services.spoolbuddy_ssh.asyncssh.import_known_hosts",
-            return_value=SENTINEL_KNOWN_HOSTS,
-        ),
-        patch("backend.app.core.database.async_session", return_value=mock_ctx),
-        patch("backend.app.api.routes.spoolbuddy.ws_manager", mock_ws),
+    with patch(
+        "backend.app.services.spoolbuddy_ssh.asyncssh.import_known_hosts",
+        return_value=SENTINEL_KNOWN_HOSTS,
     ):
-        mock_settings.base_dir = tmp_path
-        await perform_ssh_update("sb-test", "10.0.0.1")
+        await _run_update(tmp_path, mock_ssh, "main", mock_ctx, mock_ws)
 
     # Every SSH call must have received the sentinel known_hosts object (not None)
     assert len(received_known_hosts) >= 2, "Expected at least 2 SSH calls"
@@ -633,14 +542,8 @@ async def test_perform_ssh_update_uses_stored_host_key(tmp_path):
         assert kh is SENTINEL_KNOWN_HOSTS, f"Expected sentinel known_hosts but got: {kh}"
 
 
-@pytest.mark.asyncio
 async def test_perform_ssh_update_corrupt_stored_key_falls_back_to_tofu(tmp_path):
     """When stored ssh_host_key can't be parsed, update continues with known_hosts=None (Gap 2)."""
-    ssh_dir = tmp_path / "spoolbuddy" / "ssh"
-    ssh_dir.mkdir(parents=True)
-    (ssh_dir / "id_ed25519").write_text("PRIVATE")
-    (ssh_dir / "id_ed25519.pub").write_text("PUBLIC")
-
     ssh_calls = []
 
     async def mock_ssh(ip, cmd, key, *, known_hosts=None, timeout=60):
@@ -650,20 +553,12 @@ async def test_perform_ssh_update_corrupt_stored_key_falls_back_to_tofu(tmp_path
     mock_device, mock_ctx, mock_ws = _make_update_mocks(tmp_path)
     mock_device.ssh_host_key = "THIS-IS-NOT-A-VALID-KEY"
 
-    with (
-        patch("backend.app.services.spoolbuddy_ssh.settings") as mock_settings,
-        patch("backend.app.services.spoolbuddy_ssh._run_ssh_command", side_effect=mock_ssh),
-        patch("backend.app.services.spoolbuddy_ssh.detect_current_branch", return_value="main"),
-        patch(
-            "backend.app.services.spoolbuddy_ssh.asyncssh.import_known_hosts",
-            side_effect=ValueError("Malformed key"),
-        ),
-        patch("backend.app.core.database.async_session", return_value=mock_ctx),
-        patch("backend.app.api.routes.spoolbuddy.ws_manager", mock_ws),
+    with patch(
+        "backend.app.services.spoolbuddy_ssh.asyncssh.import_known_hosts",
+        side_effect=ValueError("Malformed key"),
     ):
-        mock_settings.base_dir = tmp_path
         # Must not raise — corrupt key degrades gracefully
-        await perform_ssh_update("sb-test", "10.0.0.1")
+        await _run_update(tmp_path, mock_ssh, "main", mock_ctx, mock_ws)
 
     # Update must have completed all steps despite the corrupt key
     assert any("echo ok" in c for c in ssh_calls)
@@ -674,17 +569,11 @@ async def test_perform_ssh_update_corrupt_stored_key_falls_back_to_tofu(tmp_path
     assert not error_broadcasts, f"Got unexpected error broadcast: {error_broadcasts}"
 
 
-@pytest.mark.asyncio
 async def test_perform_ssh_update_passes_str_not_bytes_to_import_known_hosts(tmp_path):
     """asyncssh.import_known_hosts() is a str-only API — passing bytes crashes
     inside its line parser (`line.startswith('#')` against a bytes line raises
     TypeError). Pin both call sites — the stored-key parse and the just-stored
     TOFU re-parse — to ensure we never re-introduce the .encode() bug."""
-    ssh_dir = tmp_path / "spoolbuddy" / "ssh"
-    ssh_dir.mkdir(parents=True)
-    (ssh_dir / "id_ed25519").write_text("PRIVATE")
-    (ssh_dir / "id_ed25519.pub").write_text("PUBLIC")
-
     captured_args: list[object] = []
 
     def capture_import(arg):
@@ -700,19 +589,11 @@ async def test_perform_ssh_update_passes_str_not_bytes_to_import_known_hosts(tmp
     mock_device, mock_ctx, mock_ws = _make_update_mocks(tmp_path)
     mock_device.ssh_host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 storedkey"
 
-    with (
-        patch("backend.app.services.spoolbuddy_ssh.settings") as mock_settings,
-        patch("backend.app.services.spoolbuddy_ssh._run_ssh_command", side_effect=mock_ssh),
-        patch("backend.app.services.spoolbuddy_ssh.detect_current_branch", return_value="main"),
-        patch(
-            "backend.app.services.spoolbuddy_ssh.asyncssh.import_known_hosts",
-            side_effect=capture_import,
-        ),
-        patch("backend.app.core.database.async_session", return_value=mock_ctx),
-        patch("backend.app.api.routes.spoolbuddy.ws_manager", mock_ws),
+    with patch(
+        "backend.app.services.spoolbuddy_ssh.asyncssh.import_known_hosts",
+        side_effect=capture_import,
     ):
-        mock_settings.base_dir = tmp_path
-        await perform_ssh_update("sb-test", "10.0.0.1")
+        await _run_update(tmp_path, mock_ssh, "main", mock_ctx, mock_ws)
 
     assert captured_args, "import_known_hosts was never called"
     for arg in captured_args:
@@ -720,10 +601,6 @@ async def test_perform_ssh_update_passes_str_not_bytes_to_import_known_hosts(tmp
 
 
 async def _update_with_pip_result(tmp_path, pip_result):
-    ssh_dir = tmp_path / "spoolbuddy" / "ssh"
-    ssh_dir.mkdir(parents=True)
-    (ssh_dir / "id_ed25519").write_text("PRIVATE")
-    (ssh_dir / "id_ed25519.pub").write_text("PUBLIC")
     calls: list[tuple[str, float]] = []
 
     async def mock_ssh(ip, cmd, key, *, known_hosts=None, timeout=60):
@@ -733,21 +610,12 @@ async def _update_with_pip_result(tmp_path, pip_result):
         return 0, "ok", "", "ssh-ed25519 AAAA fakehostkey"
 
     _, mock_ctx, mock_ws = _make_update_mocks(tmp_path)
-    with (
-        patch("backend.app.services.spoolbuddy_ssh.settings") as mock_settings,
-        patch("backend.app.services.spoolbuddy_ssh._run_ssh_command", side_effect=mock_ssh),
-        patch("backend.app.services.spoolbuddy_ssh.detect_current_branch", return_value="dev"),
-        patch("backend.app.services.spoolbuddy_ssh.asyncssh.import_known_hosts", return_value=MagicMock()),
-        patch("backend.app.core.database.async_session", return_value=mock_ctx),
-        patch("backend.app.api.routes.spoolbuddy.ws_manager", mock_ws),
-    ):
-        mock_settings.base_dir = tmp_path
-        await perform_ssh_update("sb-test", "10.0.0.1")
+    with patch("backend.app.services.spoolbuddy_ssh.asyncssh.import_known_hosts", return_value=MagicMock()):
+        await _run_update(tmp_path, mock_ssh, "dev", mock_ctx, mock_ws)
     last = mock_ws.broadcast.call_args_list[-1].args[0]
     return calls, last
 
 
-@pytest.mark.asyncio
 async def test_a_pip_timeout_stops_before_the_daemon_is_restarted(tmp_path):
     """TO-C12: pip may still be running on the Pi; restarting the daemon over a
     half-installed venv, and reporting success, hid that."""
@@ -758,7 +626,6 @@ async def test_a_pip_timeout_stops_before_the_daemon_is_restarted(tmp_path):
     assert not any("spoolbuddy.service" in cmd for cmd, _ in calls)
 
 
-@pytest.mark.asyncio
 async def test_a_failed_pip_install_completes_but_says_so(tmp_path):
     """A pip error still restarts (the daemon may not need the upgrade), but
     the final status names it, with pip's own output in the log."""
@@ -771,7 +638,6 @@ async def test_a_failed_pip_install_completes_but_says_so(tmp_path):
     assert any("spoolbuddy.service" in cmd for cmd, _ in calls)
 
 
-@pytest.mark.asyncio
 async def test_pip_gets_time_for_a_slow_pi(tmp_path):
     calls, _ = await _update_with_pip_result(tmp_path, (0, "ok", "", None))
 

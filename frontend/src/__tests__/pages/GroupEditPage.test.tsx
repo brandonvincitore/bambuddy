@@ -52,6 +52,33 @@ const mockGroup = {
   updated_at: '2024-01-01T00:00:00Z',
 };
 
+async function renderGroupEdit(groupId: number, client?: import('@tanstack/react-query').QueryClient) {
+  const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
+  const { MemoryRouter, Routes, Route } = await import('react-router-dom');
+  const { AuthProvider } = await import('../../contexts/AuthContext');
+  const { ToastProvider } = await import('../../contexts/ToastContext');
+  const { ThemeProvider } = await import('../../contexts/ThemeContext');
+  const { render: rtlRender } = await import('@testing-library/react');
+
+  const queryClient = client ?? new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  rtlRender(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <ThemeProvider>
+          <ToastProvider>
+            <MemoryRouter initialEntries={[`/groups/${groupId}/edit`]}>
+              <Routes>
+                <Route path="/groups/:id/edit" element={<GroupEditPage />} />
+                <Route path="/settings" element={<div>Settings</div>} />
+              </Routes>
+            </MemoryRouter>
+          </ToastProvider>
+        </ThemeProvider>
+      </AuthProvider>
+    </QueryClientProvider>
+  );
+}
+
 describe('GroupEditPage', () => {
   beforeEach(() => {
     server.use(
@@ -173,21 +200,6 @@ describe('GroupEditPage', () => {
       });
     });
 
-    it('select all selects all permissions', async () => {
-      const user = userEvent.setup();
-      render(<GroupEditPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Select All')).toBeInTheDocument();
-      });
-
-      await user.click(screen.getByText('Select All'));
-
-      await waitFor(() => {
-        expect(screen.getByText(/5 selected/)).toBeInTheDocument();
-      });
-    });
-
     it('clear all deselects all permissions', async () => {
       const user = userEvent.setup();
       render(<GroupEditPage />);
@@ -249,35 +261,12 @@ describe('GroupEditPage', () => {
       // under the global 60s staleTime, so reopening the editor showed the
       // pre-update snapshot. The fix invalidates the detail key AND primes the
       // cache with the server response so a re-mount sees fresh data.
-      const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
-      const { MemoryRouter, Routes, Route } = await import('react-router-dom');
-      const { AuthProvider } = await import('../../contexts/AuthContext');
-      const { ToastProvider } = await import('../../contexts/ToastContext');
-      const { ThemeProvider } = await import('../../contexts/ThemeContext');
-      const { render: rtlRender } = await import('@testing-library/react');
-
+      const { QueryClient } = await import('@tanstack/react-query');
       const queryClient = new QueryClient({
         defaultOptions: { queries: { staleTime: 60_000, retry: false } },
       });
       const user = userEvent.setup();
-
-      const wrapper = (
-        <QueryClientProvider client={queryClient}>
-          <AuthProvider>
-            <ThemeProvider>
-              <ToastProvider>
-                <MemoryRouter initialEntries={['/groups/2/edit']}>
-                  <Routes>
-                    <Route path="/groups/:id/edit" element={<GroupEditPage />} />
-                    <Route path="/settings" element={<div>Settings</div>} />
-                  </Routes>
-                </MemoryRouter>
-              </ToastProvider>
-            </ThemeProvider>
-          </AuthProvider>
-        </QueryClientProvider>
-      );
-      rtlRender(wrapper);
+      await renderGroupEdit(2, queryClient);
 
       // Wait for the group to load
       await waitFor(() => {
@@ -323,29 +312,7 @@ describe('GroupEditPage', () => {
           return HttpResponse.json({ ...mockGroup, ...patched });
         }),
       );
-      const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
-      const { MemoryRouter, Routes, Route } = await import('react-router-dom');
-      const { AuthProvider } = await import('../../contexts/AuthContext');
-      const { ToastProvider } = await import('../../contexts/ToastContext');
-      const { ThemeProvider } = await import('../../contexts/ThemeContext');
-      const { render: rtlRender } = await import('@testing-library/react');
-      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-      rtlRender(
-        <QueryClientProvider client={queryClient}>
-          <AuthProvider>
-            <ThemeProvider>
-              <ToastProvider>
-                <MemoryRouter initialEntries={['/groups/5/edit']}>
-                  <Routes>
-                    <Route path="/groups/:id/edit" element={<GroupEditPage />} />
-                    <Route path="/settings" element={<div>Settings</div>} />
-                  </Routes>
-                </MemoryRouter>
-              </ToastProvider>
-            </ThemeProvider>
-          </AuthProvider>
-        </QueryClientProvider>
-      );
+      await renderGroupEdit(5);
     };
 
     it('sends filament rules on save', async () => {
@@ -402,35 +369,9 @@ describe('GroupEditPage printer access (#1727)', () => {
     );
   };
 
-  const renderEdit = async () => {
-    const { MemoryRouter, Routes, Route } = await import('react-router-dom');
-    const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
-    const { AuthProvider } = await import('../../contexts/AuthContext');
-    const { ToastProvider } = await import('../../contexts/ToastContext');
-    const { ThemeProvider } = await import('../../contexts/ThemeContext');
-    const { render: rtlRender } = await import('@testing-library/react');
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    rtlRender(
-      <QueryClientProvider client={queryClient}>
-        <AuthProvider>
-          <ThemeProvider>
-            <ToastProvider>
-              <MemoryRouter initialEntries={['/groups/2/edit']}>
-                <Routes>
-                  <Route path="/groups/:id/edit" element={<GroupEditPage />} />
-                  <Route path="/settings" element={<div>Settings</div>} />
-                </Routes>
-              </MemoryRouter>
-            </ToastProvider>
-          </ThemeProvider>
-        </AuthProvider>
-      </QueryClientProvider>
-    );
-  };
-
   it('summarises a limited group and links to its printer access', async () => {
     setup({ ...mockGroup, restrict_printers: true, printer_ids: [2, 3], locations: ['Lab A'] });
-    await renderEdit();
+    await renderGroupEdit(2);
 
     await waitFor(() => expect(screen.getByDisplayValue('Operators')).toBeInTheDocument());
     expect(screen.getByText('Limited: 2 printers picked, 1 locations')).toBeInTheDocument();
@@ -444,7 +385,7 @@ describe('GroupEditPage printer access (#1727)', () => {
   it('never sends printer access, so saving here cannot undo the access page', async () => {
     setup({ ...mockGroup, restrict_printers: true, printer_ids: [2], locations: ['Lab A'] });
     const user = userEvent.setup();
-    await renderEdit();
+    await renderGroupEdit(2);
 
     await waitFor(() => expect(screen.getByDisplayValue('Operators')).toBeInTheDocument());
     await user.click(screen.getByText('Save'));
@@ -473,7 +414,7 @@ describe('GroupEditPage printer access (#1727)', () => {
 
   it('explains that Administrators always see every printer', async () => {
     setup({ ...mockGroup, id: 1, name: 'Administrators', restrict_printers: false, printer_ids: [], locations: [] });
-    await renderEdit();
+    await renderGroupEdit(2);
 
     await waitFor(() => expect(screen.getByDisplayValue('Administrators')).toBeInTheDocument());
     expect(screen.getByText('Administrators always see every printer.')).toBeInTheDocument();

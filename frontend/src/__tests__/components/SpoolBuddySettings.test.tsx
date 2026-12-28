@@ -1,11 +1,3 @@
-/**
- * Tests for the SpoolBuddySettings component.
- *
- * Covers:
- * - Lists all devices (not just the first), including stale duplicates
- * - Shows a duplicate warning when more than one device is registered
- * - Unregister button opens a confirm modal and calls the delete API
- */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
@@ -89,7 +81,6 @@ describe('SpoolBuddySettings', () => {
 
     render(<SpoolBuddySettings />);
 
-    // Warning text mentions device count
     expect(await screen.findByText(/2 devices registered/i)).toBeInTheDocument();
   });
 
@@ -113,18 +104,14 @@ describe('SpoolBuddySettings', () => {
 
     render(<SpoolBuddySettings />);
 
-    // Wait for both devices to render
     await screen.findByText('spoolbuddy-ghost');
 
-    // Click the unregister button on the ghost device card
     const unregisterButtons = screen.getAllByRole('button', { name: /unregister/i });
     // Two unregister buttons (one per card) — click the second one (ghost)
     await user.click(unregisterButtons[1]);
 
-    // Confirm modal opens with title
     expect(await screen.findByText(/unregister spoolbuddy device/i)).toBeInTheDocument();
 
-    // Click the confirm button inside the modal
     const confirmButtons = screen.getAllByRole('button', { name: /^unregister$/i });
     // Last one will be the modal's confirm button
     await user.click(confirmButtons[confirmButtons.length - 1]);

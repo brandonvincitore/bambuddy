@@ -141,7 +141,6 @@ async def test_a_key_left_with_no_printer_stays_so_after_a_restart(db_session):
 
 
 async def test_open_connections_lose_the_deleted_printer(async_client: AsyncClient, db_session):
-    """Their printer access is worked out at connect; SQLite gives the id to the next printer."""
     from unittest.mock import AsyncMock, patch
 
     _, b = await _printers(db_session)
@@ -268,7 +267,6 @@ def test_a_smart_plug_goes_with_its_printer_on_postgresql_too():
 
 @pytest.mark.parametrize("method", ["create", "update"])
 async def test_an_api_key_cant_be_given_a_printer_that_doesnt_exist(async_client: AsyncClient, db_session, method):
-    """SQLite would give that id to the next printer created, and the key with it."""
     a, _ = await _printers(db_session)
     if method == "create":
         response = await async_client.post("/api/v1/api-keys/", json={"name": "k", "printer_ids": [a, 999]})

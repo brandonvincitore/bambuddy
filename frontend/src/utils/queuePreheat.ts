@@ -12,13 +12,7 @@ export function useSoakSecondsLeft(
   preheat: Pick<QueuePreheat, 'stage' | 'soak_ends_at'> | null | undefined,
 ): number | null {
   const endsAt = preheat?.stage === 'soak' && preheat.soak_ends_at ? parseUTCDate(preheat.soak_ends_at)?.getTime() ?? null : null;
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (endsAt == null) return;
-    setNow(Date.now());
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, [endsAt]);
+  const now = useTickingNow(endsAt != null, 1000, endsAt);
   if (endsAt == null) return null;
   return Math.max(0, Math.round((endsAt - now) / 1000));
 }
@@ -90,13 +84,13 @@ export function preheatNoteText(note: PreheatNote | null | undefined, t: Transla
 }
 
 /** The time now, ticking every ``ms`` while ``active`` (a preheating row's ETA). */
-export function useTickingNow(active: boolean, ms: number): number {
+export function useTickingNow(active: boolean, ms: number, restartKey?: number | null): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
     setNow(Date.now());
     const id = setInterval(() => setNow(Date.now()), ms);
     return () => clearInterval(id);
-  }, [active, ms]);
+  }, [active, ms, restartKey]);
   return now;
 }

@@ -49,7 +49,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 from backend.app.services.camera import (
     capture_camera_frame_bytes,
@@ -57,7 +57,7 @@ from backend.app.services.camera import (
     get_camera_port,
     is_chamber_image_model,
 )
-from backend.app.services.camera_profiles import DEFAULT_PROFILE, get_camera_profile
+from backend.app.services.camera_profiles import resolve_camera_profile
 
 logger = logging.getLogger(__name__)
 
@@ -89,9 +89,7 @@ class CameraDiagnoseResult:
     printer_id: int
     protocol: str  # "rtsp" | "chamber_image"
     port: int
-    # Whether this model's camera path uses the default profile or has
-    # an override entry in ``camera_profiles._PROFILES``. Useful for
-    # triage: tells us instantly whether the user is on a tuned model.
+    # Canonical model label for a tuned profile, or "default".
     profile: str
     overall_status: str  # "ok" | "failed"
     stages: list[CameraDiagnoseStage] = field(default_factory=list)
@@ -99,33 +97,7 @@ class CameraDiagnoseResult:
     summary_code: str = ""
 
     def to_dict(self) -> dict:
-        return {
-            "printer_id": self.printer_id,
-            "protocol": self.protocol,
-            "port": self.port,
-            "profile": self.profile,
-            "overall_status": self.overall_status,
-            "stages": [
-                {"name": s.name, "status": s.status, "duration_ms": s.duration_ms, "code": s.code} for s in self.stages
-            ],
-            "summary_code": self.summary_code,
-        }
-
-
-def _profile_label(model: str | None) -> str:
-    """Return ``"default"`` or the resolved model name when this model
-    has an override entry in :data:`camera_profiles._PROFILES`."""
-    profile = get_camera_profile(model)
-    if profile is DEFAULT_PROFILE:
-        return "default"
-    # Normalise via the same alias map the lookup uses. If the model
-    # resolves to a profile but the lookup is by alias (e.g. N7 → P2S),
-    # report the canonical display name.
-    from backend.app.services.camera_profiles import _MODEL_ALIASES, _PROFILES
-
-    key = (model or "").upper().strip()
-    key = _MODEL_ALIASES.get(key, key)
-    return key if key in _PROFILES else "default"
+        return asdict(self)
 
 
 async def _check_tcp_reachable(ip_address: str, port: int, timeout: float) -> CameraDiagnoseStage:
@@ -263,12 +235,13 @@ async def diagnose_camera(
     is_chamber = is_chamber_image_model(model)
     protocol = "chamber_image" if is_chamber else "rtsp"
     port = get_camera_port(model)
+    profile_label, _ = resolve_camera_profile(model)
 
     result = CameraDiagnoseResult(
         printer_id=printer_id,
         protocol=protocol,
         port=port,
-        profile=_profile_label(model),
+        profile=profile_label,
         overall_status="ok",
         stages=[],
     )
@@ -292,7 +265,6 @@ async def diagnose_camera(
         result.summary_code = "live_stream_active_healthy"
         return result
 
-    # Stage 1
     tcp_stage = await _check_tcp_reachable(ip_address, port, tcp_timeout)
     result.stages.append(tcp_stage)
     if tcp_stage.status != "ok":
@@ -302,7 +274,6 @@ async def diagnose_camera(
         result.summary_code = _summary_for_stages(result.stages)
         return result
 
-    # Stage 2
     frame_stage = await _check_first_frame(ip_address, access_code, model, capture_timeout)
     result.stages.append(frame_stage)
     if frame_stage.status != "ok":

@@ -34,14 +34,14 @@ class TestMQTTServerNoGlobalState:
                 )
 
 
-def _make_server(serial: str = "01P00A391800001") -> SimpleMQTTServer:
+def _make_server(serial: str = "01P00A391800001", model: str = "C12") -> SimpleMQTTServer:
     """Build a SimpleMQTTServer with dummy cert paths (start() is never called)."""
     return SimpleMQTTServer(
         serial=serial,
         access_code="deadbeef",
         cert_path=Path("/tmp/unused.crt"),  # nosec B108
         key_path=Path("/tmp/unused.key"),  # nosec B108
-        model="C12",
+        model=model,
     )
 
 
@@ -92,9 +92,7 @@ class TestPublishHandlerAdaptiveSerial:
         server = _make_server(serial="01P00A391800001")  # synthetic VP serial
         server._client_serials["test-client"] = server.serial  # simulate post-CONNECT
 
-        writer = MagicMock()
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
+        writer = _client_writer()
 
         # Slicer publishes with a *different* serial — the exact bug from #927.
         topic = "device/01P00AABCDEFGHI/request"
@@ -102,7 +100,6 @@ class TestPublishHandlerAdaptiveSerial:
 
         asyncio.run(server._handle_publish(0x30, payload, writer, "test-client"))
 
-        # Learned the client's serial.
         assert server._client_serials["test-client"] == "01P00AABCDEFGHI"
 
         # Wrote at least one packet to the slicer (the version response).
@@ -115,54 +112,29 @@ class TestPublishHandlerAdaptiveSerial:
         assert b'"command": "get_version"' in all_bytes
         assert b'"sn": "01P00AABCDEFGHI"' in all_bytes
 
-    def test_a_virtual_h3c_reports_itself_as_an_h3c(self):
-        """#3442: the version response names the model the slicer expects."""
-        server = SimpleMQTTServer(
-            serial="32X99B391800001",
-            access_code="deadbeef",
-            cert_path=Path("/tmp/unused.crt"),  # nosec B108
-            key_path=Path("/tmp/unused.key"),  # nosec B108
-            model="N10",
-        )
+    @pytest.mark.parametrize(
+        ("model", "serial", "product_name"),
+        [
+            pytest.param("N10", "32X99B391800001", "H3C", id="H3C-3442"),
+            pytest.param("N11", "33189A391800001", "P3C", id="P3C-3737"),
+        ],
+    )
+    def test_virtual_printer_reports_its_model(self, model, serial, product_name):
+        server = _make_server(serial=serial, model=model)
         server._client_serials["c1"] = server.serial
-        writer = MagicMock()
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
+        writer = _client_writer()
 
-        topic = "device/32X99B391800001/request"
+        topic = f"device/{serial}/request"
         payload = _build_publish_payload(topic, {"info": {"command": "get_version", "sequence_id": "7"}})
         asyncio.run(server._handle_publish(0x30, payload, writer, "c1"))
 
         all_bytes = b"".join(call.args[0] for call in writer.write.call_args_list)
-        assert b'"product_name": "H3C"' in all_bytes
-
-    def test_a_virtual_p3c_reports_itself_as_a_p3c(self):
-        """#3737: the version response names the model the slicer expects."""
-        server = SimpleMQTTServer(
-            serial="33189A391800001",
-            access_code="deadbeef",
-            cert_path=Path("/tmp/unused.crt"),  # nosec B108
-            key_path=Path("/tmp/unused.key"),  # nosec B108
-            model="N11",
-        )
-        server._client_serials["c1"] = server.serial
-        writer = MagicMock()
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
-
-        topic = "device/33189A391800001/request"
-        payload = _build_publish_payload(topic, {"info": {"command": "get_version", "sequence_id": "7"}})
-        asyncio.run(server._handle_publish(0x30, payload, writer, "c1"))
-
-        all_bytes = b"".join(call.args[0] for call in writer.write.call_args_list)
-        assert b'"product_name": "P3C"' in all_bytes
+        assert f'"product_name": "{product_name}"'.encode() in all_bytes
 
     def test_handle_publish_ignores_non_request_topics(self):
         server = _make_server()
         server._client_serials["c1"] = server.serial
-        writer = MagicMock()
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
+        writer = _client_writer()
 
         payload = _build_publish_payload(
             "device/01P00AABCDEFGHI/report",  # /report, not /request
@@ -171,7 +143,6 @@ class TestPublishHandlerAdaptiveSerial:
         asyncio.run(server._handle_publish(0x30, payload, writer, "c1"))
 
         assert not writer.write.called  # no response
-        # Client serial unchanged
         assert server._client_serials["c1"] == server.serial
 
     def test_handle_publish_pushall_uses_client_serial(self):
@@ -179,9 +150,7 @@ class TestPublishHandlerAdaptiveSerial:
         server = _make_server(serial="01P00A391800001")
         server._client_serials["c1"] = server.serial
 
-        writer = MagicMock()
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
+        writer = _client_writer()
 
         payload = _build_publish_payload(
             "device/CUSTOMSERIAL123/request",
@@ -200,9 +169,7 @@ class TestPublishHandlerAdaptiveSerial:
         server = _make_server(serial="01P00A391800001")
         server._client_serials["c1"] = server.serial
 
-        writer = MagicMock()
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
+        writer = _client_writer()
 
         topic = "device/01P00A391800001/request"
         topic_bytes = topic.encode("utf-8")
@@ -268,10 +235,7 @@ class TestHandleConnectKeepalive:
 
     def test_returns_negotiated_keepalive_on_auth_success(self):
         server = _make_server()
-        writer = MagicMock()
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
-        # Also stub status-report writes triggered post-auth
+        writer = _client_writer()
         payload = _build_connect_payload(keep_alive=120)
 
         result = asyncio.run(server._handle_connect(payload, writer))
@@ -283,9 +247,7 @@ class TestHandleConnectKeepalive:
         §3.1.2.10 — server must report it back so the read loop can drop
         the timeout entirely."""
         server = _make_server()
-        writer = MagicMock()
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
+        writer = _client_writer()
         payload = _build_connect_payload(keep_alive=0)
 
         result = asyncio.run(server._handle_connect(payload, writer))
@@ -296,9 +258,7 @@ class TestHandleConnectKeepalive:
         """Bad password path still returns the tuple shape so the caller's
         unpack doesn't break."""
         server = _make_server()
-        writer = MagicMock()
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
+        writer = _client_writer()
         payload = _build_connect_payload(keep_alive=60, access_code="wrong")
 
         result = asyncio.run(server._handle_connect(payload, writer))
@@ -309,9 +269,7 @@ class TestHandleConnectKeepalive:
         """Malformed CONNECT (e.g. truncated) must not crash and must
         still hand a tuple back to the caller."""
         server = _make_server()
-        writer = MagicMock()
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
+        writer = _client_writer()
         # 3 bytes is far shorter than even the protocol-name prefix needs.
         result = asyncio.run(server._handle_connect(b"\x00\x04MQ", writer))
 
@@ -331,7 +289,6 @@ class TestHandleClientIdleConnection:
     TCP keepalive (SO_KEEPALIVE) for dead-connection detection.
     """
 
-    @pytest.mark.asyncio
     async def test_idle_client_kept_alive_beyond_60s_when_keepalive_is_long(self):
         """A client negotiates keepalive=180 and then sits idle. Pre-round-1
         the read loop closed the connection after a hardcoded 60 s. Now the
@@ -348,12 +305,7 @@ class TestHandleClientIdleConnection:
         reader.feed_data(bytes([0x10, rl]) + connect_payload)
         # No further data — client goes idle.
 
-        writer = MagicMock()
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
-        writer.close = MagicMock()
-        writer.wait_closed = AsyncMock()
-        writer.get_extra_info = MagicMock(side_effect=lambda name: ("1.2.3.4", 12345) if name == "peername" else None)
+        writer = _client_writer()
 
         # Patch the post-auth status-report send so the handler doesn't
         # depend on a real serial/payload path.
@@ -380,7 +332,6 @@ class TestHandleClientIdleConnection:
         except asyncio.CancelledError:
             pass
 
-    @pytest.mark.asyncio
     async def test_idle_client_stays_open_past_one_and_a_half_times_keepalive(self):
         """Round-2 regression guard: a client negotiates keepalive=2 and
         then sits idle. Round 1 would have closed at ~3 s (1.5×). Now the
@@ -396,12 +347,7 @@ class TestHandleClientIdleConnection:
         assert rl < 128
         reader.feed_data(bytes([0x10, rl]) + connect_payload)
 
-        writer = MagicMock()
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
-        writer.close = MagicMock()
-        writer.wait_closed = AsyncMock()
-        writer.get_extra_info = MagicMock(side_effect=lambda name: ("1.2.3.4", 12345) if name == "peername" else None)
+        writer = _client_writer()
         server._send_status_report = AsyncMock()
 
         task = asyncio.create_task(server._handle_client(reader, writer))
@@ -420,7 +366,6 @@ class TestHandleClientIdleConnection:
         except asyncio.CancelledError:
             pass
 
-    @pytest.mark.asyncio
     async def test_so_keepalive_set_on_socket_after_connect(self):
         """The application-level read timeout was removed; TCP keepalive
         replaces it for dead-connection detection. Verify the handler sets
@@ -437,11 +382,7 @@ class TestHandleClientIdleConnection:
         reader.feed_data(bytes([0x10, rl]) + connect_payload)
 
         sock = MagicMock()
-        writer = MagicMock()
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
-        writer.close = MagicMock()
-        writer.wait_closed = AsyncMock()
+        writer = _client_writer()
 
         def _get_extra_info(name):
             if name == "socket":
@@ -463,7 +404,6 @@ class TestHandleClientIdleConnection:
 
         sock.setsockopt.assert_any_call(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
 
-    @pytest.mark.asyncio
     async def test_pingreq_is_processed_and_does_not_close_connection(self):
         """PINGREQ from a still-active client must be honoured (PINGRESP
         sent, connection kept open). After round 2 there is no idle timeout
@@ -478,12 +418,7 @@ class TestHandleClientIdleConnection:
         assert rl < 128
         reader.feed_data(bytes([0x10, rl]) + connect_payload)
 
-        writer = MagicMock()
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
-        writer.close = MagicMock()
-        writer.wait_closed = AsyncMock()
-        writer.get_extra_info = MagicMock(side_effect=lambda name: ("1.2.3.4", 12345) if name == "peername" else None)
+        writer = _client_writer()
         server._send_status_report = AsyncMock()
 
         async def _drive():
@@ -520,8 +455,6 @@ class TestAuthRateLimit:
 
     @pytest.fixture
     def server(self):
-        from backend.app.services.virtual_printer.mqtt_server import SimpleMQTTServer
-
         return _make_server(serial="01P00A391800002")
 
     def test_under_limit_attempts_are_allowed(self, server):
@@ -605,12 +538,6 @@ class TestPendingRequestRouting:
     def server(self):
         return _make_server(serial="01P00A391800003")
 
-    def test_single_slicer_routes_to_that_slicer(self, server):
-        """Sanity check: when one slicer is connected, the response goes
-        to it regardless of whether the seq_id was recorded."""
-        # No recorded request, no slicer seen → returns None (broadcast).
-        assert server._lookup_pending_request_client(b'{"print": {"sequence_id": "999"}}') is None
-
     def test_record_pending_request_walks_nested_blocks(self, server):
         """The slicer wraps its sequence_id under whichever subsystem the
         command targets (`print`, `info`, `system`, …). The helper must
@@ -644,7 +571,6 @@ class TestPendingRequestRouting:
         can't grow unbounded."""
         from backend.app.services.virtual_printer.mqtt_server import _PENDING_REQUEST_MAX_ENTRIES
 
-        # Fill the dict to one over the cap.
         for i in range(_PENDING_REQUEST_MAX_ENTRIES + 1):
             server._record_pending_request({"print": {"sequence_id": str(i)}}, "clientA")
         # The dict is capped — the oldest entry ("0") is gone, the newest is in.
@@ -657,7 +583,6 @@ class TestPendingRequestRouting:
         the bridge never saw recorded. ``_lookup_pending_request_client``
         must return None so ``push_raw_to_clients`` falls back to fan-out
         — every slicer expects to receive these unsolicited messages."""
-        # No record for this seq id.
         assert server._lookup_pending_request_client(b'{"print": {"sequence_id": "777"}}') is None
 
     def test_malformed_payload_falls_through_to_broadcast(self, server):
@@ -679,7 +604,6 @@ class TestSendPublishDrainTimeoutEviction:
     `except OSError` branch evicts the client on the same tick.
     """
 
-    @pytest.mark.asyncio
     async def test_drain_timeout_raises_broken_pipe_and_closes_writer(self):
         """The core contract — drain > 5 s must raise BrokenPipeError AND
         close the writer, not swallow the timeout."""
@@ -692,7 +616,6 @@ class TestSendPublishDrainTimeoutEviction:
         writer.write = MagicMock(return_value=None)
         never = asyncio.Future()  # deliberately never resolved
         writer.drain = MagicMock(return_value=never)
-        writer.close = MagicMock()
 
         # Patch wait_for to raise TimeoutError immediately instead of
         # actually waiting 5 s — we're testing our handler, not asyncio.
@@ -711,7 +634,6 @@ class TestSendPublishDrainTimeoutEviction:
 
         writer.close.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_drain_timeout_still_closes_writer_when_close_fails(self):
         """Best-effort close: if the writer is already broken and
         `.close()` raises, `_send_publish` must still raise
@@ -771,9 +693,7 @@ class TestSlicerCommandsTheLogKeepsWhole:
 
         server = _make_server()
         server._client_serials["c1"] = server.serial
-        writer = MagicMock()
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
+        writer = _client_writer()
         payload = _build_publish_payload("device/01P00AABCDEFGHI/request", {"print": command})
         with caplog.at_level(logging.INFO, logger="backend.app.services.virtual_printer.mqtt_server"):
             asyncio.run(server._handle_publish(0x30, payload, writer, "c1"))
@@ -809,9 +729,7 @@ class TestSlicerCommandsTheLogKeepsWhole:
 
 def _client_writer(peer: str = "1.2.3.4") -> MagicMock:
     writer = MagicMock()
-    writer.write = MagicMock()
     writer.drain = AsyncMock()
-    writer.close = MagicMock()
     writer.wait_closed = AsyncMock()
     writer.get_extra_info = MagicMock(side_effect=lambda name: (peer, 12345) if name == "peername" else None)
     return writer
@@ -820,7 +738,6 @@ def _client_writer(peer: str = "1.2.3.4") -> MagicMock:
 class TestNothingBeforeConnect:
     """PUBLISH and SUBSCRIBE before a successful CONNECT reach nothing (V-U4)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("packet", "handler"),
         [
@@ -849,7 +766,6 @@ class TestNothingBeforeConnect:
 class TestARateLimitedAddress:
     """The rate limit refuses the right access code too, through the real handler (V-W2)."""
 
-    @pytest.mark.asyncio
     async def test_a_correct_connect_is_refused(self):
         from backend.app.services.virtual_printer.mqtt_server import _AUTH_RATE_LIMIT_MAX_ATTEMPTS
 
@@ -870,7 +786,6 @@ class TestARateLimitedAddress:
         writer.write.assert_called_once_with(bytes([0x20, 0x02, 0x00, 0x05]))
         assert not server._clients
 
-    @pytest.mark.asyncio
     async def test_another_address_still_connects(self):
         from backend.app.services.virtual_printer.mqtt_server import _AUTH_RATE_LIMIT_MAX_ATTEMPTS
 

@@ -68,7 +68,6 @@ async def _get(path: str):
         return await client.get(path)
 
 
-@pytest.mark.asyncio
 async def test_a_head_request_keeps_the_length_of_the_body_it_omits(tmp_path):
     """HEAD sends no body; the length still describes the GET body."""
     manifest = tmp_path / "manifest.json"
@@ -80,7 +79,6 @@ async def test_a_head_request_keeps_the_length_of_the_body_it_omits(tmp_path):
     assert head.headers["content-length"] == get.headers["content-length"] == str(len('{"name": "Bambuddy"}'))
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["/model", "/nested", "/raised", "/explicit"])
 async def test_json_responses_carry_no_header_value(path):
     response = await _get(path)
@@ -91,21 +89,18 @@ async def test_json_responses_carry_no_header_value(path):
     assert int(response.headers["content-length"]) == len(response.content)
 
 
-@pytest.mark.asyncio
 async def test_the_rest_of_the_body_is_kept():
     body = (await _get("/model")).json()
 
     assert body == {"last_error": "Illegal header value [REDACTED]", "other": "kept", "n": 3}
 
 
-@pytest.mark.asyncio
 async def test_a_streamed_json_body_is_masked_too():
     response = await _get("/stream")
 
     assert SECRET not in response.text
 
 
-@pytest.mark.asyncio
 async def test_other_content_types_pass_untouched():
     """Only JSON is the API's; a text body is left as its route wrote it."""
     assert (await _get("/text")).text == QUOTE

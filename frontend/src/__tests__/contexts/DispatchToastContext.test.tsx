@@ -1,9 +1,3 @@
-/**
- * Dispatch-toast tests against the legacy-port-verbatim implementation
- * inside ToastContext.tsx (the standalone DispatchToastStack component
- * was removed; the toast now lives in ToastContext, matching the
- * pre-#1625 location at 0b43ac0d:frontend/src/contexts/ToastContext.tsx).
- */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, screen, fireEvent } from '@testing-library/react';
 import { render } from '../utils';

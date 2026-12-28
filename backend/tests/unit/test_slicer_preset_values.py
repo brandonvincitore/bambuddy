@@ -23,7 +23,6 @@ def _service(handler) -> SlicerApiService:
 
 
 class TestResolveProfile:
-    @pytest.mark.asyncio
     async def test_returns_the_flattened_values(self):
         def handler(request: httpx.Request) -> httpx.Response:
             assert request.url.path == "/profiles/resolve"
@@ -38,7 +37,6 @@ class TestResolveProfile:
         assert result.values == {"line_width": "0.42", "wall_loops": "2"}
         assert result.reason == "ok"
 
-    @pytest.mark.asyncio
     async def test_a_sidecar_without_the_endpoint_is_reported_as_outdated(self):
         # Older images 404 here. This is the dominant case in practice -- an
         # install pulls SIDECAR_TAG:-latest regardless of its own release
@@ -49,7 +47,6 @@ class TestResolveProfile:
         assert result.values is None
         assert result.reason == "sidecar_outdated"
 
-    @pytest.mark.asyncio
     async def test_a_sidecar_error_is_not_reported_as_outdated(self):
         # A broken sidecar and an old one call for different advice.
         service = _service(lambda request: httpx.Response(500, json={"message": "boom"}))
@@ -57,7 +54,6 @@ class TestResolveProfile:
         assert result.values is None
         assert result.reason == "sidecar_unavailable"
 
-    @pytest.mark.asyncio
     async def test_unreachable_sidecar_still_raises(self):
         # Distinct from "too old": the caller reports this as slicing being
         # unavailable rather than silently showing defaults forever.
@@ -67,14 +63,12 @@ class TestResolveProfile:
         with pytest.raises(SlicerApiUnavailableError):
             await _service(handler).resolve_profile(PROCESS_STUB, "process")
 
-    @pytest.mark.asyncio
     async def test_unparseable_preset_content_blames_the_preset(self):
         service = _service(lambda request: httpx.Response(200, json={"profile": {}}))
         result = await service.resolve_profile("not json", "process")
         assert result.values is None
         assert result.reason == "preset_unresolved"
 
-    @pytest.mark.asyncio
     async def test_a_response_without_a_profile_object_returns_no_values(self):
         # Guards against reading a differently-shaped body as if it were values.
         service = _service(lambda request: httpx.Response(200, json={"ok": True}))
@@ -82,7 +76,6 @@ class TestResolveProfile:
         assert result.values is None
         assert result.reason == "sidecar_unavailable"
 
-    @pytest.mark.asyncio
     async def test_an_already_flat_preset_round_trips(self):
         flat = json.dumps({"line_width": "0.45", "type": "process"})
 

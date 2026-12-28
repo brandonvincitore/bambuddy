@@ -7,7 +7,6 @@ left behind counts against it until the container restarts.
 """
 
 import asyncio
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -28,30 +27,25 @@ def _running_process(**overrides) -> MagicMock:
 
 
 class TestReapFfmpeg:
-    @pytest.mark.asyncio
     async def test_a_running_process_is_killed_and_waited_for(self):
         proc = _running_process()
         await reap_ffmpeg(proc)
         proc.kill.assert_called_once()
         proc.wait.assert_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_finished_process_is_left_alone(self):
         proc = _running_process(returncode=0)
         await reap_ffmpeg(proc)
         proc.kill.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_nothing_to_reap(self):
         await reap_ffmpeg(None)
 
-    @pytest.mark.asyncio
     async def test_a_process_gone_meanwhile_is_fine(self):
         proc = _running_process()
         proc.kill.side_effect = ProcessLookupError
         await reap_ffmpeg(proc)
 
-    @pytest.mark.asyncio
     async def test_one_that_will_not_exit_does_not_hang_the_caller(self):
         async def never():
             await asyncio.Event().wait()
@@ -62,7 +56,6 @@ class TestReapFfmpeg:
 
 
 class TestEveryCaptureReapsItsFfmpeg:
-    @pytest.mark.asyncio
     async def test_external_rtsp_capture(self):
         proc = _running_process()
         with (
@@ -78,7 +71,6 @@ class TestEveryCaptureReapsItsFfmpeg:
         proc.kill.assert_called_once()
         proc.wait.assert_awaited()
 
-    @pytest.mark.asyncio
     async def test_external_rtsp_capture_cancelled(self):
         async def hang(_process):
             await asyncio.Event().wait()
@@ -98,7 +90,6 @@ class TestEveryCaptureReapsItsFfmpeg:
 
         proc.kill.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_usb_capture(self):
         proc = _running_process()
         with (
@@ -112,7 +103,6 @@ class TestEveryCaptureReapsItsFfmpeg:
         proc.kill.assert_called_once()
         proc.wait.assert_awaited()
 
-    @pytest.mark.asyncio
     async def test_printer_rtsp_capture(self):
         proc = _running_process()
         with (
@@ -127,7 +117,6 @@ class TestEveryCaptureReapsItsFfmpeg:
         proc.kill.assert_called_once()
         proc.wait.assert_awaited()
 
-    @pytest.mark.asyncio
     async def test_last_frame_of_a_video(self, tmp_path):
         (tmp_path / "in.mp4").write_bytes(b"video")
         proc = _running_process()
@@ -136,13 +125,12 @@ class TestEveryCaptureReapsItsFfmpeg:
             patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)),
             pytest.raises(RuntimeError),
         ):
-            await camera.extract_video_last_frame(Path(tmp_path / "in.mp4"), Path(tmp_path / "out.jpg"))
+            await camera.extract_video_last_frame(tmp_path / "in.mp4", tmp_path / "out.jpg")
 
         proc.kill.assert_called_once()
         proc.wait.assert_awaited()
 
 
-@pytest.mark.asyncio
 async def test_an_rtsp_capture_whose_ffmpeg_cannot_start_returns_none():
     """Nothing to reap, and the finally must not trip over the missing process."""
     with (
@@ -153,7 +141,6 @@ async def test_an_rtsp_capture_whose_ffmpeg_cannot_start_returns_none():
         assert await external_camera._capture_rtsp_frame("rtsp://camera.example/stream", 5) is None
 
 
-@pytest.mark.asyncio
 async def test_a_killed_process_whose_output_lingers_is_not_called_still_running(caplog):
     """wait() also waits for the pipes; a dead child can still keep it waiting."""
 

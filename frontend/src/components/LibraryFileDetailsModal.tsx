@@ -186,7 +186,6 @@ export function LibraryFileDetailsModal({ file, canEdit, onClose }: LibraryFileD
         className="bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary w-full max-w-lg max-h-[90vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-bambu-dark-tertiary">
           <div className="min-w-0">
             <p className="text-xs text-bambu-gray">{t('fileManager.details.title')}</p>
@@ -210,7 +209,6 @@ export function LibraryFileDetailsModal({ file, canEdit, onClose }: LibraryFileD
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto flex-1">
-          {/* Facts */}
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
             {facts.map((fact) => (
               <div key={fact.label} className="contents">
@@ -220,7 +218,6 @@ export function LibraryFileDetailsModal({ file, canEdit, onClose }: LibraryFileD
             ))}
           </dl>
 
-          {/* Notes */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">
               <StickyNote className="w-4 h-4 inline mr-1" />
@@ -236,7 +233,6 @@ export function LibraryFileDetailsModal({ file, canEdit, onClose }: LibraryFileD
             />
           </div>
 
-          {/* External link */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">
               <Link className="w-4 h-4 inline mr-1" />
@@ -284,7 +280,6 @@ export function LibraryFileDetailsModal({ file, canEdit, onClose }: LibraryFileD
             </span>
           </label>
 
-          {/* Photos */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">
               <Camera className="w-4 h-4 inline mr-1" />

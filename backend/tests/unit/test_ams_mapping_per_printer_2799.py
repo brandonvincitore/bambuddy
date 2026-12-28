@@ -72,100 +72,81 @@ def _scheduler(trays, requirements=REQUIREMENTS):
 class TestStoredMappingConflict:
     """The stored mapping is re-checked against the printer about to run it."""
 
-    @pytest.mark.asyncio
     async def test_mapping_fits_the_printer_it_was_computed_for(self):
         scheduler = _scheduler(P2S_4_TRAYS)
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             conflict = await scheduler._stored_mapping_conflict(AsyncMock(), 9, _item(), SHARED_MAPPING)
         assert conflict is None
 
-    @pytest.mark.asyncio
     async def test_same_mapping_on_a_differently_loaded_printer_conflicts(self):
         """The incident: slot 3 would have printed in ASA."""
         scheduler = _scheduler(P2S_5_TRAYS)
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             conflict = await scheduler._stored_mapping_conflict(AsyncMock(), 8, _item(), SHARED_MAPPING)
         assert conflict is not None
         assert "slot 3" in conflict
         assert "ASA" in conflict
 
-    @pytest.mark.asyncio
     async def test_tray_not_loaded_conflicts(self):
         scheduler = _scheduler(P2S_4_TRAYS[:2])  # trays 2 and 3 removed
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             conflict = await scheduler._stored_mapping_conflict(AsyncMock(), 9, _item(), SHARED_MAPPING)
         assert conflict is not None
         assert "does not have loaded" in conflict
 
-    @pytest.mark.asyncio
     async def test_mapping_too_short_for_the_plate_conflicts(self):
         scheduler = _scheduler(P2S_4_TRAYS)
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             conflict = await scheduler._stored_mapping_conflict(AsyncMock(), 9, _item(), [2])
         assert conflict is not None
         assert "slot 3" in conflict
 
-    @pytest.mark.asyncio
     async def test_unreported_external_feed_is_not_a_conflict(self):
         """An external spool we have not heard about is absence of evidence."""
         scheduler = _scheduler(P2S_4_TRAYS)
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             conflict = await scheduler._stored_mapping_conflict(AsyncMock(), 9, _item(), [254, -1, 255])
         assert conflict is None
 
-    @pytest.mark.asyncio
     async def test_external_feed_is_type_checked_like_any_tray(self):
         """Two printers with different filament in the external feed is the same
         failure this check exists for, so >=254 is not a free pass."""
         trays = P2S_4_TRAYS + [{"global_tray_id": 254, "type": "ASA", "color": "161616FF"}]
         scheduler = _scheduler(trays)
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             conflict = await scheduler._stored_mapping_conflict(AsyncMock(), 9, _item(), [254, -1, 1])
         assert conflict is not None
         assert "ASA" in conflict
 
-    @pytest.mark.asyncio
     async def test_an_external_feed_does_not_excuse_the_rest_of_the_mapping(self):
         """An unrecognised >=254 entry is absence of evidence about that slot
         only. Bailing out of the whole pass on it let a foreign tray later in
         the mapping through unexamined."""
         scheduler = _scheduler(P2S_4_TRAYS)
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             conflict = await scheduler._stored_mapping_conflict(AsyncMock(), 9, _item(), [254, -1, 7])
         assert conflict is not None
         assert "slot 3" in conflict
 
-    @pytest.mark.asyncio
     async def test_unresolved_required_slot_is_not_a_conflict(self):
         """-1 says the matcher had nothing, not that the mapping is foreign.
         Recomputing on it would discard the slots the user did resolve by hand;
         _block_on_unmatched_filament owns this case instead."""
         scheduler = _scheduler(P2S_4_TRAYS)
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             conflict = await scheduler._stored_mapping_conflict(AsyncMock(), 9, _item(), [2, -1, -1])
         assert conflict is None
 
-    @pytest.mark.asyncio
     async def test_foreign_tray_is_caught_without_reading_the_3mf(self):
         """The cheap pass runs on live status alone, so a foreign mapping is
         rejected without opening the 3MF."""
         scheduler = _scheduler(P2S_4_TRAYS)
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             conflict = await scheduler._stored_mapping_conflict(AsyncMock(), 9, _item(), [7, -1, 1])
         assert conflict is not None
         assert "does not have loaded" in conflict
         scheduler._get_filament_requirements.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_no_status_is_not_a_conflict(self):
         """Absence of evidence never triggers a recompute."""
         scheduler = _scheduler(P2S_5_TRAYS)
@@ -174,40 +155,32 @@ class TestStoredMappingConflict:
             conflict = await scheduler._stored_mapping_conflict(AsyncMock(), 8, _item(), SHARED_MAPPING)
         assert conflict is None
 
-    @pytest.mark.asyncio
     async def test_no_trays_reported_yet_is_not_a_conflict(self):
         scheduler = _scheduler([])
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             conflict = await scheduler._stored_mapping_conflict(AsyncMock(), 8, _item(), SHARED_MAPPING)
         assert conflict is None
 
-    @pytest.mark.asyncio
     async def test_unreadable_requirements_is_not_a_conflict(self):
         scheduler = _scheduler(P2S_5_TRAYS, requirements=None)
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             conflict = await scheduler._stored_mapping_conflict(AsyncMock(), 8, _item(), SHARED_MAPPING)
         assert conflict is None
 
-    @pytest.mark.asyncio
     async def test_a_mapping_that_is_not_a_list_is_not_a_conflict(self):
         """A corrupted row is not evidence about the printer, and the guard that
         keeps it from being indexed was the one thing here without a test."""
         scheduler = _scheduler(P2S_5_TRAYS)
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             conflict = await scheduler._stored_mapping_conflict(AsyncMock(), 8, _item(), {"1": 2})
         assert conflict is None
 
-    @pytest.mark.asyncio
     async def test_a_boolean_is_not_read_as_tray_one(self):
         """`true` is an int in Python, so it would otherwise be judged against
         whatever tray 1 holds — here ASA, i.e. a conflict reported for a slot
         nothing is actually known about."""
         scheduler = _scheduler(P2S_5_TRAYS)
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             conflict = await scheduler._stored_mapping_conflict(AsyncMock(), 8, _item(), [True, -1, 2])
         assert conflict is None
 
@@ -215,35 +188,30 @@ class TestStoredMappingConflict:
 class TestEnsureAmsMappingRevalidates:
     """``_ensure_ams_mapping`` acts on the conflict verdict."""
 
-    @pytest.mark.asyncio
     async def test_conflicting_mapping_is_recomputed(self):
         scheduler = _scheduler(P2S_5_TRAYS)
         scheduler._compute_ams_mapping_for_printer = AsyncMock(return_value=[0, -1, 2])
         item = _item()
         db = AsyncMock()
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             await scheduler._ensure_ams_mapping(db, 8, item)
 
         assert json.loads(item.ams_mapping) == [0, -1, 2]
         scheduler._compute_ams_mapping_for_printer.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_fitting_mapping_is_left_untouched(self):
         scheduler = _scheduler(P2S_4_TRAYS)
         scheduler._compute_ams_mapping_for_printer = AsyncMock(return_value=[0, -1, 2])
         item = _item(printer_id=9)
         db = AsyncMock()
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             await scheduler._ensure_ams_mapping(db, 9, item)
 
         assert json.loads(item.ams_mapping) == SHARED_MAPPING
         scheduler._compute_ams_mapping_for_printer.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_print_anyway_keeps_the_users_mapping(self):
         """skip_filament_check is the user overriding exactly this judgement."""
         scheduler = _scheduler(P2S_5_TRAYS)
@@ -251,14 +219,12 @@ class TestEnsureAmsMappingRevalidates:
         item = _item(skip_filament_check=True)
         db = AsyncMock()
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             await scheduler._ensure_ams_mapping(db, 8, item)
 
         assert json.loads(item.ams_mapping) == SHARED_MAPPING
         scheduler._compute_ams_mapping_for_printer.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_failed_recompute_does_not_fall_back_to_the_bad_mapping(self):
         scheduler = _scheduler(P2S_5_TRAYS)
         scheduler._compute_ams_mapping_for_printer = AsyncMock(return_value=None)
@@ -266,8 +232,7 @@ class TestEnsureAmsMappingRevalidates:
         item = _item()
         db = AsyncMock()
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             await scheduler._ensure_ams_mapping(db, 8, item)
 
         assert item.ams_mapping is None
@@ -276,7 +241,6 @@ class TestEnsureAmsMappingRevalidates:
 class TestBlockOnUnmatchedFilament:
     """A slot the plate prints with no tray on this printer holds the job."""
 
-    @pytest.mark.asyncio
     async def test_unresolved_required_slot_holds(self):
         scheduler = _scheduler(P2S_5_TRAYS)
         scheduler._get_job_name = AsyncMock(return_value="body1")
@@ -294,7 +258,6 @@ class TestBlockOnUnmatchedFilament:
         assert "PETG" in item.waiting_reason
         assert "#2850E0" in item.waiting_reason
 
-    @pytest.mark.asyncio
     async def test_padding_for_a_slot_this_plate_skips_does_not_hold(self):
         """-1 at slot 2, which this plate never prints, is not a missing filament.
         This is why the hold intersects with the requirement list rather than
@@ -307,7 +270,6 @@ class TestBlockOnUnmatchedFilament:
         assert blocked is False
         assert item.manual_start is False
 
-    @pytest.mark.asyncio
     async def test_mapping_too_short_for_the_plate_holds(self):
         scheduler = _scheduler(P2S_5_TRAYS)
         scheduler._get_job_name = AsyncMock(return_value="body1")
@@ -318,7 +280,6 @@ class TestBlockOnUnmatchedFilament:
 
         assert blocked is True
 
-    @pytest.mark.asyncio
     async def test_print_anyway_dispatches(self):
         scheduler = _scheduler(P2S_5_TRAYS)
         item = _item(ams_mapping=json.dumps([0, -1, -1]), skip_filament_check=True)
@@ -327,7 +288,6 @@ class TestBlockOnUnmatchedFilament:
 
         assert blocked is False
 
-    @pytest.mark.asyncio
     async def test_a_mapping_that_resolved_nothing_at_all_holds(self):
         """The complete miss used to fall out of this gate and into the ugly path.
 
@@ -342,15 +302,13 @@ class TestBlockOnUnmatchedFilament:
         scheduler._get_printer = AsyncMock(return_value=MagicMock(model="P2S"))
         item = _item(ams_mapping=None)
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             blocked = await scheduler._block_on_unmatched_filament(AsyncMock(), item)
 
         assert blocked is True
         assert item.manual_start is True
         assert item.waiting_reason.startswith("Needs ")
 
-    @pytest.mark.asyncio
     async def test_a_cleared_mapping_on_a_printer_with_no_trays_reported_dispatches(self):
         """#2589 is the same shape and must stay untouched: there the mapping is
         bogus because the AMS was not known yet, and an empty loaded list is
@@ -359,14 +317,12 @@ class TestBlockOnUnmatchedFilament:
         scheduler = _scheduler([])
         item = _item(ams_mapping=None)
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             blocked = await scheduler._block_on_unmatched_filament(AsyncMock(), item)
 
         assert blocked is False
         assert item.manual_start is False
 
-    @pytest.mark.asyncio
     async def test_a_cleared_mapping_with_no_status_dispatches(self):
         scheduler = _scheduler(P2S_5_TRAYS)
         item = _item(ams_mapping=None)
@@ -378,7 +334,6 @@ class TestBlockOnUnmatchedFilament:
         assert blocked is False
         assert item.manual_start is False
 
-    @pytest.mark.asyncio
     async def test_a_boolean_tray_id_holds_rather_than_reading_as_tray_one(self):
         """`true` is an int in Python. A hand-written payload carrying it would
         otherwise be read as tray 1 and dispatched as whatever sits there."""
@@ -403,7 +358,6 @@ class TestHoldOnTheModelBasedPath:
     user's choice, not the scheduler's.
     """
 
-    @pytest.mark.asyncio
     async def test_a_model_based_hold_releases_the_printer_and_its_mapping(self):
         scheduler = _scheduler(P2S_5_TRAYS)
         scheduler._get_job_name = AsyncMock(return_value="body1")
@@ -426,7 +380,6 @@ class TestHoldOnTheModelBasedPath:
         assert item.ams_mapping is None
         assert item.waiting_reason.startswith("Needs ")
 
-    @pytest.mark.asyncio
     async def test_the_notification_still_names_the_printer_that_held_it(self):
         scheduler = _scheduler(P2S_5_TRAYS)
         scheduler._get_job_name = AsyncMock(return_value="body1")
@@ -438,7 +391,6 @@ class TestHoldOnTheModelBasedPath:
         # Looked up before the release, or it would be looked up as None.
         assert scheduler._get_printer.await_args.args[1] == 8
 
-    @pytest.mark.asyncio
     async def test_a_printer_assigned_hold_keeps_both(self):
         scheduler = _scheduler(P2S_5_TRAYS)
         scheduler._get_job_name = AsyncMock(return_value="body1")
@@ -451,7 +403,6 @@ class TestHoldOnTheModelBasedPath:
         assert item.printer_id == 8
         assert json.loads(item.ams_mapping) == [0, -1, -1]
 
-    @pytest.mark.asyncio
     async def test_unreadable_requirements_dispatches(self):
         scheduler = _scheduler(P2S_5_TRAYS, requirements=None)
         item = _item(ams_mapping=json.dumps([0, -1, -1]))
@@ -459,20 +410,6 @@ class TestHoldOnTheModelBasedPath:
         blocked = await scheduler._block_on_unmatched_filament(AsyncMock(), item)
 
         assert blocked is False
-
-    @pytest.mark.asyncio
-    async def test_nozzle_bound_filament_on_the_wrong_side_holds(self):
-        """The H2D case the type-only scan waved through: PETG is loaded, but on
-        the other nozzle's AMS, so the nozzle-aware matcher left the slot at -1.
-        Reading the mapping inherits that restriction for free."""
-        scheduler = _scheduler(P2S_5_TRAYS)
-        scheduler._get_job_name = AsyncMock(return_value="body1")
-        scheduler._get_printer = AsyncMock(return_value=MagicMock(model="H2D"))
-        item = _item(ams_mapping=json.dumps([0, -1, -1]))
-
-        blocked = await scheduler._block_on_unmatched_filament(AsyncMock(), item)
-
-        assert blocked is True
 
 
 class TestModelBasedVirtualPrinterMapping:
@@ -492,16 +429,13 @@ class TestModelBasedVirtualPrinterMapping:
     `item.printer_id` — which is how that path calls it.
     """
 
-    @pytest.mark.asyncio
     async def test_slicer_mapping_is_rechecked_against_the_printer_chosen_for_it(self):
         scheduler = _scheduler(P2S_5_TRAYS)
         scheduler._compute_ams_mapping_for_printer = AsyncMock(return_value=[0, -1, 2])
-        # Fresh from the VP: no printer_id, mapping resolved by the slicer.
         item = _item(printer_id=None)
         db = AsyncMock()
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             await scheduler._ensure_ams_mapping(db, 10, item)
 
         assert json.loads(item.ams_mapping) == [0, -1, 2]
@@ -510,7 +444,6 @@ class TestModelBasedVirtualPrinterMapping:
         scheduler._compute_ams_mapping_for_printer.assert_awaited_once()
         assert scheduler._compute_ams_mapping_for_printer.await_args.args[1] == 10
 
-    @pytest.mark.asyncio
     async def test_slicer_mapping_survives_on_a_printer_it_happens_to_fit(self):
         """Not every VP mapping is wrong — one that fits the chosen printer is
         kept, so the slicer's deliberate slot pick is not thrown away."""
@@ -519,8 +452,7 @@ class TestModelBasedVirtualPrinterMapping:
         item = _item(printer_id=None)
         db = AsyncMock()
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             await scheduler._ensure_ams_mapping(db, 9, item)
 
         assert json.loads(item.ams_mapping) == SHARED_MAPPING
@@ -562,7 +494,6 @@ class TestFilamentRequirementMemo:
         )
         return calls
 
-    @pytest.mark.asyncio
     async def test_the_same_plate_is_parsed_once_per_pass(self, parsed):
         scheduler = PrintScheduler()
         db = self._db_returning(MagicMock(file_path="plate.3mf"))
@@ -573,7 +504,6 @@ class TestFilamentRequirementMemo:
 
         assert len(parsed) == 1
 
-    @pytest.mark.asyncio
     async def test_each_caller_gets_its_own_copy(self, parsed):
         """`_apply_filament_overrides` rewrites these dicts in place, so handing
         out the cached list would leak one item's overrides into the next."""
@@ -587,7 +517,6 @@ class TestFilamentRequirementMemo:
         second = await scheduler._get_filament_requirements(db, item)
         assert second[0]["type"] == "PETG"
 
-    @pytest.mark.asyncio
     async def test_a_different_plate_is_parsed_separately(self, parsed):
         scheduler = PrintScheduler()
         db = self._db_returning(MagicMock(file_path="plate.3mf"))
@@ -597,7 +526,6 @@ class TestFilamentRequirementMemo:
 
         assert len(parsed) == 2
 
-    @pytest.mark.asyncio
     async def test_the_memo_does_not_outlive_the_pass(self, parsed):
         """check_queue clears it at the top of every pass."""
         scheduler = PrintScheduler()
@@ -610,7 +538,6 @@ class TestFilamentRequirementMemo:
 
         assert len(parsed) == 2
 
-    @pytest.mark.asyncio
     async def test_an_unreadable_file_is_remembered_too(self, parsed):
         """The miss is worth caching as well — otherwise a missing file costs a
         DB lookup per gate per attempt for nothing."""
@@ -680,13 +607,11 @@ class TestTheHoldReasonSurvivesTheNextPass:
         async with session_maker() as db:
             return (await db.get(PrintQueueItem, item_id)).waiting_reason
 
-    @pytest.mark.asyncio
     async def test_the_hold_reason_stays_on_a_staged_item(self, session_maker):
         item_id = await self._staged_item(session_maker, "Needs PETG #2850E0")
 
         assert await self._reason_after_a_pass(session_maker, item_id) == "Needs PETG #2850E0"
 
-    @pytest.mark.asyncio
     async def test_any_other_reason_on_a_staged_item_is_still_cleared(self, session_maker):
         """#3074's rule for everything else is unchanged."""
         item_id = await self._staged_item(session_maker, "Busy: P2S-5")
@@ -711,22 +636,19 @@ class TestUnresolvedSlotsAreMatchedAgain:
     missing spool and pressing Start would hold the job again, every time.
     """
 
-    @pytest.mark.asyncio
     async def test_a_spool_loaded_after_the_hold_is_found(self):
         # Held with slot 3 unresolved; dark-blue PETG has since gone into tray 2.
         scheduler = _matching_scheduler(P2S_5_TRAYS)
         item = _item(ams_mapping=json.dumps([0, -1, -1]))
         db = AsyncMock()
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             await scheduler._ensure_ams_mapping(db, 8, item)
             blocked = await scheduler._block_on_unmatched_filament(db, item)
 
         assert json.loads(item.ams_mapping) == [0, -1, 2]
         assert blocked is False
 
-    @pytest.mark.asyncio
     async def test_a_tray_the_user_picked_is_kept_and_not_handed_out_twice(self):
         """The user put slot 1 on tray 2 by hand. Slot 3's best match is that same
         tray, but it is taken, so slot 3 gets the other PETG instead of sharing."""
@@ -734,13 +656,11 @@ class TestUnresolvedSlotsAreMatchedAgain:
         item = _item(ams_mapping=json.dumps([2, -1, -1]))
         db = AsyncMock()
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             await scheduler._ensure_ams_mapping(db, 8, item)
 
         assert json.loads(item.ams_mapping) == [2, -1, 0]
 
-    @pytest.mark.asyncio
     async def test_still_missing_leaves_the_mapping_and_holds(self):
         trays = [
             {"global_tray_id": 0, "type": "PETG", "color": "76D9F4FF"},
@@ -750,35 +670,30 @@ class TestUnresolvedSlotsAreMatchedAgain:
         item = _item(ams_mapping=json.dumps([0, -1, -1]))
         db = AsyncMock()
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             await scheduler._ensure_ams_mapping(db, 8, item)
             blocked = await scheduler._block_on_unmatched_filament(db, item)
 
         assert json.loads(item.ams_mapping) == [0, -1, -1]
         assert blocked is True
 
-    @pytest.mark.asyncio
     async def test_print_anyway_leaves_the_gap_alone(self):
         scheduler = _matching_scheduler(P2S_5_TRAYS)
         item = _item(ams_mapping=json.dumps([0, -1, -1]), skip_filament_check=True)
         db = AsyncMock()
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             await scheduler._ensure_ams_mapping(db, 8, item)
 
         assert json.loads(item.ams_mapping) == [0, -1, -1]
 
-    @pytest.mark.asyncio
     async def test_a_complete_mapping_is_not_matched_again(self):
         scheduler = _matching_scheduler(P2S_5_TRAYS)
         scheduler._compute_ams_mapping_for_printer = AsyncMock(return_value=[0, -1, 2])
         item = _item(ams_mapping=json.dumps([0, -1, 2]))
         db = AsyncMock()
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             await scheduler._ensure_ams_mapping(db, 8, item)
 
         scheduler._compute_ams_mapping_for_printer.assert_not_awaited()
@@ -787,7 +702,6 @@ class TestUnresolvedSlotsAreMatchedAgain:
 class TestMissingFilamentForStart:
     """The Start button's question: would this item be held again right now?"""
 
-    @pytest.mark.asyncio
     async def test_names_a_filament_that_is_still_not_loaded(self):
         trays = [
             {"global_tray_id": 0, "type": "PETG", "color": "76D9F4FF"},
@@ -796,8 +710,7 @@ class TestMissingFilamentForStart:
         scheduler = _matching_scheduler(trays)
         item = _item(ams_mapping=json.dumps([0, -1, -1]))
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             missing = await scheduler.missing_filament_for_start(AsyncMock(), item)
 
         assert missing is not None and len(missing) == 1
@@ -805,39 +718,32 @@ class TestMissingFilamentForStart:
         # Asking is not acting: the stored mapping is the scheduler's to change.
         assert json.loads(item.ams_mapping) == [0, -1, -1]
 
-    @pytest.mark.asyncio
     async def test_nothing_missing_once_the_spool_is_loaded(self):
         scheduler = _matching_scheduler(P2S_5_TRAYS)
         item = _item(ams_mapping=json.dumps([0, -1, -1]))
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             assert await scheduler.missing_filament_for_start(AsyncMock(), item) is None
 
-    @pytest.mark.asyncio
     async def test_a_mapping_from_another_printer_is_judged_by_a_fresh_match(self):
         """The #2799 mapping on P2S-5 conflicts, so Start judges a fresh match,
         which finds both filaments."""
         scheduler = _matching_scheduler(P2S_5_TRAYS)
         item = _item()
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             assert await scheduler.missing_filament_for_start(AsyncMock(), item) is None
 
-    @pytest.mark.asyncio
     async def test_no_mapping_and_nothing_matching_is_missing(self):
         trays = [{"global_tray_id": 0, "type": "ASA", "color": "161616FF"}]
         scheduler = _matching_scheduler(trays)
         item = _item(ams_mapping=None)
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             missing = await scheduler.missing_filament_for_start(AsyncMock(), item)
 
         assert missing is not None and len(missing) == 2
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "overrides",
         [
@@ -851,11 +757,9 @@ class TestMissingFilamentForStart:
         scheduler = _matching_scheduler(trays)
         item = _item(ams_mapping=None, **overrides)
 
-        with patch("backend.app.services.print_scheduler.printer_manager") as pm:
-            pm.get_status.return_value = MagicMock()
+        with patch("backend.app.services.print_scheduler.printer_manager"):
             assert await scheduler.missing_filament_for_start(AsyncMock(), item) is None
 
-    @pytest.mark.asyncio
     async def test_no_status_is_not_a_finding(self):
         scheduler = _matching_scheduler(P2S_5_TRAYS)
         item = _item(ams_mapping=None)

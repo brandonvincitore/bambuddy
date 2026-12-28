@@ -28,8 +28,7 @@ from backend.app.models.printer import Printer
 from backend.app.models.settings import Settings
 from backend.app.services.finance_billing import recover_pending_print_charges
 from backend.app.utils.local_time import utcnow_naive
-from backend.tests.integration.test_external_print_confirmation_1898 import (  # noqa: F401
-    _clear_print_state,
+from backend.tests.integration.test_external_print_confirmation_1898 import (
     _drive_print_start,
 )
 from backend.tests.integration.test_run_lifecycle import (  # noqa: F401
@@ -311,12 +310,7 @@ async def test_energy_that_cannot_be_read_does_not_keep_the_charge(test_engine, 
 
 async def test_a_failed_run_pays_its_share_of_filament_and_all_its_energy(test_engine, db_session, farm):
     await _switch_on(db_session, "billing_failed_energy")
-    (await db_session.get(PrintArchive, farm.archive)).filament_used_grams = 100.0
-    await _start(test_engine, db_session, farm, start_kwh=10.0)
-
-    plug = _plug(energy_cost=0.08)
-    with plug[0], plug[1], plug[2], plug[3]:
-        await _complete(test_engine, farm.printer, "failed", name=SUBTASK, extra={"last_progress": 50})
+    await _fail(test_engine, db_session, farm, start_kwh=10.0)
 
     [charge] = await _charges(db_session)
     assert charge.amount == -2.58
@@ -799,21 +793,9 @@ async def test_a_reprint_that_waits_for_its_energy_is_charged_at_its_own_spools(
     assert await _hold_status(db_session, hold) == "consumed"
     assert (await db_session.get(PrintArchive, farm.archive)).cost == 5.0, "the card keeps its first print's cost"
 
-
-async def test_a_reprint_is_logged_at_its_filament_with_energy_and_wear_beside_it(test_engine, db_session, farm):
-    """The Print Log's cost is the run's filament, at its own spools; its
-    energy and wear have their own columns. The charge is the three."""
-    await _switch_on(db_session, "billing_completed_energy", "billing_completed_wear")
-    (await db_session.get(Printer, farm.printer)).wear_cost_per_hour = 0.25
-    await _reprint(test_engine, db_session, farm, start_kwh=10.0, hours=2, planned_cost=8.4)
-
-    plug = _plug(energy_cost=0.08)
-    with plug[0], plug[1], plug[2], plug[3]:
-        await _complete(test_engine, farm.printer, "completed", name=SUBTASK)
-
-    reprint = (await _all_runs(db_session, farm.archive))[-1]
-    assert (reprint.cost, reprint.energy_cost, round(reprint.wear_cost, 2)) == (8.4, 0.08, 0.5)
-    assert (await _charges(db_session))[-1].amount == -8.98
+    # Print Log records filament, energy and wear separately for the run.
+    logged_run = (await _all_runs(db_session, farm.archive))[-1]
+    assert (logged_run.cost, logged_run.energy_cost, round(logged_run.wear_cost, 2)) == (8.4, 0.08, 0.5)
 
 
 async def test_a_restart_writes_a_waiting_reprint_at_its_own_spools(test_engine, db_session, farm):

@@ -13,9 +13,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.services.usage_tracker import _track_from_3mf
+from backend.tests.unit.test_aborted_backup_split_3652 import _by_tray as _by_tray, _db
 
 SPOOL_BY_TRAY = {3: 30, 2: 20, 0: 10}  # global tray -> spool id
 LOG = [(3, 0), (0, 10), (3, 11), (2, 40), (0, 41), (2, 42)]
@@ -36,47 +35,6 @@ def _raw(mapping=None):
     if mapping is not None:
         raw["mapping"] = mapping
     return raw
-
-
-def _spool(spool_id):
-    spool = MagicMock()
-    spool.id = spool_id
-    spool.label_weight = 1000
-    spool.weight_used = 0
-    spool.cost_per_kg = None
-    spool.material = "PLA"
-    spool.rgba = "000000FF"
-    return spool
-
-
-def _db():
-    """Archive and queue lookups answer as for a direct print; spools by id."""
-    spools = {sid: _spool(sid) for sid in SPOOL_BY_TRAY.values()}
-    archive = MagicMock()
-    archive.id = 100
-    archive.file_path = "archives/100/test.3mf"
-    archive.extra_data = None
-    archive.plate_id = None
-
-    async def execute(stmt, *args, **kwargs):
-        result = MagicMock()
-        entity = stmt.column_descriptions[0].get("entity")
-        name = getattr(entity, "__name__", "")
-        value = None
-        if name == "PrintArchive":
-            value = archive
-        elif name == "Spool":
-            params = stmt.compile().params
-            value = spools.get(next(iter(params.values())))
-        result.scalar_one_or_none.return_value = value
-        result.scalars.return_value.first.return_value = value
-        result.scalar.return_value = None
-        return result
-
-    db = AsyncMock()
-    db.execute = execute
-    db.scalar = AsyncMock(return_value=1.0)
-    return db
 
 
 async def _run(*, status="completed", ams_mapping=(3, 0), raw=None, layer_usage=None, layer_num=100, progress=100):
@@ -113,7 +71,7 @@ async def _run(*, status="completed", ams_mapping=(3, 0), raw=None, layer_usage=
             print_name="part-a",
             handled_trays=set(),
             printer_manager=printer_manager,
-            db=_db(),
+            db=_db(SPOOL_BY_TRAY),
             ams_mapping=list(ams_mapping) if ams_mapping is not None else None,
             spool_assignments=snapshot,
             last_layer_num=layer_num,
@@ -121,22 +79,13 @@ async def _run(*, status="completed", ams_mapping=(3, 0), raw=None, layer_usage=
         )
 
 
-def _by_tray(results):
-    charged: dict[int, float] = {}
-    for r in results:
-        charged[r["tray_id"]] = round(charged.get(r["tray_id"], 0.0) + r["weight_used"], 1)
-    return charged
-
-
 class TestBackupSwitchMultiFilament3650:
-    @pytest.mark.asyncio
     async def test_runout_on_multi_filament_splits_slot_between_trays(self):
         # No per-layer G-code: linear by layer, 40 of 100 layers on tray 3.
         results = await _run()
         assert _by_tray(results) == {3: 45.3, 2: 67.9, 0: 2.0}
         assert {r["slot_id"] for r in results if r["tray_id"] in (2, 3)} == {1}
 
-    @pytest.mark.asyncio
     async def test_runout_split_uses_slot_gcode(self):
         # Cumulative mm per filament id: slot 1 is filament 0, slot 2 filament 1.
         # Slot 1 fed 2000 mm up to the switch at layer 40 -> 20 g on tray 3; slot 2's
@@ -145,14 +94,12 @@ class TestBackupSwitchMultiFilament3650:
         results = await _run(layer_usage=layer_usage)
         assert _by_tray(results) == {3: 20.0, 2: 93.2, 0: 2.0}
 
-    @pytest.mark.asyncio
     async def test_mqtt_mapping_source_keeps_mapping(self):
         # Read at completion, the MQTT mapping may already name the backup tray,
         # so it is no evidence of which tray the slot started on: as before #3650.
         results = await _run(ams_mapping=None, raw=_raw(mapping=[3, 0]))
         assert _by_tray(results) == {3: 113.2, 0: 2.0}
 
-    @pytest.mark.asyncio
     async def test_failed_print_splits_partial_grams(self):
         # Stopped at layer 60 of 100, the G-code feeding both slots evenly per layer:
         # slot 1 used 113.2 g x 60 % = 67.9 g, 40 layers of it on tray 3 and 20 on
@@ -161,7 +108,6 @@ class TestBackupSwitchMultiFilament3650:
         results = await _run(status="failed", layer_num=60, progress=60, layer_usage=layer_usage)
         assert _by_tray(results) == {3: 45.3, 2: 22.6, 0: 1.2}
 
-    @pytest.mark.asyncio
     async def test_failed_print_without_gcode_splits_up_to_stop_layer(self):
         # Stopped at layer 60 of 100 with no per-layer G-code: slot 1 used
         # 113.2 g x 60 % = 67.92 g, split by layer up to the stop layer (#3652),
@@ -170,7 +116,6 @@ class TestBackupSwitchMultiFilament3650:
         results = await _run(status="failed", layer_num=60, progress=60)
         assert _by_tray(results) == {3: 45.3, 2: 22.6, 0: 1.2}
 
-    @pytest.mark.asyncio
     async def test_colour_mismatch_keeps_mapping(self):
         raw = _raw()
         raw["ams"][0]["tray"][2]["tray_color"] = "FF0000FF"

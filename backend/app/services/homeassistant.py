@@ -164,15 +164,12 @@ class HomeAssistantService:
 
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                # Fetch power from dedicated sensor entity if configured
                 if plug.ha_power_entity:
                     power = await self._get_sensor_value(client, plug.ha_power_entity)
 
-                # Fetch today's energy from dedicated sensor entity if configured
                 if plug.ha_energy_today_entity:
                     today = await self._get_sensor_value(client, plug.ha_energy_today_entity)
 
-                # Fetch total energy from dedicated sensor entity if configured
                 if plug.ha_energy_total_entity:
                     total = await self._get_sensor_value(client, plug.ha_energy_total_entity)
 
@@ -296,6 +293,15 @@ class HomeAssistantService:
             # May be the saved token's test: a refused header's value stays out.
             return {"success": False, "message": None, "error": redact_refused_headers(str(e))}
 
+    async def _list_states(self, url: str, token: str) -> list[dict]:
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            response = await client.get(
+                f"{url.rstrip('/')}/api/states",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            response.raise_for_status()
+            return response.json()
+
     async def list_entities(self, url: str, token: str, search: str | None = None) -> list[dict]:
         """List available entities from HA.
 
@@ -320,39 +326,34 @@ class HomeAssistantService:
         allowed_domains = {"switch", "light", "input_boolean", "script"}
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.get(
-                    f"{url.rstrip('/')}/api/states",
-                    headers={"Authorization": f"Bearer {token}"},
+            states = await self._list_states(url, token)
+
+            entities = []
+            search_lower = search.lower().strip() if search else None
+
+            for entity in states:
+                entity_id = entity.get("entity_id", "")
+                domain = entity_id.split(".")[0] if "." in entity_id else ""
+                friendly_name = entity.get("attributes", {}).get("friendly_name", entity_id)
+
+                if domain not in allowed_domains:
+                    continue
+
+                if search_lower and (
+                    search_lower not in entity_id.lower() and search_lower not in friendly_name.lower()
+                ):
+                    continue
+
+                entities.append(
+                    {
+                        "entity_id": entity_id,
+                        "friendly_name": friendly_name,
+                        "state": entity.get("state"),
+                        "domain": domain,
+                    }
                 )
-                response.raise_for_status()
 
-                entities = []
-                search_lower = search.lower().strip() if search else None
-
-                for entity in response.json():
-                    entity_id = entity.get("entity_id", "")
-                    domain = entity_id.split(".")[0] if "." in entity_id else ""
-                    friendly_name = entity.get("attributes", {}).get("friendly_name", entity_id)
-
-                    if domain not in allowed_domains:
-                        continue
-
-                    if search_lower and (
-                        search_lower not in entity_id.lower() and search_lower not in friendly_name.lower()
-                    ):
-                        continue
-
-                    entities.append(
-                        {
-                            "entity_id": entity_id,
-                            "friendly_name": friendly_name,
-                            "state": entity.get("state"),
-                            "domain": domain,
-                        }
-                    )
-
-                return sorted(entities, key=lambda x: x["friendly_name"].lower())
+            return sorted(entities, key=lambda x: x["friendly_name"].lower())
         except Exception as e:
             logger.warning("Failed to list HA entities: %s", e)
             return []
@@ -363,42 +364,35 @@ class HomeAssistantService:
         Returns list of sensor entities with power/energy units.
         """
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.get(
-                    f"{url.rstrip('/')}/api/states",
-                    headers={"Authorization": f"Bearer {token}"},
-                )
-                response.raise_for_status()
+            states = await self._list_states(url, token)
 
-                # Valid units for energy monitoring sensors (lowercase for case-insensitive matching)
-                power_units = {"w", "kw", "mw"}
-                energy_units = {"kwh", "wh", "mwh"}
-                valid_units = power_units | energy_units
+            # Valid units for energy monitoring sensors (lowercase for case-insensitive matching)
+            power_units = {"w", "kw", "mw"}
+            energy_units = {"kwh", "wh", "mwh"}
+            valid_units = power_units | energy_units
 
-                entities = []
-                for entity in response.json():
-                    entity_id = entity.get("entity_id", "")
-                    domain = entity_id.split(".")[0] if "." in entity_id else ""
+            entities = []
+            for entity in states:
+                entity_id = entity.get("entity_id", "")
+                domain = entity_id.split(".")[0] if "." in entity_id else ""
 
-                    # Filter to sensor domain only
-                    if domain != "sensor":
-                        continue
+                if domain != "sensor":
+                    continue
 
-                    attrs = entity.get("attributes", {})
-                    unit = attrs.get("unit_of_measurement", "")
+                attrs = entity.get("attributes", {})
+                unit = attrs.get("unit_of_measurement", "")
 
-                    # Only include sensors with power/energy units (case-insensitive)
-                    if unit.lower() in valid_units:
-                        entities.append(
-                            {
-                                "entity_id": entity_id,
-                                "friendly_name": attrs.get("friendly_name", entity_id),
-                                "state": entity.get("state"),
-                                "unit_of_measurement": unit,
-                            }
-                        )
+                if unit.lower() in valid_units:
+                    entities.append(
+                        {
+                            "entity_id": entity_id,
+                            "friendly_name": attrs.get("friendly_name", entity_id),
+                            "state": entity.get("state"),
+                            "unit_of_measurement": unit,
+                        }
+                    )
 
-                return sorted(entities, key=lambda x: x["friendly_name"].lower())
+            return sorted(entities, key=lambda x: x["friendly_name"].lower())
         except Exception as e:
             logger.warning("Failed to list HA sensor entities: %s", e)
             return []
@@ -416,47 +410,42 @@ class HomeAssistantService:
         that the card has no way to render as a value.
         """
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.get(
-                    f"{url.rstrip('/')}/api/states",
-                    headers={"Authorization": f"Bearer {token}"},
+            states = await self._list_states(url, token)
+
+            entities = []
+            search_lower = search.lower().strip() if search else None
+
+            for entity in states:
+                entity_id = entity.get("entity_id", "")
+                domain = entity_id.split(".")[0] if "." in entity_id else ""
+                if domain not in ("binary_sensor", "sensor"):
+                    continue
+
+                attrs = entity.get("attributes", {})
+                unit = attrs.get("unit_of_measurement")
+                state = entity.get("state")
+
+                if domain == "sensor" and not unit and as_float(state) is None:
+                    continue
+
+                friendly_name = attrs.get("friendly_name") or entity_id
+                if search_lower and (
+                    search_lower not in entity_id.lower() and search_lower not in friendly_name.lower()
+                ):
+                    continue
+
+                entities.append(
+                    {
+                        "entity_id": entity_id,
+                        "friendly_name": friendly_name,
+                        "state": state,
+                        "domain": domain,
+                        "device_class": attrs.get("device_class"),
+                        "unit_of_measurement": unit,
+                    }
                 )
-                response.raise_for_status()
 
-                entities = []
-                search_lower = search.lower().strip() if search else None
-
-                for entity in response.json():
-                    entity_id = entity.get("entity_id", "")
-                    domain = entity_id.split(".")[0] if "." in entity_id else ""
-                    if domain not in ("binary_sensor", "sensor"):
-                        continue
-
-                    attrs = entity.get("attributes", {})
-                    unit = attrs.get("unit_of_measurement")
-                    state = entity.get("state")
-
-                    if domain == "sensor" and not unit and as_float(state) is None:
-                        continue
-
-                    friendly_name = attrs.get("friendly_name") or entity_id
-                    if search_lower and (
-                        search_lower not in entity_id.lower() and search_lower not in friendly_name.lower()
-                    ):
-                        continue
-
-                    entities.append(
-                        {
-                            "entity_id": entity_id,
-                            "friendly_name": friendly_name,
-                            "state": state,
-                            "domain": domain,
-                            "device_class": attrs.get("device_class"),
-                            "unit_of_measurement": unit,
-                        }
-                    )
-
-                return sorted(entities, key=lambda x: x["friendly_name"].lower())
+            return sorted(entities, key=lambda x: x["friendly_name"].lower())
         except Exception as e:
             logger.warning("Failed to list HA display entities: %s", e)
             return []
@@ -505,5 +494,4 @@ def as_float(value) -> float | None:
         return None
 
 
-# Singleton instance
 homeassistant_service = HomeAssistantService()

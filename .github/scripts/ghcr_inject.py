@@ -89,29 +89,24 @@ def write_csv(csv_path: Path, series: dict[str, int]) -> None:
             w.writerow([date, count])
 
 
+AXIS_STYLE = {
+    "domainColor": "#a9b4c4",
+    "gridColor": "#a9b4c4",
+    "labelColor": "#1b1e23",
+    "labelFont": "relative-mono-11-pitch-pro, Menlo, monospace",
+    "tickColor": "#a9b4c4",
+    "titleColor": "#1b1e23",
+    "titleFont": "relative-mono-11-pitch-pro, Menlo, monospace",
+}
+
+
 # Cloned verbatim from jgehrcke's "Total clones" chart so the new chart
 # inherits the report's theme (fonts, palette, axis colors).
 VEGA_CONFIG = {
     "arc": {"fill": "#1b1e23"},
     "area": {"fill": "#1b1e23"},
-    "axisBottom": {
-        "domainColor": "#a9b4c4",
-        "gridColor": "#a9b4c4",
-        "labelColor": "#1b1e23",
-        "labelFont": "relative-mono-11-pitch-pro, Menlo, monospace",
-        "tickColor": "#a9b4c4",
-        "titleColor": "#1b1e23",
-        "titleFont": "relative-mono-11-pitch-pro, Menlo, monospace",
-    },
-    "axisLeft": {
-        "domainColor": "#a9b4c4",
-        "gridColor": "#a9b4c4",
-        "labelColor": "#1b1e23",
-        "labelFont": "relative-mono-11-pitch-pro, Menlo, monospace",
-        "tickColor": "#a9b4c4",
-        "titleColor": "#1b1e23",
-        "titleFont": "relative-mono-11-pitch-pro, Menlo, monospace",
-    },
+    "axisBottom": AXIS_STYLE.copy(),
+    "axisLeft": AXIS_STYLE.copy(),
     "axisX": {"grid": False},
     "axisY": {"grid": False, "labelBound": True},
     "background": "#FFFFFF",

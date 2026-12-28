@@ -4,6 +4,8 @@ Tests that the endpoint returns deduplicated filaments with tray_sub_brands,
 correctly distinguishing subtypes like "PLA Basic" vs "PLA Matte".
 """
 
+from copy import deepcopy
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -25,12 +27,8 @@ def _make_mock_status(ams_data: list, vt_tray: list | None = None, ams_extruder_
 
 
 class TestAvailableFilaments:
-    """Tests for /api/v1/printers/available-filaments endpoint."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_tray_sub_brands(self, async_client: AsyncClient, printer_factory):
-        """Verify tray_sub_brands is included in the response."""
         await printer_factory(name="Test Printer", model="X1C")
 
         status = _make_mock_status(
@@ -61,7 +59,6 @@ class TestAvailableFilaments:
         assert data[0]["tray_sub_brands"] == "PLA Basic"
         assert data[0]["type"] == "PLA"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_dedup_distinguishes_subtypes(self, async_client: AsyncClient, printer_factory):
         """PLA Basic Black and PLA Matte Black should be separate entries."""
@@ -103,45 +100,28 @@ class TestAvailableFilaments:
         sub_brands = {d["tray_sub_brands"] for d in data}
         assert sub_brands == {"PLA Basic", "PLA Matte"}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_dedup_same_subtype_same_color(self, async_client: AsyncClient, printer_factory):
         """Same subtype + same color across two printers should be deduped to one entry."""
         await printer_factory(name="Printer 1", model="X1C")
         await printer_factory(name="Printer 2", model="X1C")
 
-        status1 = _make_mock_status(
-            ams_data=[
-                {
-                    "id": 0,
-                    "tray": [
-                        {
-                            "id": 0,
-                            "tray_type": "PLA",
-                            "tray_color": "FF0000FF",
-                            "tray_info_idx": "GFL99",
-                            "tray_sub_brands": "PLA Basic",
-                        }
-                    ],
-                },
-            ]
-        )
-        status2 = _make_mock_status(
-            ams_data=[
-                {
-                    "id": 0,
-                    "tray": [
-                        {
-                            "id": 0,
-                            "tray_type": "PLA",
-                            "tray_color": "FF0000FF",
-                            "tray_info_idx": "GFL99",
-                            "tray_sub_brands": "PLA Basic",
-                        }
-                    ],
-                },
-            ]
-        )
+        ams_data = [
+            {
+                "id": 0,
+                "tray": [
+                    {
+                        "id": 0,
+                        "tray_type": "PLA",
+                        "tray_color": "FF0000FF",
+                        "tray_info_idx": "GFL99",
+                        "tray_sub_brands": "PLA Basic",
+                    }
+                ],
+            },
+        ]
+        status1 = _make_mock_status(ams_data=ams_data)
+        status2 = _make_mock_status(ams_data=deepcopy(ams_data))
 
         with patch("backend.app.services.loaded_filaments.printer_manager") as mock_pm:
             mock_pm.get_status.side_effect = [status1, status2]
@@ -152,7 +132,6 @@ class TestAvailableFilaments:
         data = response.json()
         assert len(data) == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_empty_sub_brands_handled(self, async_client: AsyncClient, printer_factory):
         """Filaments with empty/missing tray_sub_brands should still be returned."""
@@ -179,7 +158,6 @@ class TestAvailableFilaments:
         assert len(data) == 1
         assert data[0]["tray_sub_brands"] == ""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_external_spool_includes_sub_brands(self, async_client: AsyncClient, printer_factory):
         """External spools (vt_tray) should also include tray_sub_brands."""
@@ -209,10 +187,8 @@ class TestAvailableFilaments:
         assert data[0]["tray_sub_brands"] == "PETG HF"
         assert data[0]["type"] == "PETG"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_printers_returns_empty(self, async_client: AsyncClient):
-        """Verify empty list when no printers match the model."""
         response = await async_client.get("/api/v1/printers/available-filaments?model=X1C")
 
         assert response.status_code == 200
@@ -230,11 +206,8 @@ class TestExternalSpoolsOnADualNozzlePrinterWithoutAms:
     def _spool(vt_id: str) -> dict:
         return {"id": vt_id, "tray_type": "PETG", "tray_color": "000000FF", "tray_sub_brands": "PETG HF"}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_second_nozzle_routes_each_external_spool(self, async_client: AsyncClient, printer_factory):
-        from types import SimpleNamespace
-
         await printer_factory(name="H2D", model="H2D")
         status = _make_mock_status(ams_data=[], vt_tray=[self._spool("254"), self._spool("255")])
         status.nozzles = [SimpleNamespace(nozzle_diameter="0.4"), SimpleNamespace(nozzle_diameter="0.4")]
@@ -246,11 +219,9 @@ class TestExternalSpoolsOnADualNozzlePrinterWithoutAms:
         assert response.status_code == 200
         assert sorted(f["extruder_id"] for f in response.json()) == [0, 1]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_second_nozzle_alone_means_two_nozzles(self, async_client: AsyncClient, printer_factory):
         """A firmware revision that lists only the loaded external feed."""
-        from types import SimpleNamespace
 
         await printer_factory(name="H2D", model="H2D")
         status = _make_mock_status(ams_data=[], vt_tray=[self._spool("254")])
@@ -262,7 +233,6 @@ class TestExternalSpoolsOnADualNozzlePrinterWithoutAms:
 
         assert [f["extruder_id"] for f in response.json()] == [1]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_two_external_feeds_alone_mean_two_nozzles(self, async_client: AsyncClient, printer_factory):
         await printer_factory(name="H2D", model="H2D")
@@ -275,11 +245,8 @@ class TestExternalSpoolsOnADualNozzlePrinterWithoutAms:
 
         assert sorted(f["extruder_id"] for f in response.json()) == [0, 1]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_single_nozzle_external_spool_has_no_extruder(self, async_client: AsyncClient, printer_factory):
-        from types import SimpleNamespace
-
         await printer_factory(name="X1C", model="X1C")
         status = _make_mock_status(ams_data=[], vt_tray=[self._spool("254")])
         # The state always seeds two nozzle stubs; an empty second one is no nozzle.
@@ -295,7 +262,6 @@ class TestExternalSpoolsOnADualNozzlePrinterWithoutAms:
 class TestFilamentMapReadsLoadedSpools:
     """The slicer's filament map reads the spools without going through the route."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_map_planned_from_a_real_lookup(self, db_session, printer_factory):
         import json
@@ -332,7 +298,6 @@ class TestFilamentMapReadsLoadedSpools:
 
         assert result == [1, 2]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_printer_outside_the_scope_is_not_read(self, db_session, printer_factory):
         from backend.app.services.loaded_filaments import loaded_filaments
@@ -365,7 +330,6 @@ class TestFilamentMapReadsLoadedSpools:
 class TestAvailableFilamentsScope:
     """The route keeps to the caller's printers after moving into the service (#1727)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_member_sees_only_the_spools_of_their_printers(self, async_client: AsyncClient, printer_factory):
         from backend.tests.integration.test_printer_scope_1727 import _admin_token, _auth, _team_member

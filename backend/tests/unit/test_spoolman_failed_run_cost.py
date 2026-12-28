@@ -26,21 +26,15 @@ def _clean_state():
     main_module._print_plate_ids.clear()
 
 
-async def _complete(test_engine, printer_id: int) -> list:
-    """Run on_print_complete against the test database; return the plates the
-    estimates were asked for (billing first, then the print log)."""
+async def _complete(test_engine, printer_id: int) -> None:
+    """Run on_print_complete against the test database."""
     real_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
-    asked: list = []
-
-    def _estimate(archive, full_path, plate_id=None):
-        asked.append(plate_id)
-        return None, None
 
     tasks_before = set(asyncio.all_tasks())
     with (
         patch("backend.app.main.async_session", real_db),
         patch("backend.app.core.database.async_session", real_db),
-        patch("backend.app.main._plate_scoped_run_estimate", side_effect=_estimate),
+        patch("backend.app.main._plate_scoped_run_estimate", return_value=(None, None)),
         patch("backend.app.main.ws_manager") as mock_ws,
         patch("backend.app.main.printer_manager") as mock_pm,
         patch("backend.app.main.mqtt_relay") as mock_relay,
@@ -71,10 +65,8 @@ async def _complete(test_engine, printer_id: int) -> list:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
-    return asked
 
 
-@pytest.mark.asyncio
 async def test_a_failed_spoolman_print_is_logged_with_what_its_spools_cost(
     test_engine, db_session, printer_factory, archive_factory
 ):

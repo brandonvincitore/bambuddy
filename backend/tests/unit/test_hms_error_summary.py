@@ -10,7 +10,6 @@ def _format(hms_errors):
 
 def test_returns_none_for_empty_list():
     assert _format([]) is None
-    assert _format(None or []) is None
 
 
 def test_formats_known_nozzle_mismatch_code():

@@ -1,21 +1,17 @@
-"""Security tests for the 8 coverage gaps identified in the maintainer review.
-
-Gap 1: encryption.py has zero tests
-Gap 2: JWT revocation (revoke_jti, is_jti_revoked, _is_token_fresh) untested
-Gap 3: OIDC exchange token replay untested
-Gap 4: OIDC email_verified claim handling untested
-Gap 5: Email OTP max-attempts invalidation untested
-Gap 6: OIDC callback error redirects (SSRF protection) undertested
-Gap 7: Login rate limiting untested
-Gap 8: challenge_id cookie binding untested
-"""
+"""Integration tests for authentication, MFA, encryption, and backup security."""
 
 from __future__ import annotations
 
 import base64
+import io
+import logging
+import os
 import secrets
 import time
+import zipfile
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import jwt as pyjwt
@@ -23,10 +19,14 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import AsyncClient
+from sqlalchemy import select, select as sa_select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.app.models.auth_ephemeral import AuthEphemeralToken
+from backend.app.models.auth_ephemeral import AuthEphemeralToken, AuthRateLimitEvent
+from backend.app.models.oidc_provider import OIDCProvider, UserOIDCLink
 from backend.app.models.user import User
+from backend.app.models.user_totp import UserTOTP
+from backend.tests._fixtures.sqlite_backup import create_legacy_backup_schema
 
 AUTH_SETUP_URL = "/api/v1/auth/setup"
 LOGIN_URL = "/api/v1/auth/login"
@@ -39,11 +39,9 @@ def _auth_header(token: str) -> dict[str, str]:
 
 
 def _norm_pw(password: str) -> str:
-    """Ensure password meets complexity requirements (I4: SetupRequest now validates)."""
+    """Add the uppercase letter missing from our test passwords."""
     if not any(c.isupper() for c in password):
         password = password[0].upper() + password[1:]
-    if not any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" for c in password):
-        password = password + "!"
     return password
 
 
@@ -84,11 +82,6 @@ def _make_test_rsa_key():
     return private_pem, jwks
 
 
-# ===========================================================================
-# Gap 1: encryption.py unit tests
-# ===========================================================================
-
-
 class TestEncryption:
     """encrypt/decrypt round-trips, plaintext passthrough, RuntimeError on missing key.
 
@@ -105,8 +98,6 @@ class TestEncryption:
 
         test_key = Fernet.generate_key().decode()
         monkeypatch.setenv("MFA_ENCRYPTION_KEY", test_key)
-        # Force re-initialisation now that the env var is set.
-        enc_mod._fernet_instance = None
 
         ciphertext = enc_mod.mfa_encrypt("my-totp-secret")
         assert ciphertext.startswith("fernet:")
@@ -119,7 +110,6 @@ class TestEncryption:
         import backend.app.core.encryption as enc_mod
 
         monkeypatch.setattr(enc_mod, "_load_or_generate_key", lambda: (None, "none"))
-        enc_mod._fernet_instance = None
 
         result = enc_mod.mfa_encrypt("plaintext-secret")
         assert result == "plaintext-secret"
@@ -129,14 +119,9 @@ class TestEncryption:
         import backend.app.core.encryption as enc_mod
 
         monkeypatch.setattr(enc_mod, "_load_or_generate_key", lambda: (None, "none"))
-        enc_mod._fernet_instance = None
 
         with pytest.raises(RuntimeError, match="MFA_ENCRYPTION_KEY must be set"):
             enc_mod.mfa_decrypt("fernet:gAAAAA-fake-ciphertext")
-
-    # ------------------------------------------------------------------
-    # Auto-bootstrap tests for _load_or_generate_key
-    # ------------------------------------------------------------------
 
     def test_load_or_generate_key_uses_env_when_set(self, monkeypatch, tmp_path):
         """Valid env var → key_source == 'env', no file written."""
@@ -146,8 +131,6 @@ class TestEncryption:
 
         valid_key = Fernet.generate_key().decode()
         monkeypatch.setenv("MFA_ENCRYPTION_KEY", valid_key)
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
-        enc_mod._fernet_instance = None
 
         key, source = enc_mod._load_or_generate_key()
 
@@ -157,13 +140,10 @@ class TestEncryption:
 
     def test_invalid_env_key_falls_through_to_file(self, monkeypatch, tmp_path, caplog):
         """Invalid env var → logger.error + file fallback (auto-generated)."""
-        import logging
 
         import backend.app.core.encryption as enc_mod
 
         monkeypatch.setenv("MFA_ENCRYPTION_KEY", "not-a-valid-fernet-key")
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
-        enc_mod._fernet_instance = None
 
         with caplog.at_level(logging.ERROR, logger="backend.app.core.encryption"):
             key, source = enc_mod._load_or_generate_key()
@@ -173,7 +153,7 @@ class TestEncryption:
         assert (tmp_path / ".mfa_encryption_key").exists()
         assert any("not a valid Fernet key" in rec.message for rec in caplog.records)
 
-    def test_load_or_generate_key_reads_existing_file(self, monkeypatch, tmp_path):
+    def test_load_or_generate_key_reads_existing_file(self, tmp_path):
         """File present in DATA_DIR + no env var → key_source == 'file'."""
         from cryptography.fernet import Fernet
 
@@ -183,20 +163,14 @@ class TestEncryption:
         key_file = tmp_path / ".mfa_encryption_key"
         key_file.write_text(existing_key)
 
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
-        enc_mod._fernet_instance = None
-
         key, source = enc_mod._load_or_generate_key()
 
         assert key == existing_key
         assert source == "file"
 
-    def test_load_or_generate_key_creates_file_with_0600(self, monkeypatch, tmp_path):
+    def test_load_or_generate_key_creates_file_with_0600(self, tmp_path):
         """Neither env nor file → new key generated, file mode is 0o600."""
         import backend.app.core.encryption as enc_mod
-
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
-        enc_mod._fernet_instance = None
 
         key, source = enc_mod._load_or_generate_key()
 
@@ -214,13 +188,8 @@ class TestEncryption:
         os.write to simulate the OS-level failure. S8: source distinguishes write-failed
         from corrupted to drive accurate operator messaging.
         """
-        import logging
-        import os
 
         import backend.app.core.encryption as enc_mod
-
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
-        enc_mod._fernet_instance = None
 
         original_write = os.write
 
@@ -247,7 +216,6 @@ class TestEncryption:
         every row already encrypted under the existing key. S8: 'none_corrupted'
         marks the cause so operators see the right diagnostic.
         """
-        import logging
         from pathlib import Path
 
         import backend.app.core.encryption as enc_mod
@@ -256,9 +224,6 @@ class TestEncryption:
         key_file = tmp_path / ".mfa_encryption_key"
         key_file.write_text("placeholder-content")
         original_size = key_file.stat().st_size
-
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
-        enc_mod._fernet_instance = None
 
         original_read_text = Path.read_text
 
@@ -280,38 +245,31 @@ class TestEncryption:
         assert any("Failed to read existing MFA key file" in rec.message for rec in caplog.records)
         assert any("Refusing to regenerate" in rec.message for rec in caplog.records)
 
-    def test_get_key_source_reflects_active_source(self, monkeypatch, tmp_path):
+    def test_get_key_source_reflects_active_source(self, monkeypatch):
         """get_key_source() returns the source detected on the most recent _get_fernet() call."""
         from cryptography.fernet import Fernet
 
         import backend.app.core.encryption as enc_mod
 
         monkeypatch.setenv("MFA_ENCRYPTION_KEY", Fernet.generate_key().decode())
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
-        enc_mod._fernet_instance = None
-        enc_mod._key_source = None
 
         # Trigger lazy initialisation
         enc_mod.mfa_encrypt("anything")
 
         assert enc_mod.get_key_source() == "env"
 
-    def test_corrupted_key_file_returns_none_without_overwrite(self, monkeypatch, tmp_path, caplog):
+    def test_corrupted_key_file_returns_none_without_overwrite(self, tmp_path, caplog):
         """A1: invalid key file content → (None, 'none_corrupted'), file not overwritten.
 
         S8: 'none_corrupted' (vs 'none_write_failed') so operators get the right
         diagnostic and don't see a misleading 'DATA_DIR not writable' warning.
         """
-        import logging
 
         import backend.app.core.encryption as enc_mod
 
         key_file = tmp_path / ".mfa_encryption_key"
         key_file.write_text("invalid_content")
         original_mtime = key_file.stat().st_mtime
-
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
-        enc_mod._fernet_instance = None
 
         with caplog.at_level(logging.ERROR, logger="backend.app.core.encryption"):
             key, source = enc_mod._load_or_generate_key()
@@ -323,16 +281,11 @@ class TestEncryption:
         assert any("not a valid Fernet key" in rec.message for rec in caplog.records)
         assert any("Refusing to overwrite" in rec.message for rec in caplog.records)
 
-    def test_auto_generate_fileexistserror_returns_none_corrupted(self, monkeypatch, tmp_path, caplog):
+    def test_auto_generate_fileexistserror_returns_none_corrupted(self, monkeypatch, caplog):
         """S1: O_EXCL race — file appears between exists() check and open() →
         return (None, 'none_corrupted') without overwriting."""
-        import logging
-        import os
 
         import backend.app.core.encryption as enc_mod
-
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
-        enc_mod._fernet_instance = None
 
         original_open = os.open
 
@@ -351,15 +304,9 @@ class TestEncryption:
         assert any("Race detected" in rec.message for rec in caplog.records)
 
 
-# ===========================================================================
-# Gap 2: JWT revocation — revoke_jti, is_jti_revoked, _is_token_fresh, /me
-# ===========================================================================
-
-
 class TestJWTRevocation:
     """JWT revocation and token freshness checks."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_revoke_jti_and_is_jti_revoked(self, async_client: AsyncClient, db_session: AsyncSession):
         """revoke_jti stores the JTI; is_jti_revoked returns True afterwards."""
@@ -372,7 +319,6 @@ class TestJWTRevocation:
         await revoke_jti(test_jti, expires, username="testuser")
         assert await is_jti_revoked(test_jti)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_revoke_jti_idempotent(self, async_client: AsyncClient):
         """Double-revocation of the same JTI should not raise."""
@@ -420,34 +366,24 @@ class TestJWTRevocation:
         user.password_changed_at = None
         assert _is_token_fresh(time.time(), user) is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_me_endpoint_rejects_token_after_logout(self, async_client: AsyncClient):
         """After logout, the bearer token must be rejected by /me (B1 + revocation)."""
         token = await _setup_and_login(async_client, "sec_logout_me", "sec_logout_me1")
 
-        # Token works before logout
         me_resp = await async_client.get(ME_URL, headers=_auth_header(token))
         assert me_resp.status_code == 200
 
-        # Logout
         logout_resp = await async_client.post(LOGOUT_URL, headers=_auth_header(token))
         assert logout_resp.status_code == 200
 
-        # Token must now be rejected
         me_after = await async_client.get(ME_URL, headers=_auth_header(token))
         assert me_after.status_code == 401
-
-
-# ===========================================================================
-# Gap 3: OIDC exchange token replay
-# ===========================================================================
 
 
 class TestOIDCExchangeReplay:
     """A single-use OIDC exchange token cannot be redeemed twice."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_exchange_token_is_single_use(self, async_client: AsyncClient, db_session: AsyncSession):
         """The second call to /oidc/exchange with the same token returns 401."""
@@ -488,15 +424,9 @@ class TestOIDCExchangeReplay:
         assert second.status_code == 401
 
 
-# ===========================================================================
-# Gap 4: OIDC email_verified claim handling
-# ===========================================================================
-
-
 class TestOIDCEmailVerified:
     """email_verified: False/absent must not link OIDC identity to an existing email."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unverified_email_does_not_link_to_existing_user(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -534,7 +464,6 @@ class TestOIDCEmailVerified:
         )
         assert create_user_resp.status_code in (200, 201), create_user_resp.json()
 
-        # Create OIDC provider
         create_resp = await async_client.post(
             "/api/v1/auth/oidc/providers",
             json={
@@ -545,10 +474,14 @@ class TestOIDCEmailVerified:
                 "scopes": "openid email",
                 "is_enabled": True,
                 "auto_create_users": True,
+                "auto_link_existing_accounts": True,
+                "require_email_verified": True,
             },
             headers=_auth_header(admin_token),
         )
         assert create_resp.status_code == 201
+        assert create_resp.json()["auto_link_existing_accounts"] is True
+        assert create_resp.json()["require_email_verified"] is True
         provider_id = create_resp.json()["id"]
 
         state = secrets.token_urlsafe(32)
@@ -575,9 +508,7 @@ class TestOIDCEmailVerified:
         class _MockResp:
             def __init__(self, data):
                 self._data = data
-                self.status_code = 200
                 self.is_success = True
-                self.text = str(data)
 
             def json(self):
                 return self._data
@@ -604,42 +535,32 @@ class TestOIDCEmailVerified:
                 return _MockResp({"access_token": "mock", "token_type": "Bearer", "id_token": id_token})
 
         with patch("backend.app.api.routes.mfa.httpx.AsyncClient", _MockHttpxClientEV):
-            await async_client.get(
+            callback = await async_client.get(
                 f"/api/v1/auth/oidc/callback?code=test-code&state={state}",
                 follow_redirects=False,
             )
 
-        # Callback must NOT link to the existing_email_user — a new user is created
-        # instead (because the email claim was ignored due to email_verified=False).
-        # Either a new user is provisioned (redirect with oidc_token) or the callback
-        # fails.  In either case, the existing user must not have an OIDC link.
-        from sqlalchemy import select as sa_select
-
-        from backend.app.models.oidc_provider import UserOIDCLink
-
-        link_result = await db_session.execute(
-            sa_select(UserOIDCLink)
-            .join(User, UserOIDCLink.user_id == User.id)
-            .where(User.email == "existing@example.com")
+        assert callback.status_code == 302
+        assert "oidc_token=" in callback.headers["location"]
+        link = await db_session.scalar(
+            select(UserOIDCLink).where(
+                UserOIDCLink.provider_id == provider_id,
+                UserOIDCLink.provider_user_id == "ev-sub-new",
+            )
         )
-        link = link_result.scalar_one_or_none()
-        assert link is None, "Existing user must not be auto-linked when email_verified is False"
-
-
-# ===========================================================================
-# Gap 5: Email OTP max-attempts invalidation
-# ===========================================================================
+        assert link is not None
+        assert link.user_id != create_user_resp.json()["id"]
+        assert link.provider_email is None
 
 
 class TestEmailOTPMaxAttempts:
     """After MAX_ATTEMPTS wrong codes, the OTP is permanently invalidated."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_email_otp_invalidated_after_max_attempts(self, async_client: AsyncClient, db_session: AsyncSession):
         from passlib.context import CryptContext
-        from sqlalchemy import select as sa_select
 
+        from backend.app.api.routes.mfa import clear_failed_attempts
         from backend.app.models.user_otp_code import UserOTPCode
 
         _pwd_ctx = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
@@ -653,11 +574,9 @@ class TestEmailOTPMaxAttempts:
         await db_session.commit()
 
         setup_code = "123456"
-        from backend.app.models.auth_ephemeral import AuthEphemeralToken as AET
-
         setup_token = secrets.token_urlsafe(32)
         db_session.add(
-            AET(
+            AuthEphemeralToken(
                 token=setup_token,
                 token_type="email_otp_setup",
                 username="otp_max_admin",
@@ -666,16 +585,18 @@ class TestEmailOTPMaxAttempts:
             )
         )
         await db_session.commit()
-        await async_client.post(
+        setup = await async_client.post(
             "/api/v1/auth/2fa/email/enable/confirm",
             json={"setup_token": setup_token, "code": setup_code},
             headers=_auth_header(admin_token),
         )
 
-        # Login to get pre_auth_token
+        assert setup.status_code == 200, setup.text
+
         login_resp = await async_client.post(
             LOGIN_URL, json={"username": "otp_max_admin", "password": "Otp_max_admin1"}
         )
+        assert login_resp.status_code == 200, login_resp.text
         pre_auth_token = login_resp.json()["pre_auth_token"]
 
         # Insert an OTP record directly (bypassing SMTP)
@@ -690,35 +611,29 @@ class TestEmailOTPMaxAttempts:
         db_session.add(otp)
         await db_session.commit()
 
-        # Submit MAX_ATTEMPTS wrong codes
-        from backend.app.api.routes.mfa import MAX_2FA_ATTEMPTS
-
-        for _ in range(MAX_2FA_ATTEMPTS):
+        for _ in range(UserOTPCode.MAX_ATTEMPTS):
             r = await async_client.post(
                 "/api/v1/auth/2fa/verify",
                 json={"pre_auth_token": pre_auth_token, "code": "000000", "method": "email"},
             )
-            # Each attempt must fail with 401
             assert r.status_code == 401
+            assert r.json()["detail"] == "Invalid OTP code"
 
-        # After max attempts, the correct code is also rejected (either OTP
-        # invalidated → 401, or rate limit hit → 429). Either means locked out.
+        # Clear the account rate limit so this request exercises the OTP attempt limit.
+        await clear_failed_attempts(db_session, user.username)
         final = await async_client.post(
             "/api/v1/auth/2fa/verify",
             json={"pre_auth_token": pre_auth_token, "code": real_code, "method": "email"},
         )
-        assert final.status_code in (401, 429), f"Expected lockout, got {final.status_code}: {final.json()}"
-
-
-# ===========================================================================
-# Gap 6: OIDC callback SSRF protection — invalid authorization_endpoint scheme
-# ===========================================================================
+        assert final.status_code == 401, final.text
+        assert final.json()["detail"] == "OTP code has been invalidated after too many attempts"
+        await db_session.refresh(otp)
+        assert otp.used is True
 
 
 class TestOIDCSSRFProtection:
     """authorization_endpoint with non-http(s) scheme must be rejected."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_invalid_authorization_endpoint_scheme_rejected(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -754,9 +669,6 @@ class TestOIDCSSRFProtection:
         class _MockResp:
             def __init__(self, data):
                 self._data = data
-                self.status_code = 200
-                self.is_success = True
-                self.text = str(data)
 
             def json(self):
                 return self._data
@@ -777,11 +689,7 @@ class TestOIDCSSRFProtection:
             async def get(self, url, **kwargs):
                 return _MockResp(malicious_discovery)
 
-            async def post(self, url, **kwargs):
-                return _MockResp({})
-
         with patch("backend.app.api.routes.mfa.httpx.AsyncClient", _MockHttpxClientSSRF):
-            # oidc_authorize uses a path parameter, not query param
             authorize_resp = await async_client.get(
                 f"/api/v1/auth/oidc/authorize/{provider_id}",
                 follow_redirects=False,
@@ -793,15 +701,9 @@ class TestOIDCSSRFProtection:
         assert "authorization_endpoint" in detail or "invalid" in detail
 
 
-# ===========================================================================
-# Gap 7: Login rate limiting
-# ===========================================================================
-
-
 class TestLoginRateLimiting:
     """10+ failed logins for the same username must return 429."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_excessive_failed_logins_return_429(self, async_client: AsyncClient):
         from backend.app.api.routes.mfa import MAX_LOGIN_ATTEMPTS
@@ -820,36 +722,23 @@ class TestLoginRateLimiting:
             )
             status_codes.append(resp.status_code)
 
-        # The last attempts must be 429 (Too Many Requests)
         assert status_codes[-1] == 429, f"Expected 429 after {MAX_LOGIN_ATTEMPTS} failures, got: {status_codes}"
-
-
-# ===========================================================================
-# Gap 8: challenge_id cookie binding
-# ===========================================================================
 
 
 class TestChallengeIdCookieBinding:
     """A pre-auth token stolen from session A cannot be used from session B."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_pre_auth_token_rejected_without_matching_cookie(
         self, async_client: AsyncClient, db_session: AsyncSession
     ):
         import pyotp
-        from passlib.context import CryptContext
-
-        _pwd_ctx = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 
         # Set up user with TOTP
         await _setup_and_login(async_client, "cookie_bind_user", "cookie_bind_pw1")
 
         secret = pyotp.random_base32()
         totp_obj = pyotp.TOTP(secret)
-        from sqlalchemy import select as sa_select
-
-        from backend.app.models.user_totp import UserTOTP
 
         result = await db_session.execute(sa_select(User).where(User.username == "cookie_bind_user"))
         user = result.scalar_one()
@@ -895,10 +784,11 @@ class TestChallengeIdCookieBinding:
 class TestSecurityHeaders:
     """Every HTTP response must include standard security headers (C2)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
-    async def test_security_headers_present(self, async_client: AsyncClient):
+    async def test_security_headers_present(self, async_client: AsyncClient, monkeypatch):
         """GET /api/v1/auth/me (unauthenticated → 401) still carries security headers."""
+        monkeypatch.setattr("backend.app.main._TRUSTED_FRAME_ORIGINS", ())
+
         resp = await async_client.get(ME_URL)
         assert resp.status_code == 401  # sanity — no auth token
 
@@ -912,7 +802,6 @@ class TestSecurityHeaders:
         assert "frame-ancestors 'none'" in csp
         assert "object-src 'none'" in csp
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_hsts_absent_for_http(self, async_client: AsyncClient):
         """HSTS must NOT be set over plain HTTP (test transport uses http)."""
@@ -920,15 +809,9 @@ class TestSecurityHeaders:
         assert "strict-transport-security" not in resp.headers
 
 
-# ===========================================================================
-# I3: Rate-limit bucket interaction — IP spray vs. username spray
-# ===========================================================================
-
-
 class TestRateLimitBuckets:
     """IP-spray and username-spray must each trip the correct independent bucket."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ip_spray_trips_ip_bucket(self, async_client: AsyncClient):
         """20 failed logins from one IP across 20 different usernames trips the IP bucket.
@@ -940,7 +823,6 @@ class TestRateLimitBuckets:
 
         unique_ip = "10.99.1.1"
 
-        # Ensure auth is enabled
         await async_client.post(
             AUTH_SETUP_URL,
             json={"auth_enabled": True, "admin_username": "spray_ip_admin", "admin_password": "SprayIp_admin1"},
@@ -961,7 +843,6 @@ class TestRateLimitBuckets:
         non_429 = [c for c in status_codes[:-2] if c == 429]
         assert not non_429, f"Username bucket triggered early: {status_codes}"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_username_spray_trips_username_bucket(self, async_client: AsyncClient):
         """One username targeted from 10+ different IPs trips the username bucket.
@@ -973,7 +854,6 @@ class TestRateLimitBuckets:
 
         from backend.app.api.routes.mfa import MAX_LOGIN_ATTEMPTS
 
-        # Ensure auth is enabled
         await async_client.post(
             AUTH_SETUP_URL,
             json={
@@ -998,11 +878,6 @@ class TestRateLimitBuckets:
         assert status_codes[-1] == 429, (
             f"Expected 429 after {MAX_LOGIN_ATTEMPTS} username-spray failures, got: {status_codes}"
         )
-
-
-# ============================================================================
-# TestEncryptLegacyMigration
-# ============================================================================
 
 
 class TestEncryptLegacyMigration:
@@ -1034,13 +909,9 @@ class TestEncryptLegacyMigration:
         monkeypatch.setenv("MFA_ENCRYPTION_KEY", Fernet.generate_key().decode())
         enc_mod._fernet_instance = None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_migration_encrypts_plaintext_oidc_secret(self, db_session, monkeypatch):
-        from sqlalchemy import select
-
         from backend.app.core.database import _migrate_encrypt_legacy_secrets
-        from backend.app.models.oidc_provider import OIDCProvider
 
         self._patch_module_session(monkeypatch, db_session)
         self._set_active_key(monkeypatch)
@@ -1058,22 +929,13 @@ class TestEncryptLegacyMigration:
 
         await _migrate_encrypt_legacy_secrets()
 
-        # Re-fetch on a fresh row state
         await db_session.refresh(provider)
         assert provider._client_secret_enc.startswith("fernet:")
-        # Decrypted value matches the original plaintext
         assert provider.client_secret == "legacy-plaintext"
 
-        # Sanity: a SELECT also sees the encrypted value
-        result = await db_session.execute(select(OIDCProvider).where(OIDCProvider.id == provider.id))
-        fetched = result.scalar_one()
-        assert fetched._client_secret_enc.startswith("fernet:")
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_migration_skips_already_encrypted_rows(self, db_session, monkeypatch):
         from backend.app.core.database import _migrate_encrypt_legacy_secrets
-        from backend.app.models.oidc_provider import OIDCProvider
 
         self._patch_module_session(monkeypatch, db_session)
         self._set_active_key(monkeypatch)
@@ -1098,12 +960,10 @@ class TestEncryptLegacyMigration:
         # Value unchanged across two migration runs (still the same ciphertext).
         assert provider._client_secret_enc == original_enc
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_migration_no_op_when_key_unset(self, db_session, monkeypatch):
         import backend.app.core.encryption as enc_mod
         from backend.app.core.database import _migrate_encrypt_legacy_secrets
-        from backend.app.models.oidc_provider import OIDCProvider
 
         self._patch_module_session(monkeypatch, db_session)
         # Force "no key" branch
@@ -1126,11 +986,9 @@ class TestEncryptLegacyMigration:
         # Migration should have early-returned; plaintext untouched.
         assert provider._client_secret_enc == "still-plaintext"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_migration_handles_mixed_state(self, db_session, monkeypatch):
         from backend.app.core.database import _migrate_encrypt_legacy_secrets
-        from backend.app.models.oidc_provider import OIDCProvider
 
         self._patch_module_session(monkeypatch, db_session)
         self._set_active_key(monkeypatch)
@@ -1162,12 +1020,9 @@ class TestEncryptLegacyMigration:
         assert legacy.client_secret == "plain-mix"
         assert encrypted._client_secret_enc == original_encrypted
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_migration_encrypts_plaintext_totp_secret(self, db_session, monkeypatch):
         from backend.app.core.database import _migrate_encrypt_legacy_secrets
-        from backend.app.models.user import User
-        from backend.app.models.user_totp import UserTOTP
 
         self._patch_module_session(monkeypatch, db_session)
         self._set_active_key(monkeypatch)
@@ -1186,15 +1041,9 @@ class TestEncryptLegacyMigration:
         assert totp._secret_enc.startswith("fernet:")
         assert totp.secret == "JBSWY3DPEHPK3PXP"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_migration_logs_count_of_rows_re_encrypted(self, db_session, monkeypatch, caplog):
-        import logging
-
         from backend.app.core.database import _migrate_encrypt_legacy_secrets
-        from backend.app.models.oidc_provider import OIDCProvider
-        from backend.app.models.user import User
-        from backend.app.models.user_totp import UserTOTP
 
         self._patch_module_session(monkeypatch, db_session)
         self._set_active_key(monkeypatch)
@@ -1224,7 +1073,6 @@ class TestEncryptLegacyMigration:
             for rec in caplog.records
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_migration_continues_on_row_error(self, db_session, monkeypatch, caplog):
         """B2: per-row commit semantics — when one row fails to re-encrypt,
@@ -1234,14 +1082,11 @@ class TestEncryptLegacyMigration:
         Replaces the previous "rollback all" behaviour: a single poison row
         used to block every successful re-encryption on every startup forever.
         """
-        import logging
 
-        import backend.app.core.encryption as enc_mod  # noqa: F401
         from backend.app.core.database import (
             _migrate_encrypt_legacy_secrets,
             get_migration_error_count,
         )
-        from backend.app.models.oidc_provider import OIDCProvider
 
         self._patch_module_session(monkeypatch, db_session)
         self._set_active_key(monkeypatch)
@@ -1265,16 +1110,12 @@ class TestEncryptLegacyMigration:
 
         original_bad = bad._client_secret_enc
 
-        # Force the setter on the SECOND row to raise — patch at the model's
-        # import location so the property setter picks up the patched function.
         import backend.app.models.oidc_provider as oidc_mod
 
         real_encrypt = oidc_mod.mfa_encrypt
-        call_count = [0]
 
         def _sometimes_raise(value):
-            call_count[0] += 1
-            if call_count[0] == 2:
+            if value == original_bad:
                 raise RuntimeError("simulated encrypt failure")
             return real_encrypt(value)
 
@@ -1293,14 +1134,11 @@ class TestEncryptLegacyMigration:
         assert get_migration_error_count() == 1, "the skipped row must be exposed via get_migration_error_count"
         assert any("skipping" in rec.message.lower() for rec in caplog.records)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_migration_logs_no_op_when_all_encrypted(self, db_session, monkeypatch, caplog):
         """A2: when all rows are already encrypted, migration logs a debug no-op."""
-        import logging
 
         from backend.app.core.database import _migrate_encrypt_legacy_secrets
-        from backend.app.models.oidc_provider import OIDCProvider
 
         self._patch_module_session(monkeypatch, db_session)
         self._set_active_key(monkeypatch)
@@ -1320,7 +1158,6 @@ class TestEncryptLegacyMigration:
 
         assert any("no rows needed re-encryption" in rec.message for rec in caplog.records)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_init_db_propagates_unexpected_migration_error(self, monkeypatch, tmp_path):
         """B3: an unexpected error from _migrate_encrypt_legacy_secrets must
@@ -1340,16 +1177,7 @@ class TestEncryptLegacyMigration:
         import backend.app.core.database as db_mod
         from backend.app.core.config import settings
 
-        # init_db() uses the module-level `engine`, which was bound at import
-        # time to settings.database_url — that resolves to the real shared
-        # bambuddy.db at the project root (or, when DATABASE_URL is set, the
-        # configured Postgres). The autouse DATA_DIR fixture runs too late to
-        # influence either. Letting this test write to that real DB makes it
-        # (a) non-hermetic and (b) flake under `-n 30` with "database is
-        # locked" when two workers race on the file. Substitute an isolated
-        # per-test SQLite engine — and override settings.database_url for
-        # this test so the is_sqlite() / is_postgres() dialect guards inside
-        # run_migrations pick the SQLite path against this engine.
+        # Bind init_db and its dialect checks to an isolated SQLite database.
         test_db_url = f"sqlite+aiosqlite:///{tmp_path / 'init_db_test.db'}"
         test_engine = create_async_engine(test_db_url, echo=False)
         event.listen(test_engine.sync_engine, "connect", db_mod._set_sqlite_pragmas)
@@ -1359,10 +1187,6 @@ class TestEncryptLegacyMigration:
         async def boom():
             raise RuntimeError("simulated startup-fatal failure")
 
-        # Stub out the rest of init_db so we exercise only the migration step.
-        # init_db opens the engine.begin() block, runs metadata.create_all,
-        # run_migrations, then awaits _migrate_encrypt_legacy_secrets — the
-        # only call we want to fail.
         monkeypatch.setattr(db_mod, "_migrate_encrypt_legacy_secrets", boom)
         monkeypatch.setattr(db_mod, "seed_notification_templates", lambda: _noop_async())
         monkeypatch.setattr(db_mod, "seed_default_groups", lambda: _noop_async())
@@ -1379,11 +1203,6 @@ class TestEncryptLegacyMigration:
 async def _noop_async():
     """Helper for tests that need to stub out `seed_*` async coroutines."""
     return None
-
-
-# ============================================================================
-# TestEncryptionStatusEndpoint
-# ============================================================================
 
 
 class TestEncryptionStatusEndpoint:
@@ -1408,7 +1227,6 @@ class TestEncryptionStatusEndpoint:
         assert login.status_code == 200, login.text
         return login.json()["access_token"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_reports_env_source(self, async_client, monkeypatch):
         from cryptography.fernet import Fernet
@@ -1427,7 +1245,6 @@ class TestEncryptionStatusEndpoint:
         assert data["key_source"] == "env"
         assert data["decryption_broken"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_reports_file_source(self, async_client, monkeypatch, tmp_path):
         from cryptography.fernet import Fernet
@@ -1435,7 +1252,6 @@ class TestEncryptionStatusEndpoint:
         import backend.app.core.encryption as enc_mod
 
         token = await self._create_admin_and_login(async_client)
-        # Pre-place a valid key file in DATA_DIR.
         key_file = tmp_path / ".mfa_encryption_key"
         key_file.write_text(Fernet.generate_key().decode())
         monkeypatch.setenv("DATA_DIR", str(tmp_path))
@@ -1448,7 +1264,6 @@ class TestEncryptionStatusEndpoint:
         data = resp.json()
         assert data["key_source"] == "file"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_reports_generated_source(self, async_client, monkeypatch, tmp_path):
         import backend.app.core.encryption as enc_mod
@@ -1465,7 +1280,6 @@ class TestEncryptionStatusEndpoint:
         assert data["key_source"] == "generated"
         assert (tmp_path / ".mfa_encryption_key").exists()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_reports_none_source(self, async_client, monkeypatch):
         import backend.app.core.encryption as enc_mod
@@ -1481,11 +1295,8 @@ class TestEncryptionStatusEndpoint:
         assert data["key_configured"] is False
         assert data["key_source"] == "none"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_counts_legacy_rows(self, async_client, db_session, monkeypatch):
-        from backend.app.models.oidc_provider import OIDCProvider
-
         token = await self._create_admin_and_login(async_client)
 
         provider = OIDCProvider(
@@ -1503,13 +1314,11 @@ class TestEncryptionStatusEndpoint:
         data = resp.json()
         assert data["legacy_plaintext_rows"]["oidc_providers"] >= 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_counts_encrypted_rows(self, async_client, db_session, monkeypatch):
         from cryptography.fernet import Fernet
 
         import backend.app.core.encryption as enc_mod
-        from backend.app.models.oidc_provider import OIDCProvider
 
         token = await self._create_admin_and_login(async_client)
         monkeypatch.setenv("MFA_ENCRYPTION_KEY", Fernet.generate_key().decode())
@@ -1531,12 +1340,10 @@ class TestEncryptionStatusEndpoint:
         data = resp.json()
         assert data["encrypted_rows"]["oidc_providers"] >= 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_warns_on_encrypted_rows_without_key(self, async_client, db_session, monkeypatch):
         """Gap 2: encrypted rows present but no key loadable → decryption_broken=true."""
         import backend.app.core.encryption as enc_mod
-        from backend.app.models.oidc_provider import OIDCProvider
 
         token = await self._create_admin_and_login(async_client)
 
@@ -1563,11 +1370,9 @@ class TestEncryptionStatusEndpoint:
         assert data["encrypted_rows"]["oidc_providers"] >= 1
         assert data["decryption_broken"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_requires_settings_read_permission(self, async_client, db_session):
         """Non-admin without settings:read permission gets 403."""
-        from backend.app.models.user import User
 
         await self._create_admin_and_login(async_client)
 
@@ -1595,7 +1400,6 @@ class TestEncryptionStatusEndpoint:
         resp = await async_client.get(self.STATUS_URL, headers={"Authorization": f"Bearer {token}"})
         assert resp.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_returns_503_on_db_error(self, async_client, monkeypatch):
         """A8: a DB failure during the request must NOT leak internal detail
@@ -1610,7 +1414,6 @@ class TestEncryptionStatusEndpoint:
         Either status would be acceptable; the assertion here pins the
         defense-in-depth posture (request denied, no leak).
         """
-        from unittest.mock import AsyncMock
 
         from sqlalchemy.exc import SQLAlchemyError
 
@@ -1628,7 +1431,6 @@ class TestEncryptionStatusEndpoint:
         assert "simulated" not in body
         assert "sqlalchemy" not in body
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_returns_403_for_viewer_in_viewers_group(self, async_client, db_session):
         """S2: a user in the Viewers group (has SETTINGS_READ but NOT SETTINGS_UPDATE)
@@ -1638,9 +1440,7 @@ class TestEncryptionStatusEndpoint:
 
         from backend.app.core.auth import get_password_hash
         from backend.app.models.group import Group, user_groups
-        from backend.app.models.user import User
 
-        # Bootstrap auth (creates default groups via setup endpoint).
         await self._create_admin_and_login(async_client)
 
         # Create a user explicitly in the Viewers group — it has SETTINGS_READ
@@ -1674,7 +1474,6 @@ class TestEncryptionStatusEndpoint:
         resp = await async_client.get(self.STATUS_URL, headers={"Authorization": f"Bearer {token}"})
         assert resp.status_code == 403, "S2: Viewers (SETTINGS_READ only) must NOT be able to read encryption-status"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_decryption_broken_when_wrong_key_active(self, async_client, db_session, monkeypatch):
         """B4: key is configured but cannot decrypt existing rows → decryption_broken=True.
@@ -1687,7 +1486,6 @@ class TestEncryptionStatusEndpoint:
         from cryptography.fernet import Fernet
 
         import backend.app.core.encryption as enc_mod
-        from backend.app.models.oidc_provider import OIDCProvider
 
         token = await self._create_admin_and_login(async_client)
 
@@ -1715,7 +1513,6 @@ class TestEncryptionStatusEndpoint:
         assert data["encrypted_rows"]["oidc_providers"] >= 1
         assert data["decryption_broken"] is True, "B4: sample-decrypt must detect wrong-key state"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_decryption_broken_with_only_totp_rows(self, async_client, db_session, monkeypatch):
         """B4: the sample-decrypt fallback to UserTOTP fires when there are no
@@ -1725,15 +1522,11 @@ class TestEncryptionStatusEndpoint:
         regress wrong-key detection for TOTP-only deployments.
         """
         from cryptography.fernet import Fernet
-        from sqlalchemy import select
 
         import backend.app.core.encryption as enc_mod
-        from backend.app.models.user import User
-        from backend.app.models.user_totp import UserTOTP
 
         token = await self._create_admin_and_login(async_client)
 
-        # Look up the admin user created by login so we can attach a TOTP row.
         admin_row = await db_session.execute(select(User).where(User.username == "admin1219"))
         admin = admin_row.scalar_one()
 
@@ -1757,7 +1550,6 @@ class TestEncryptionStatusEndpoint:
         assert data["encrypted_rows"]["user_totp"] >= 1
         assert data["decryption_broken"] is True, "B4: TOTP-fallback sample-decrypt must detect wrong-key state"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_surfaces_real_migration_error_count(self, async_client, db_session, monkeypatch, caplog):
         """B2: a real migration with a poison row produces an error_count that
@@ -1768,20 +1560,11 @@ class TestEncryptionStatusEndpoint:
         per-row migration skip → ``get_migration_error_count()`` →
         ``GET /encryption-status``.
         """
-        import logging
 
         from backend.app.core.database import _migrate_encrypt_legacy_secrets, get_migration_error_count
-        from backend.app.models.oidc_provider import OIDCProvider
 
         token = await self._create_admin_and_login(async_client)
 
-        # Bind the migration's session factory to the test engine and activate a key.
-        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-        from backend.app.core import database as db_mod
-
-        test_factory = async_sessionmaker(db_session.bind, class_=AsyncSession, expire_on_commit=False)
-        monkeypatch.setattr(db_mod, "async_session", test_factory)
         from cryptography.fernet import Fernet
 
         import backend.app.core.encryption as enc_mod
@@ -1789,7 +1572,6 @@ class TestEncryptionStatusEndpoint:
         monkeypatch.setenv("MFA_ENCRYPTION_KEY", Fernet.generate_key().decode())
         enc_mod._fernet_instance = None
 
-        # Two legacy plaintext rows; force the SECOND row's encrypt call to raise.
         db_session.add_all(
             [
                 OIDCProvider(
@@ -1813,11 +1595,9 @@ class TestEncryptionStatusEndpoint:
         import backend.app.models.oidc_provider as oidc_mod
 
         real_encrypt = oidc_mod.mfa_encrypt
-        call_count = [0]
 
         def _sometimes_raise(value):
-            call_count[0] += 1
-            if call_count[0] == 2:
+            if value == "plaintext-bad":
                 raise RuntimeError("simulated encrypt failure")
             return real_encrypt(value)
 
@@ -1826,7 +1606,6 @@ class TestEncryptionStatusEndpoint:
         with caplog.at_level(logging.ERROR, logger="backend.app.core.database"):
             await _migrate_encrypt_legacy_secrets()
 
-        # Sanity: the migration's own counter saw the failure.
         assert get_migration_error_count() == 1
 
         # The endpoint must surface the same number — full path pinned, not just the getter.
@@ -1838,23 +1617,15 @@ class TestEncryptionStatusEndpoint:
         )
 
 
-# ============================================================================
-# TestEncryptionRoundtrip (E2E)
-# ============================================================================
-
-
 class TestEncryptionRoundtrip:
     """End-to-end: writes via the property setter store ciphertext at the column
     level; reads via the property getter return the original plaintext."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_oidc_provider_secret_encrypted_at_rest_e2e(self, db_session, monkeypatch):
         from cryptography.fernet import Fernet
-        from sqlalchemy import select
 
         import backend.app.core.encryption as enc_mod
-        from backend.app.models.oidc_provider import OIDCProvider
 
         monkeypatch.setenv("MFA_ENCRYPTION_KEY", Fernet.generate_key().decode())
         enc_mod._fernet_instance = None
@@ -1871,23 +1642,16 @@ class TestEncryptionRoundtrip:
         await db_session.commit()
 
         # Raw column read: must be ciphertext, not the plaintext.
-        result = await db_session.execute(select(OIDCProvider).where(OIDCProvider.id == provider.id))
-        fetched = result.scalar_one()
-        assert fetched._client_secret_enc.startswith("fernet:")
-        assert fetched._client_secret_enc != "my-real-client-secret"
+        stored = await db_session.scalar(select(OIDCProvider._client_secret_enc).where(OIDCProvider.id == provider.id))
+        assert stored.startswith("fernet:")
+        await db_session.refresh(provider)
+        assert provider.client_secret == "my-real-client-secret"
 
-        # Property read: returns original plaintext.
-        assert fetched.client_secret == "my-real-client-secret"
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_totp_secret_encrypted_at_rest_e2e(self, db_session, monkeypatch):
         from cryptography.fernet import Fernet
-        from sqlalchemy import select
 
         import backend.app.core.encryption as enc_mod
-        from backend.app.models.user import User
-        from backend.app.models.user_totp import UserTOTP
 
         monkeypatch.setenv("MFA_ENCRYPTION_KEY", Fernet.generate_key().decode())
         enc_mod._fernet_instance = None
@@ -1900,11 +1664,10 @@ class TestEncryptionRoundtrip:
         db_session.add(totp)
         await db_session.commit()
 
-        result = await db_session.execute(select(UserTOTP).where(UserTOTP.user_id == user.id))
-        fetched = result.scalar_one()
-        assert fetched._secret_enc.startswith("fernet:")
-        assert fetched._secret_enc != "JBSWY3DPEHPK3PXP"
-        assert fetched.secret == "JBSWY3DPEHPK3PXP"
+        stored = await db_session.scalar(select(UserTOTP._secret_enc).where(UserTOTP.id == totp.id))
+        assert stored.startswith("fernet:")
+        await db_session.refresh(totp)
+        assert totp.secret == "JBSWY3DPEHPK3PXP"
 
 
 # ============================================================================
@@ -1916,36 +1679,29 @@ class TestEncryptionRoundtrip:
 
 
 def _minimal_sqlite_backup() -> bytes:
-    """A real, if empty, SQLite database to stand in for a backup's bambuddy.db.
-
-    Restore now refuses a bambuddy.db it cannot open, and refuses it before it
-    stops services or overwrites the MFA key file -- a corrupt or truncated
-    backup used to be found only by the Postgres import, which by then had
-    dropped every table in the live database. These tests are about the key
-    handling around the swap, so they need a file that opens; what is in it does
-    not matter.
-    """
+    """A staged Bambuddy database with the core schema and no rows."""
     import sqlite3
 
     conn = sqlite3.connect(":memory:")
     try:
-        conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT)")
-        conn.commit()
+        create_legacy_backup_schema(conn)
         return conn.serialize()
     finally:
         conn.close()
 
 
+async def _mock_successful_postgres_restore(_db, staged_key):
+    from backend.app.api.routes.settings import _publish_restored_mfa_key
+
+    _publish_restored_mfa_key(staged_key)
+
+
 class TestBackupKeyFiles:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_backup_includes_mfa_encryption_key_when_present(self, async_client, monkeypatch, tmp_path):
-        import zipfile
-
         from backend.app.api.routes.settings import create_backup_zip
         from backend.app.core.config import settings as app_settings
 
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
         # Ensure `app_settings.base_dir` follows DATA_DIR for this test by
         # patching the module attribute (config caches it at import time).
         monkeypatch.setattr(app_settings, "base_dir", tmp_path)
@@ -1962,15 +1718,11 @@ class TestBackupKeyFiles:
         finally:
             zip_path.unlink(missing_ok=True)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_backup_skips_mfa_encryption_key_when_absent(self, async_client, monkeypatch, tmp_path):
-        import zipfile
-
         from backend.app.api.routes.settings import create_backup_zip
         from backend.app.core.config import settings as app_settings
 
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
         monkeypatch.setattr(app_settings, "base_dir", tmp_path)
         # No .mfa_encryption_key written — must not crash.
 
@@ -1982,26 +1734,14 @@ class TestBackupKeyFiles:
         finally:
             zip_path.unlink(missing_ok=True)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_restore_writes_key_files_with_chmod_0600(self, async_client, monkeypatch, tmp_path):
-        """T1: restore endpoint writes key file with mode 0o600.
-
-        Bypasses the SQLite-copy step via patches so execution reaches the
-        key-write code unconditionally — the previous version used a stub
-        ``b"SQLite format 3"`` which made ``sqlite3.backup()`` fail and the
-        key-write code never ran.
-        """
-        import io
-        import zipfile
-        from unittest.mock import AsyncMock, patch
+        """T1: restore endpoint writes key file with mode 0o600."""
 
         from backend.app.core.config import settings as app_settings
 
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
         monkeypatch.setattr(app_settings, "base_dir", tmp_path)
 
-        # Build a minimal ZIP with a stub DB and the key file.
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
             zf.writestr("bambuddy.db", _minimal_sqlite_backup())
@@ -2012,7 +1752,7 @@ class TestBackupKeyFiles:
             patch("backend.app.core.db_dialect.is_sqlite", return_value=False),
             patch(
                 "backend.app.api.routes.settings._import_sqlite_to_postgres",
-                new_callable=AsyncMock,
+                _mock_successful_postgres_restore,
             ),
             patch("backend.app.core.database.close_all_connections", new_callable=AsyncMock),
             patch("backend.app.core.database.reinitialize_database", new_callable=AsyncMock),
@@ -2030,17 +1770,12 @@ class TestBackupKeyFiles:
         assert restored_key.read_text() == "test-restored-key"
         assert (restored_key.stat().st_mode & 0o777) == 0o600
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_restore_handles_missing_key_files(self, async_client, monkeypatch, tmp_path):
         """T2: ZIP without key file → restore succeeds, no key written to DATA_DIR."""
-        import io
-        import zipfile
-        from unittest.mock import AsyncMock, patch
 
         from backend.app.core.config import settings as app_settings
 
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
         monkeypatch.setattr(app_settings, "base_dir", tmp_path)
 
         buf = io.BytesIO()
@@ -2068,20 +1803,14 @@ class TestBackupKeyFiles:
         assert resp.status_code == 200
         assert not (tmp_path / ".mfa_encryption_key").exists()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_restore_aborts_db_swap_when_key_write_fails(self, async_client, monkeypatch, tmp_path):
         """B1: when MFA key write fails, restore must abort BEFORE the database
         swap so the live DB is not left with rows encrypted under a key that
         no longer exists on disk."""
-        import io
-        import os
-        import zipfile
-        from unittest.mock import AsyncMock, patch
 
         from backend.app.core.config import settings as app_settings
 
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
         monkeypatch.setattr(app_settings, "base_dir", tmp_path)
 
         # Build ZIP with a key file that we will fail to write to DATA_DIR.
@@ -2125,6 +1854,7 @@ class TestBackupKeyFiles:
 
         assert resp.status_code == 500
         assert "Database is unchanged" in resp.json().get("detail", "")
+        assert "restart Bambuddy to resume paused services" in resp.json()["detail"]
         # Database swap functions must NOT have been called — the abort
         # happens before that step.
         import_pg_mock.assert_not_awaited()
@@ -2133,23 +1863,18 @@ class TestBackupKeyFiles:
         # No partial key file should be left behind.
         assert not (tmp_path / ".mfa_encryption_key").exists()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_restore_resets_encryption_singleton_after_key_replace(self, async_client, monkeypatch, tmp_path):
         """B1: after a successful key replace, the encryption singleton must be
         cleared so init_db's re-encryption migration picks up the restored key
         instead of the cached Fernet from the previous key.
         """
-        import io
-        import zipfile
-        from unittest.mock import AsyncMock, patch
 
         from cryptography.fernet import Fernet
 
         import backend.app.core.encryption as enc_mod
         from backend.app.core.config import settings as app_settings
 
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
         monkeypatch.setattr(app_settings, "base_dir", tmp_path)
 
         # Pre-warm the singleton with an "old" key so we can detect the reset.
@@ -2175,7 +1900,7 @@ class TestBackupKeyFiles:
             patch("backend.app.core.db_dialect.is_sqlite", return_value=False),
             patch(
                 "backend.app.api.routes.settings._import_sqlite_to_postgres",
-                new_callable=AsyncMock,
+                _mock_successful_postgres_restore,
             ),
             patch("backend.app.core.database.close_all_connections", new_callable=AsyncMock),
             patch("backend.app.core.database.reinitialize_database", new_callable=AsyncMock),
@@ -2195,23 +1920,17 @@ class TestBackupKeyFiles:
         assert enc_mod._fernet_instance is None or enc_mod._fernet_instance is not old_fernet_obj, (
             "B1: encryption singleton must be reset after key replace so init_db's migration picks up the restored key"
         )
-        # The key file must be on disk with the new content.
         restored = (tmp_path / ".mfa_encryption_key").read_text()
         assert restored == new_key
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_restore_rejects_path_traversal_in_zip(self, async_client, monkeypatch, tmp_path):
         """A4: ZIP with path-traversal entry → HTTP 400, no file written outside temp dir."""
-        import io
-        import zipfile
 
         from backend.app.core.config import settings as app_settings
 
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
         monkeypatch.setattr(app_settings, "base_dir", tmp_path)
 
-        # Build ZIP with a relative path-traversal entry.
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
             zf.writestr("../etc/passwd", "root:x:0:0")
@@ -2225,32 +1944,19 @@ class TestBackupKeyFiles:
         assert resp.status_code == 400
         assert "unsafe path" in resp.json().get("detail", "").lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_restore_rejects_prefix_collision_zipslip(self, async_client, monkeypatch, tmp_path):
-        """T1: ZIP entry with prefix-collision path must be rejected.
-
-        A startswith() check would accept '/tmp/abc_evil/file' when the
-        extraction root was '/tmp/abc' — is_relative_to correctly rejects it.
-        The restore handler creates a tempfile.TemporaryDirectory inside the
-        system temp dir; we craft an entry that resolves to a sibling path
-        whose name starts with the temp dir's basename.
-        """
-        import io
-        import zipfile
-
+        """Reject a ZIP member that resolves to a sibling with the same path prefix."""
         from backend.app.core.config import settings as app_settings
 
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
         monkeypatch.setattr(app_settings, "base_dir", tmp_path)
+        extraction_root = tmp_path / "escaped-prefix"
+        extraction_root.mkdir()
+        monkeypatch.setattr(
+            "backend.app.api.routes.settings.tempfile",
+            SimpleNamespace(TemporaryDirectory=lambda: nullcontext(str(extraction_root))),
+        )
 
-        # Use a path with traversal — the resolved path will share the parent
-        # temp directory's basename as a prefix but NOT be inside the
-        # extraction root. We don't know the random extraction-root name at
-        # ZIP-build time, so we pick a literal "../poc-evil-prefix-collision/"
-        # which traverses up one level from the extraction root and lands in
-        # a sibling directory. is_relative_to() must reject this; a naive
-        # startswith() against the parent's parent would accept it.
         evil_name = "../escaped-prefix-collision/poc.txt"
 
         buf = io.BytesIO()
@@ -2266,16 +1972,12 @@ class TestBackupKeyFiles:
         assert resp.status_code == 400
         assert "unsafe path" in resp.json().get("detail", "").lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_restore_rejects_absolute_path_in_zip(self, async_client, monkeypatch, tmp_path):
         """B1: ZIP with an absolute path entry must be rejected by is_relative_to check."""
-        import io
-        import zipfile
 
         from backend.app.core.config import settings as app_settings
 
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
         monkeypatch.setattr(app_settings, "base_dir", tmp_path)
 
         buf = io.BytesIO()
@@ -2293,7 +1995,6 @@ class TestBackupKeyFiles:
         assert resp.status_code == 400
         assert "unsafe path" in resp.json().get("detail", "").lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_backup_fails_when_key_file_unreadable(self, async_client, monkeypatch, tmp_path):
         """A5: OSError while copying key file propagates out of create_backup_zip."""
@@ -2302,7 +2003,6 @@ class TestBackupKeyFiles:
         from backend.app.api.routes.settings import create_backup_zip
         from backend.app.core.config import settings as app_settings
 
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
         monkeypatch.setattr(app_settings, "base_dir", tmp_path)
         (tmp_path / ".mfa_encryption_key").write_text("key")
 
@@ -2320,7 +2020,6 @@ class TestBackupKeyFiles:
         with _pytest.raises(OSError, match="simulated unreadable"):
             await create_backup_zip(output_path=tmp_path)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_backup_restore_roundtrip_preserves_encrypted_oidc_secret(
         self, async_client, db_session, monkeypatch, tmp_path
@@ -2333,22 +2032,17 @@ class TestBackupKeyFiles:
         the key on disk or in the env. Exercises the B1 key-first restore
         path and the B4 sample-decrypt status check together.
         """
-        import zipfile
         from pathlib import Path
-        from unittest.mock import AsyncMock, patch
 
         from cryptography.fernet import Fernet
-        from sqlalchemy import select
 
         import backend.app.core.encryption as enc_mod
         from backend.app.api.routes.settings import create_backup_zip
         from backend.app.core.config import settings as app_settings
-        from backend.app.models.oidc_provider import OIDCProvider
 
         # 1. Pin a key, encrypt an OIDC secret via the property setter.
         key = Fernet.generate_key().decode()
         monkeypatch.setenv("MFA_ENCRYPTION_KEY", key)
-        monkeypatch.setenv("DATA_DIR", str(tmp_path))
         monkeypatch.setattr(app_settings, "base_dir", tmp_path)
         # Persist the key file too, so create_backup_zip picks it up.
         (tmp_path / ".mfa_encryption_key").write_text(key)
@@ -2368,8 +2062,13 @@ class TestBackupKeyFiles:
         original_id = provider.id
         assert provider._client_secret_enc.startswith("fernet:")
 
-        # 2. Create a backup ZIP (must include .mfa_encryption_key).
-        zip_path, *_ = await create_backup_zip(output_path=tmp_path)
+        # 2. Export from the test database holding the encrypted provider.
+        # The portable export works with the in-memory test engine too.
+        with (
+            patch("backend.app.core.db_dialect.is_sqlite", return_value=False),
+            patch("backend.app.core.database.engine", db_session.bind),
+        ):
+            zip_path, *_ = await create_backup_zip(output_path=tmp_path)
         try:
             with zipfile.ZipFile(zip_path) as zf:
                 names = zf.namelist()
@@ -2389,7 +2088,7 @@ class TestBackupKeyFiles:
                 patch("backend.app.core.db_dialect.is_sqlite", return_value=False),
                 patch(
                     "backend.app.api.routes.settings._import_sqlite_to_postgres",
-                    new_callable=AsyncMock,
+                    _mock_successful_postgres_restore,
                 ),
                 patch("backend.app.core.database.close_all_connections", new_callable=AsyncMock),
                 patch("backend.app.core.database.reinitialize_database", new_callable=AsyncMock),
@@ -2423,24 +2122,12 @@ class TestBackupKeyFiles:
             zip_path.unlink(missing_ok=True)
 
 
-# ============================================================================
-# TestTOTPDecryptionBroken (C9)
-# Verifies the decryption-broken state (encrypted TOTP row + no key) for each
-# TOTP endpoint. Behaviour differs between recovery-aware and non-recovery
-# endpoints:
-#   - setup_totp / enable_totp / verify_2fa: HTTP 500 (no backup-code path).
-#   - disable_totp / regenerate_backup_codes: fall through to the backup-code
-#     branch — HTTP 200 with a valid backup code, HTTP 400 without.
-# ============================================================================
-
-
 class TestTOTPDecryptionBroken:
     """C9: RuntimeError from mfa_decrypt — 500 for non-recovery endpoints,
     backup-code fall-through for disable_totp / regenerate_backup_codes."""
 
     async def _setup_admin_and_totp_user(self, async_client, db_session):
         """Create admin (enables auth), log in as admin, add TOTP record with fernet secret."""
-        from backend.app.models.user_totp import UserTOTP
 
         admin_username = f"admin_c9_{secrets.token_hex(4)}"
         setup = await async_client.post(
@@ -2459,7 +2146,6 @@ class TestTOTPDecryptionBroken:
         assert login.status_code == 200, login.text
         token = login.json()["access_token"]
 
-        # Get the admin user_id from the /me endpoint
         me = await async_client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
         assert me.status_code == 200
         user_id = me.json()["id"]
@@ -2475,7 +2161,6 @@ class TestTOTPDecryptionBroken:
 
         return token, admin_username, user_id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_enable_totp_returns_500_when_decryption_broken(self, async_client, db_session, monkeypatch):
         """C9: enable endpoint → 500 when TOTP secret is encrypted but key unavailable."""
@@ -2488,8 +2173,6 @@ class TestTOTPDecryptionBroken:
 
         # enable_totp requires setup-but-not-yet-enabled state; force is_enabled=False
         from sqlalchemy import select as _select
-
-        from backend.app.models.user_totp import UserTOTP
 
         result = await db_session.execute(_select(UserTOTP))
         for t in result.scalars().all():
@@ -2504,7 +2187,6 @@ class TestTOTPDecryptionBroken:
         assert resp.status_code == 500
         assert "unavailable" in resp.json().get("detail", "").lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_disable_totp_returns_400_when_decryption_broken_and_no_backup_codes(
         self, async_client, db_session, monkeypatch
@@ -2519,7 +2201,6 @@ class TestTOTPDecryptionBroken:
         from sqlalchemy import select as _select
 
         import backend.app.core.encryption as enc_mod
-        from backend.app.models.auth_ephemeral import AuthRateLimitEvent
 
         token, admin_username, _ = await self._setup_admin_and_totp_user(async_client, db_session)
 
@@ -2546,7 +2227,6 @@ class TestTOTPDecryptionBroken:
         )
         assert len(events) == 0, "S3: must not debit fail-counter on key-loss"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_regenerate_backup_codes_returns_400_when_decryption_broken_and_no_backup_codes(
         self, async_client, db_session, monkeypatch
@@ -2559,7 +2239,6 @@ class TestTOTPDecryptionBroken:
         from sqlalchemy import select as _select
 
         import backend.app.core.encryption as enc_mod
-        from backend.app.models.auth_ephemeral import AuthRateLimitEvent
 
         token, admin_username, _ = await self._setup_admin_and_totp_user(async_client, db_session)
 
@@ -2585,7 +2264,6 @@ class TestTOTPDecryptionBroken:
         )
         assert len(events) == 0, "S3: must not debit fail-counter on key-loss"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_disable_totp_succeeds_via_backup_code_when_decryption_broken(
         self, async_client, db_session, monkeypatch
@@ -2596,7 +2274,6 @@ class TestTOTPDecryptionBroken:
 
         import backend.app.core.encryption as enc_mod
         from backend.app.api.routes.mfa import _generate_backup_codes
-        from backend.app.models.user_totp import UserTOTP
 
         token, _, user_id = await self._setup_admin_and_totp_user(async_client, db_session)
 
@@ -2616,11 +2293,9 @@ class TestTOTPDecryptionBroken:
             headers={"Authorization": f"Bearer {token}"},
         )
         assert resp.status_code == 200, resp.text
-        # The TOTP row must have been deleted.
         result_after = await db_session.execute(_select(UserTOTP).where(UserTOTP.user_id == user_id))
         assert result_after.scalar_one_or_none() is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_regenerate_backup_codes_succeeds_via_backup_code_when_decryption_broken(
         self, async_client, db_session, monkeypatch
@@ -2631,7 +2306,6 @@ class TestTOTPDecryptionBroken:
 
         import backend.app.core.encryption as enc_mod
         from backend.app.api.routes.mfa import _generate_backup_codes
-        from backend.app.models.user_totp import UserTOTP
 
         token, _, user_id = await self._setup_admin_and_totp_user(async_client, db_session)
 
@@ -2654,7 +2328,6 @@ class TestTOTPDecryptionBroken:
         assert "backup_codes" in body
         assert len(body["backup_codes"]) == 10
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_disable_totp_wrong_code_with_seeded_hashes_returns_400_and_debits_counter(
         self, async_client, db_session, monkeypatch
@@ -2672,8 +2345,6 @@ class TestTOTPDecryptionBroken:
 
         import backend.app.core.encryption as enc_mod
         from backend.app.api.routes.mfa import _generate_backup_codes
-        from backend.app.models.auth_ephemeral import AuthRateLimitEvent
-        from backend.app.models.user_totp import UserTOTP
 
         # Active key — secret can be decrypted, this is NOT key-loss.
         monkeypatch.setenv("MFA_ENCRYPTION_KEY", Fernet.generate_key().decode())
@@ -2712,7 +2383,6 @@ class TestTOTPDecryptionBroken:
         )
         assert len(events) >= 1, "T2: with key intact, wrong code must debit the fail-counter"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_regenerate_backup_codes_wrong_code_with_seeded_hashes_returns_400_and_debits_counter(
         self, async_client, db_session, monkeypatch
@@ -2723,8 +2393,6 @@ class TestTOTPDecryptionBroken:
 
         import backend.app.core.encryption as enc_mod
         from backend.app.api.routes.mfa import _generate_backup_codes
-        from backend.app.models.auth_ephemeral import AuthRateLimitEvent
-        from backend.app.models.user_totp import UserTOTP
 
         monkeypatch.setenv("MFA_ENCRYPTION_KEY", Fernet.generate_key().decode())
         enc_mod._fernet_instance = None
@@ -2757,7 +2425,6 @@ class TestTOTPDecryptionBroken:
         )
         assert len(events) >= 1, "T2: with key intact, wrong code must debit the fail-counter"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_disable_totp_wrong_code_with_seeded_hashes_at_keyloss_no_counter_debit(
         self, async_client, db_session, monkeypatch
@@ -2773,19 +2440,15 @@ class TestTOTPDecryptionBroken:
 
         import backend.app.core.encryption as enc_mod
         from backend.app.api.routes.mfa import _generate_backup_codes
-        from backend.app.models.auth_ephemeral import AuthRateLimitEvent
-        from backend.app.models.user_totp import UserTOTP
 
         token, admin_username, user_id = await self._setup_admin_and_totp_user(async_client, db_session)
 
-        # Seed real hashes on the existing TOTP row.
         result = await db_session.execute(_select(UserTOTP).where(UserTOTP.user_id == user_id))
         totp = result.scalar_one()
         plain_codes, hashed_codes = _generate_backup_codes()
         totp.backup_code_hashes = hashed_codes
         await db_session.commit()
 
-        # Now simulate key loss.
         monkeypatch.setattr(enc_mod, "_load_or_generate_key", lambda: (None, "none"))
         enc_mod._fernet_instance = None
 
@@ -2808,7 +2471,6 @@ class TestTOTPDecryptionBroken:
         )
         assert len(events) == 0, "S3: must not debit fail-counter when cause is server-side key-loss"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_setup_totp_returns_500_when_decryption_broken(self, async_client, db_session, monkeypatch):
         """B3: setup endpoint → 500 when an active TOTP secret can't be decrypted.
@@ -2832,14 +2494,11 @@ class TestTOTPDecryptionBroken:
         assert resp.status_code == 500
         assert "unavailable" in resp.json().get("detail", "").lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_verify_2fa_returns_500_when_decryption_broken(self, async_client, db_session, monkeypatch):
         """C9: verify endpoint (TOTP method) → 500 when TOTP secret unreadable."""
-        from datetime import datetime, timedelta, timezone
 
         import backend.app.core.encryption as enc_mod
-        from backend.app.models.auth_ephemeral import AuthEphemeralToken
 
         token, admin_username, user_id = await self._setup_admin_and_totp_user(async_client, db_session)
 

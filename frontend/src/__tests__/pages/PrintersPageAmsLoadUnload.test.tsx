@@ -15,22 +15,9 @@ import { render } from '../utils';
 import { PrintersPage } from '../../pages/PrintersPage';
 import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
+import { makeX1CarbonPrinter } from './fixtures/printer';
 
-const mockPrinter = {
-  id: 1,
-  name: 'X1 Carbon',
-  ip_address: '192.168.1.100',
-  serial_number: '00M09A350100001',
-  access_code: '12345678',
-  model: 'X1C',
-  enabled: true,
-  nozzle_diameter: 0.4,
-  nozzle_type: 'hardened_steel',
-  location: 'Workshop',
-  auto_archive: true,
-  created_at: '2024-01-01T00:00:00Z',
-  updated_at: '2024-01-01T00:00:00Z',
-};
+const mockPrinter = makeX1CarbonPrinter();
 
 const baseTray = {
   tray_color: 'FF0000FF',
@@ -81,6 +68,20 @@ const mockIdleStatusWithAms = {
         { id: 2, ...baseTray, tray_color: '0000FFFF', tray_type: 'ABS' },
         { id: 3, ...baseTray, tray_color: 'FFFF00FF', tray_type: 'TPU' },
       ],
+    },
+  ],
+};
+
+const htStatus = {
+  ...mockIdleStatusWithAms,
+  ams: [
+    {
+      ...mockIdleStatusWithAms.ams[0],
+      id: 128,
+      is_ams_ht: true,
+      serial_number: 'HT00',
+      module_type: 'n3s',
+      tray: [{ id: 0, ...baseTray }],
     },
   ],
 };
@@ -178,11 +179,7 @@ describe('PrintersPage - AMS load/unload (#891)', () => {
     // while the printer is running (replaces the pre-#1661 behavior where
     // the trigger button was hidden entirely).
     const slots = screen.getAllByTestId('filament-slot');
-    fireEvent.mouseEnter(slots[0]);
-
-    await waitFor(() => {
-      expect(screen.getByText('Load')).toBeInTheDocument();
-    });
+    await hoverSlot(slots[0]);
 
     expect(screen.getByText('Load').closest('button')).toBeDisabled();
     expect(screen.getByText('Unload').closest('button')).toBeDisabled();
@@ -224,20 +221,6 @@ describe('PrintersPage - AMS load/unload (#891)', () => {
   it('an AMS-HT slot loads and unloads by its unit id (128), not unit*4+slot', async () => {
     const user = userEvent.setup();
     const captured: Record<string, string | null> = {};
-    const htStatus = {
-      ...mockIdleStatusWithAms,
-      ams: [
-        {
-          ...mockIdleStatusWithAms.ams[0],
-          id: 128,
-          is_ams_ht: true,
-          serial_number: 'HT00',
-          module_type: 'n3s',
-          tray: [{ id: 0, ...baseTray }],
-        },
-      ],
-    };
-
     server.use(
       http.get('/api/v1/printers/:id/status', () => HttpResponse.json(htStatus)),
       http.post('/api/v1/printers/:id/ams/load', ({ request }) => {
@@ -268,24 +251,14 @@ describe('PrintersPage - AMS load/unload (#891)', () => {
   it('with a Filament Track Switch, an AMS-HT slot asks which nozzle and sends it', async () => {
     const user = userEvent.setup();
     let captured: { tray_id: string | null; extruder_id: string | null } | null = null;
-    const htStatus = {
-      ...mockIdleStatusWithAms,
+    const switchStatus = {
+      ...htStatus,
       fila_switch: { installed: true, ready: true, in_slots: [-1, -1], out_extruders: [1, 0], stat: 0, info: 0 },
       extruder_slots: {},
-      ams: [
-        {
-          ...mockIdleStatusWithAms.ams[0],
-          id: 128,
-          is_ams_ht: true,
-          serial_number: 'HT00',
-          module_type: 'n3s',
-          tray: [{ id: 0, ...baseTray }],
-        },
-      ],
     };
 
     server.use(
-      http.get('/api/v1/printers/:id/status', () => HttpResponse.json(htStatus)),
+      http.get('/api/v1/printers/:id/status', () => HttpResponse.json(switchStatus)),
       http.post('/api/v1/printers/:id/ams/load', ({ request }) => {
         const url = new URL(request.url);
         captured = { tray_id: url.searchParams.get('tray_id'), extruder_id: url.searchParams.get('extruder_id') };

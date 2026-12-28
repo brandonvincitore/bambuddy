@@ -36,8 +36,6 @@ PARAMS = {
 async def _configure(async_client: AsyncClient, printer_id: int, **extra) -> None:
     client = MagicMock()
     client.ams_set_filament_setting.return_value = True
-    client.extrusion_cali_sel.return_value = True
-    client.extrusion_cali_set.return_value = True
     client.request_status_update.return_value = True
     with patch("backend.app.api.routes.printers.printer_manager") as pm:
         pm.get_client.return_value = client

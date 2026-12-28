@@ -29,6 +29,25 @@ const BASE: SystemHealthResult = {
   summary: { total: 0, layer8: 0, environment: 0, bug: 0 },
 };
 
+function resultWithFinding(sample: string): SystemHealthResult {
+  return {
+    ...BASE,
+    findings: [
+      {
+        signature_id: 'ftp-auth-rejected',
+        severity: 'error',
+        category: 'layer8',
+        wiki_anchor: 'wrong-access-code',
+        count: 4,
+        first_seen: '2026-05-22 09:00:00,000',
+        last_seen: '2026-05-22 10:00:00,000',
+        sample,
+      },
+    ],
+    summary: { total: 1, layer8: 1, environment: 0, bug: 0 },
+  };
+}
+
 describe('SystemHealthPanel', () => {
   it('shows a healthy message when there are no findings', () => {
     renderPanel(BASE);
@@ -41,23 +60,7 @@ describe('SystemHealthPanel', () => {
   });
 
   it('renders a finding with localized name, cause, fix, badge, and wiki link', () => {
-    renderPanel({
-      ...BASE,
-      log_available: true,
-      findings: [
-        {
-          signature_id: 'ftp-auth-rejected',
-          severity: 'error',
-          category: 'layer8',
-          wiki_anchor: 'wrong-access-code',
-          count: 4,
-          first_seen: '2026-05-22 09:00:00,000',
-          last_seen: '2026-05-22 10:00:00,000',
-          sample: 'FTP connection permission error to [IP]',
-        },
-      ],
-      summary: { total: 1, layer8: 1, environment: 0, bug: 0 },
-    });
+    renderPanel(resultWithFinding('FTP connection permission error to [IP]'));
 
     expect(screen.getByText('Printer rejected the access code')).toBeInTheDocument();
     expect(screen.getByText(/refused the file-transfer login/i)).toBeInTheDocument();
@@ -73,23 +76,7 @@ describe('SystemHealthPanel', () => {
   });
 
   it('leaves out the sample line when there is none', () => {
-    renderPanel({
-      ...BASE,
-      log_available: true,
-      findings: [
-        {
-          signature_id: 'ftp-auth-rejected',
-          severity: 'error',
-          category: 'layer8',
-          wiki_anchor: 'wrong-access-code',
-          count: 4,
-          first_seen: '2026-05-22 09:00:00,000',
-          last_seen: '2026-05-22 10:00:00,000',
-          sample: '',
-        },
-      ],
-      summary: { total: 1, layer8: 1, environment: 0, bug: 0 },
-    });
+    renderPanel(resultWithFinding(''));
 
     expect(screen.getByText('Printer rejected the access code')).toBeInTheDocument();
     expect(document.querySelector('.font-mono')).toBeNull();

@@ -339,19 +339,8 @@ def _spoolman_spool(tag: str | None = None) -> dict:
 
 
 @pytest.fixture
-async def spoolman_settings(db_session):
-    from backend.app.models.settings import Settings
-
-    db_session.add(Settings(key="spoolman_enabled", value="true"))
-    db_session.add(Settings(key="spoolman_url", value="http://localhost:7912"))
-    await db_session.commit()
-
-
-@pytest.fixture
 def spoolman():
     client = MagicMock()
-    client.base_url = "http://localhost:7912"
-    client.health_check = AsyncMock(return_value=True)
     client.get_spool = AsyncMock(return_value=_spoolman_spool())
     # The target slot's stale-tag cleanup (#1457) lists the spools; none here.
     client.get_spools = AsyncMock(return_value=[])
@@ -416,7 +405,7 @@ def _tag_writes(client) -> list[str]:
 
 class TestSpoolmanMove:
     async def test_move_takes_the_spool_out_of_its_old_slot(
-        self, async_client: AsyncClient, db_session, printer_factory, spoolman_settings, spoolman
+        self, async_client: AsyncClient, db_session, printer_factory, spoolman
     ):
         here = await printer_factory(name="Here")
         there = await printer_factory(name="There")
@@ -431,7 +420,7 @@ class TestSpoolmanMove:
         assert _tag_writes(spoolman) == []
 
     async def test_without_move_the_old_slot_stays(
-        self, async_client: AsyncClient, db_session, printer_factory, spoolman_settings, spoolman
+        self, async_client: AsyncClient, db_session, printer_factory, spoolman
     ):
         printer = await printer_factory()
         await _spoolman_row(db_session, printer.id, 0, 1)
@@ -447,7 +436,7 @@ class TestSpoolmanMove:
         }
 
     async def test_the_old_slots_fallback_tag_is_cleared(
-        self, async_client: AsyncClient, db_session, printer_factory, spoolman_settings, spoolman
+        self, async_client: AsyncClient, db_session, printer_factory, spoolman
     ):
         """Linked to a slot without RFID, the spool carries that slot's fallback tag.
         Left on it, the tag lookup would find the spool for its old slot again."""
@@ -473,7 +462,7 @@ class TestSpoolmanMove:
         ],
     )
     async def test_a_tag_of_the_spool_itself_stays(
-        self, async_client: AsyncClient, db_session, printer_factory, spoolman_settings, spoolman, tag
+        self, async_client: AsyncClient, db_session, printer_factory, spoolman, tag
     ):
         printer = await printer_factory()
         await _spoolman_row(db_session, printer.id, 0, 1)
@@ -487,7 +476,7 @@ class TestSpoolmanMove:
         assert _tag_writes(spoolman) == []
 
     async def test_the_fallback_tag_of_a_slot_it_does_not_leave_stays(
-        self, async_client: AsyncClient, db_session, printer_factory, spoolman_settings, spoolman
+        self, async_client: AsyncClient, db_session, printer_factory, spoolman
     ):
         """Only the slots the spool leaves are matched -- here its tag is the target's own."""
         printer = await printer_factory()
@@ -504,7 +493,7 @@ class TestSpoolmanMove:
         assert _tag_writes(spoolman) == []
 
     async def test_a_refused_tag_cleanup_keeps_the_old_assignment(
-        self, async_client: AsyncClient, db_session, printer_factory, spoolman_settings, spoolman
+        self, async_client: AsyncClient, db_session, printer_factory, spoolman
     ):
         printer = await printer_factory()
         await _spoolman_row(db_session, printer.id, 0, 1)
@@ -522,7 +511,7 @@ class TestSpoolmanMove:
         assert await _spoolman_slots(db_session) == {(SPOOLMAN_SPOOL_ID, printer.id, 0, 1)}
 
     async def test_a_failed_save_puts_the_cleared_tag_back(
-        self, async_client: AsyncClient, db_session, printer_factory, spoolman_settings, spoolman
+        self, async_client: AsyncClient, db_session, printer_factory, spoolman
     ):
         printer = await printer_factory()
         await _spoolman_row(db_session, printer.id, 0, 1)
@@ -543,7 +532,6 @@ class TestSpoolmanMove:
         async_client: AsyncClient,
         db_session,
         printer_factory,
-        spoolman_settings,
         spoolman,
         scope_limited_to,
     ):
@@ -568,7 +556,7 @@ class TestSpoolmanMove:
         }
 
     async def test_a_move_announces_the_slots_it_left_and_the_one_it_went_to(
-        self, async_client: AsyncClient, db_session, printer_factory, spoolman_settings, spoolman, spoolman_ws
+        self, async_client: AsyncClient, db_session, printer_factory, spoolman, spoolman_ws
     ):
         """#1606 review: other tabs and the SpoolBuddy kiosk kept the spool in its old slot."""
         here = await printer_factory(name="Here")
@@ -583,7 +571,7 @@ class TestSpoolmanMove:
         assert _announced_slots(spoolman_ws) == {(there.id, 1, 2), (here.id, 0, 0)}
 
     async def test_a_plain_assign_announces_its_slot(
-        self, async_client: AsyncClient, db_session, printer_factory, spoolman_settings, spoolman, spoolman_ws
+        self, async_client: AsyncClient, db_session, printer_factory, spoolman, spoolman_ws
     ):
         printer = await printer_factory()
 
@@ -595,7 +583,7 @@ class TestSpoolmanMove:
         assert _announced_slots(spoolman_ws) == {(printer.id, 0, 3)}
 
     async def test_a_move_also_clears_a_slot_the_spool_gained_meanwhile(
-        self, async_client: AsyncClient, db_session, printer_factory, spoolman_settings, spoolman, spoolman_ws
+        self, async_client: AsyncClient, db_session, printer_factory, spoolman, spoolman_ws
     ):
         """Between this move reading the spool's slots and deleting them,
         something else (a link, the AMS sync) gave it another slot: that one
@@ -621,7 +609,7 @@ class TestSpoolmanMove:
         assert _announced_slots(spoolman_ws) == {(there.id, 0, 0), (there.id, 1, 1), (here.id, 0, 0)}
 
     async def test_two_moves_of_the_same_spool_take_turns(
-        self, async_client: AsyncClient, db_session, printer_factory, spoolman_settings, spoolman
+        self, async_client: AsyncClient, db_session, printer_factory, spoolman
     ):
         """#1606 review: on PostgreSQL a move's DELETE missed the slot another
         move of the spool inserted and committed after the DELETE began, and the

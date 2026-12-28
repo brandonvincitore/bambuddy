@@ -51,7 +51,6 @@ def _key(color) -> tuple[str, str, str]:
     return color_key(color[0], color[3], color[1])
 
 
-@pytest.mark.asyncio
 async def test_a_new_install_gets_every_default_and_records_them(session_maker):
     await seed_color_catalog()
 
@@ -62,7 +61,6 @@ async def test_a_new_install_gets_every_default_and_records_them(session_maker):
     assert await _record(session_maker) == {_key(c) for c in defaults}
 
 
-@pytest.mark.asyncio
 async def test_a_colour_new_since_the_last_start_is_added(session_maker, monkeypatch):
     await seed_color_catalog()
     monkeypatch.setattr(catalog_defaults, "STUDIO_COLOR_CATALOG", [*catalog_defaults.STUDIO_COLOR_CATALOG, NEW])
@@ -74,7 +72,6 @@ async def test_a_colour_new_since_the_last_start_is_added(session_maker, monkeyp
     assert _key(NEW) in await _record(session_maker)
 
 
-@pytest.mark.asyncio
 async def test_an_edited_default_is_left_as_the_user_made_it(session_maker, monkeypatch):
     await seed_color_catalog()
     jade = color_key("Bambu Lab", "PLA Basic", "Jade White")
@@ -101,7 +98,6 @@ async def test_an_edited_default_is_left_as_the_user_made_it(session_maker, monk
     assert len(teal) == 1
 
 
-@pytest.mark.asyncio
 async def test_a_deleted_default_does_not_come_back(session_maker, monkeypatch):
     monkeypatch.setattr(catalog_defaults, "STUDIO_COLOR_CATALOG", [*catalog_defaults.STUDIO_COLOR_CATALOG, NEW])
     await seed_color_catalog()
@@ -123,7 +119,6 @@ async def test_a_deleted_default_does_not_come_back(session_maker, monkeypatch):
     assert _key(NEW) not in rows
 
 
-@pytest.mark.asyncio
 async def test_a_default_the_user_already_had_is_recorded_and_stays_gone_once_deleted(session_maker, monkeypatch):
     """Skipped because the user's own row has its key, it still counts as
     seeded: deleting their row later does not bring the default in."""
@@ -150,7 +145,6 @@ async def test_a_default_the_user_already_had_is_recorded_and_stays_gone_once_de
     assert _key(NEW) not in await _rows(session_maker)
 
 
-@pytest.mark.asyncio
 async def test_an_unreadable_record_does_not_stop_startup(session_maker):
     """It reads as no record: an install with colours counts the hand-kept list
     as seeded, and the record is written again."""
@@ -167,7 +161,6 @@ async def test_an_unreadable_record_does_not_stop_startup(session_maker):
     assert await _record(session_maker) == {_key(c) for c in default_colors()}
 
 
-@pytest.mark.asyncio
 async def test_an_install_seeded_before_the_record_gets_only_the_studio_colours(session_maker):
     """It was seeded once from the hand-kept list; what it deleted from that
     list since stays deleted, and Bambu Studio's colours are what is new."""
@@ -189,7 +182,6 @@ async def test_an_install_seeded_before_the_record_gets_only_the_studio_colours(
     assert await _record(session_maker) == {_key(c) for c in default_colors()}
 
 
-@pytest.mark.asyncio
 async def test_a_catalogue_the_user_emptied_stays_empty(session_maker):
     await seed_color_catalog()
     async with session_maker() as db:
@@ -202,7 +194,6 @@ async def test_a_catalogue_the_user_emptied_stays_empty(session_maker):
     assert await _rows(session_maker) == {}
 
 
-@pytest.mark.asyncio
 async def test_a_hand_added_tpu_75a_row_with_the_spaced_name_is_the_default(session_maker):
     """Bambu Studio's colour file spells the product line "TPU 75A (2.85mm)",
     the preset "TPU 75A(2.85mm)". The default uses the preset's spelling, and a
@@ -228,7 +219,6 @@ async def test_a_hand_added_tpu_75a_row_with_the_spaced_name_is_the_default(sess
     assert {r.material for r in tpu if r.color_name != "Black"} == {"TPU 75A(2.85mm)"}
 
 
-@pytest.mark.asyncio
 async def test_reset_restores_every_default_and_records_them(async_client, db_session):
     db_session.add(ColorCatalogEntry(manufacturer="Mine", color_name="Odd", hex_color="#010203", material="PLA"))
     await db_session.commit()
@@ -252,7 +242,6 @@ def test_no_two_defaults_are_the_same_colour():
 
 
 class TestTheNewRowsDoNotMisnameColours:
-    @pytest.mark.asyncio
     async def test_a_hex_two_colours_of_the_line_share_gets_no_name(self, session_maker):
         """PLA Silk's Neon City and Midnight Blaze both start at #0047BB."""
         await seed_color_catalog()
@@ -267,7 +256,6 @@ class TestTheNewRowsDoNotMisnameColours:
             # Without a sub-brand the first row still decides, as before.
             assert (await resolve_bambu_color(db, "FFFFFFFF", None)).name == "Jade White"
 
-    @pytest.mark.asyncio
     async def test_a_multi_colour_row_does_not_name_a_plain_hex(self, async_client, db_session):
         db_session.add_all(
             ColorCatalogEntry(**c._asdict(), is_default=True) for c in default_colors() if c.manufacturer == "Bambu Lab"

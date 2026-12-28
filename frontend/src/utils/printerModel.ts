@@ -33,23 +33,6 @@ export function mapModelCode(ssdpModel: string | null): string {
     'A11': 'A1',
     'A12': 'A1 Mini',
     'A04': 'A1 Mini',
-    // Direct matches
-    'X1C': 'X1C',
-    'X1': 'X1',
-    'X1E': 'X1E',
-    'X2D': 'X2D',
-    'P1S': 'P1S',
-    'P1P': 'P1P',
-    'P2S': 'P2S',
-    'A1': 'A1',
-    'A1 Mini': 'A1 Mini',
-    'A2L': 'A2L',
-    'H2D': 'H2D',
-    'H2D Pro': 'H2D Pro',
-    'H2C': 'H2C',
-    'H2S': 'H2S',
-    'H3C': 'H3C',
-    'P3C': 'P3C',
   };
   return modelMap[ssdpModel] || ssdpModel;
 }

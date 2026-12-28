@@ -97,17 +97,6 @@ def test_the_default_template_has_no_password():
 # --- upgrade: the shipped default is rewritten, an edited one is kept ---
 
 
-@pytest.fixture
-async def engine():
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
-    async with engine.begin() as conn:
-        await conn.run_sync(NotificationTemplate.__table__.create)
-    try:
-        yield engine
-    finally:
-        await engine.dispose()
-
-
 async def _insert(conn, body: str) -> None:
     await conn.execute(
         text(
@@ -124,24 +113,24 @@ async def _body(conn) -> str:
     ).scalar_one()
 
 
-async def test_the_upgrade_rewrites_the_old_default(engine):
+async def test_the_upgrade_rewrites_the_old_default(notification_template_engine):
     old, new = _db._WELCOME_TEMPLATE_BODY
-    async with engine.begin() as conn:
+    async with notification_template_engine.begin() as conn:
         await _insert(conn, old)
 
     for _ in range(2):  # runs on every start
-        async with engine.begin() as conn:
+        async with notification_template_engine.begin() as conn:
             await _db._migrate_welcome_template_without_password(conn)
 
-    async with engine.begin() as conn:
+    async with notification_template_engine.begin() as conn:
         assert await _body(conn) == new
 
 
-async def test_the_upgrade_keeps_an_edited_template(engine):
-    async with engine.begin() as conn:
+async def test_the_upgrade_keeps_an_edited_template(notification_template_engine):
+    async with notification_template_engine.begin() as conn:
         await _insert(conn, "My own words {password}")
 
-    async with engine.begin() as conn:
+    async with notification_template_engine.begin() as conn:
         await _db._migrate_welcome_template_without_password(conn)
         assert await _body(conn) == "My own words {password}"
 

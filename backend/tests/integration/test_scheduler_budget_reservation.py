@@ -10,7 +10,6 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-import backend.app.models  # noqa: F401 - populate Base.metadata
 import backend.app.services.print_scheduler as scheduler_module
 from backend.app.core.database import Base
 from backend.app.models.archive import PrintArchive
@@ -143,7 +142,6 @@ async def _reservation(ctx):
         )
 
 
-@pytest.mark.asyncio
 async def test_successful_scheduler_dispatch_keeps_one_active_reservation(billing_dispatch_case):
     start_print = await _dispatch(billing_dispatch_case)
 
@@ -194,9 +192,7 @@ async def test_successful_scheduler_dispatch_keeps_one_active_reservation(billin
             )
 
 
-@pytest.mark.asyncio
 async def test_cost_center_without_budget_is_unlimited_regardless_of_wallet_balance(billing_dispatch_case):
-    """Wallet balance is accounting data; only an explicit cost-center budget gates printing."""
     async with billing_dispatch_case.session_maker() as db:
         user = await db.get(User, billing_dispatch_case.ids.user_id)
         center = await db.get(CostCenter, billing_dispatch_case.ids.cost_center_id)
@@ -214,7 +210,6 @@ async def test_cost_center_without_budget_is_unlimited_regardless_of_wallet_bala
         )
 
 
-@pytest.mark.asyncio
 async def test_upload_failure_releases_scheduler_reservation(billing_dispatch_case):
     start_print = await _dispatch(billing_dispatch_case, uploaded=False)
 
@@ -225,7 +220,6 @@ async def test_upload_failure_releases_scheduler_reservation(billing_dispatch_ca
     start_print.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_retried_dispatch_reuses_active_reservation(billing_dispatch_case):
     await _dispatch(billing_dispatch_case)
 
@@ -257,7 +251,6 @@ async def test_retried_dispatch_reuses_active_reservation(billing_dispatch_case)
     assert reservations[0].status == "active"
 
 
-@pytest.mark.asyncio
 async def test_cancel_during_upload_releases_scheduler_reservation(billing_dispatch_case):
     start_print = await _dispatch(billing_dispatch_case, cancel_during_upload=True)
 
@@ -276,7 +269,6 @@ async def test_cancel_during_upload_releases_scheduler_reservation(billing_dispa
     assert active_count == 0
 
 
-@pytest.mark.asyncio
 async def test_cleanup_session_does_not_rollback_failed_dispatch_status(billing_dispatch_case):
     scheduler = PrintScheduler()
 

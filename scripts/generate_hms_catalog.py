@@ -89,11 +89,7 @@ def _merge(tables: dict[str, dict[str, str]]) -> tuple[dict[str, str], dict[str,
     for code in codes:
         texts = [tables[m][code] for m in models if code in tables[m]]
         counts = Counter(t for t in texts if t)
-        if counts:
-            best = max(counts.values())
-            merged[code] = next(t for t in texts if counts.get(t) == best)
-        else:
-            merged[code] = ""
+        merged[code] = counts.most_common(1)[0][0] if counts else ""
         if len(counts) > 1:
             conflicts += 1
         for model in models:

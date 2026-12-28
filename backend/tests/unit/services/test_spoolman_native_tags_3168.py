@@ -271,7 +271,6 @@ class TestAmsSync:
 
         assert result["id"] == 7
         assert fake.native(7) == sorted([TRAY_UUID, CHIP])
-        assert CHIP_FROM_AMS not in fake.native(7)
 
     async def test_a_spool_a_reader_linked_by_its_chip_alone_is_found(self):
         """SpoolBuddy stores the chip's own 4 bytes; the AMS reports them padded."""

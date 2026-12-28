@@ -33,12 +33,10 @@ export function SpoolInfoCard({ spool, scaleWeight, onClose, onSyncWeight, onAss
     ? spool.core_weight
     : DEFAULT_CORE_WEIGHT_G;
 
-  // Gross weight from scale (live) or fallback
   const grossWeight = scaleWeight !== null
     ? Math.round(Math.max(0, scaleWeight))
     : null;
 
-  // Remaining filament = gross - core
   const remaining = grossWeight !== null
     ? Math.round(Math.max(0, grossWeight - coreWeight))
     : null;
@@ -76,7 +74,6 @@ export function SpoolInfoCard({ spool, scaleWeight, onClose, onSyncWeight, onAss
     <div className="flex flex-col items-center space-y-4 max-w-md">
       {/* Top section: Spool icon + main info */}
       <div className="flex items-start gap-5">
-        {/* Spool visualization */}
         <div className="relative shrink-0">
           <SpoolIcon color={colorHex} isEmpty={false} size={100} spool={spool} />
           {fillPercent !== null && (
@@ -89,7 +86,6 @@ export function SpoolInfoCard({ spool, scaleWeight, onClose, onSyncWeight, onAss
           )}
         </div>
 
-        {/* Main info */}
         <div className="flex-1 min-w-0 pt-1">
           <div className="flex items-center gap-2">
             <h3 className="text-lg font-semibold text-zinc-100">
@@ -102,7 +98,6 @@ export function SpoolInfoCard({ spool, scaleWeight, onClose, onSyncWeight, onAss
             {spool.subtype && ` ${spool.subtype}`}
           </p>
 
-          {/* Filament remaining - big number */}
           {remaining !== null && (
             <div className="mt-3">
               <div className="flex items-baseline gap-2">
@@ -111,7 +106,6 @@ export function SpoolInfoCard({ spool, scaleWeight, onClose, onSyncWeight, onAss
               </div>
               <p className="text-xs text-zinc-500 mt-0.5">{t('spoolbuddy.spool.remaining', 'Remaining')}</p>
 
-              {/* Fill bar */}
               <div className="mt-2 max-w-xs">
                 <div className="h-2 bg-zinc-700 rounded-full overflow-hidden">
                   <div
@@ -125,7 +119,6 @@ export function SpoolInfoCard({ spool, scaleWeight, onClose, onSyncWeight, onAss
         </div>
       </div>
 
-      {/* Details grid */}
       <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm bg-zinc-800 rounded-lg p-4 w-full">
         <div className="flex justify-between">
           <span className="text-zinc-500">{t('spoolbuddy.dashboard.grossWeight', 'Gross weight')}</span>
@@ -171,7 +164,6 @@ export function SpoolInfoCard({ spool, scaleWeight, onClose, onSyncWeight, onAss
         </div>
       </div>
 
-      {/* Action buttons */}
       <div className="flex gap-2 justify-center">
         {onAssignToAms && (
           <button

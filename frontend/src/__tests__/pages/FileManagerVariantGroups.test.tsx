@@ -8,6 +8,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { render } from '../utils';
 import { server } from '../mocks/server';
+import { item, type Item } from './variantItem';
 import { FileManagerPage } from '../../pages/FileManagerPage';
 import { setAuthToken } from '../../api/client';
 import { VariantSelectionBox } from '../../components/fileManager/VariantSelectionBox';
@@ -18,38 +19,6 @@ vi.mock('../../components/ModelViewerModal', () => ({
 vi.mock('../../components/FinishedModelPreview', () => ({
   FinishedModelPreview: ({ id }: { id: number }) => <div role="dialog">Preview of version {id}</div>,
 }));
-
-type Item = Record<string, unknown>;
-
-function item(id: number, filename: string, over: Item = {}): Item {
-  return {
-    id,
-    folder_id: null,
-    is_external: false,
-    filename,
-    file_type: 'gcode.3mf',
-    file_size: 1048576,
-    thumbnail_path: null,
-    print_count: 0,
-    duplicate_count: 0,
-    created_by_id: 7,
-    created_by_username: 'operator1',
-    created_at: '2024-01-01T00:00:00Z',
-    fs_modified_at: null,
-    print_name: null,
-    print_time_seconds: null,
-    filament_used_grams: null,
-    sliced_for_model: null,
-    tags: [],
-    variant_group_id: null,
-    variant_count: 0,
-    variant_group_name: null,
-    variant_position: null,
-    variant_elsewhere: false,
-    folder_name: null,
-    ...over,
-  };
-}
 
 const vase = (id: number, model: string, position: number, over: Item = {}) =>
   item(id, `vase_${model}.gcode.3mf`, {
@@ -106,7 +75,6 @@ const card = () => screen.getByTestId('variant-group-card');
 
 describe('version groups in the File Manager', () => {
   beforeEach(() => {
-    localStorage.clear();
     serve();
   });
   afterEach(() => {
@@ -223,10 +191,9 @@ describe('version groups in the File Manager', () => {
 
       it('does not change the card or its grid when opened', async () => {
         const gridClasses = () => card().parentElement!.className;
-        const cardClasses = card;
         render(<FileManagerPage />);
         await screen.findByText('plain.stl');
-        const before = { card: cardClasses().className, grid: gridClasses(), cards: card().parentElement!.children.length };
+        const before = { card: card().className, grid: gridClasses(), cards: card().parentElement!.children.length };
         await userEvent.setup().click(within(card()).getByRole('button', { name: 'Show versions' }));
         await screen.findByRole('dialog');
         expect(card().className).toBe(before.card);
@@ -568,19 +535,6 @@ describe('version groups in the File Manager', () => {
       expect(within(pane).getAllByTestId('variant-member-line')).toHaveLength(3);
       expect(within(pane).getByText('in Archive')).toBeInTheDocument();
     });
-
-    it('toggles all versions with Space on the focused row', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-      await screen.findByText('plain.stl');
-      await user.click(screen.getByTitle('Column view'));
-      const pane = await screen.findByTestId('columns-view');
-      pane.focus();
-      // Rows in order: plain.stl, solo, Vase (group). ArrowRight focuses the first.
-      await user.keyboard('{ArrowRight}{ArrowDown}{ArrowDown}');
-      await user.keyboard(' ');
-      expect(await screen.findByText('2 selected')).toBeInTheDocument();
-    });
   });
 
   describe('columns view keyboard', () => {
@@ -595,6 +549,12 @@ describe('version groups in the File Manager', () => {
       await user.keyboard('{ArrowRight}{ArrowDown}{ArrowDown}');
       return user;
     }
+
+    it('toggles all versions with Space on the focused row', async () => {
+      const user = await focusGroupRow();
+      await user.keyboard(' ');
+      expect(await screen.findByText('2 selected')).toBeInTheDocument();
+    });
 
     it('opens and closes the versions of the focused group with the arrow keys and Enter', async () => {
       const user = await focusGroupRow();
@@ -788,14 +748,18 @@ describe('version groups in the File Manager', () => {
   });
 
   describe('permissions', () => {
-    it('offers Ungroup and Delete to someone who may change every version', async () => {
-      mockAuthUser(['library:read_own', 'library:update_own', 'library:delete_own', 'queue:create']);
-      serve([vase(21, 'X1C', 0), vase(22, 'P1S', 1)]);
+    async function openGroupList() {
       const user = userEvent.setup();
       render(<FileManagerPage />);
       await screen.findByTestId('variant-group-card');
       await user.click(screen.getByTitle('List view'));
-      const row = await screen.findByTestId('variant-group-list-row');
+      return { user, row: await screen.findByTestId('variant-group-list-row') };
+    }
+
+    it('offers Ungroup and Delete to someone who may change every version', async () => {
+      mockAuthUser(['library:read_own', 'library:update_own', 'library:delete_own', 'queue:create']);
+      serve([vase(21, 'X1C', 0), vase(22, 'P1S', 1)]);
+      const { row } = await openGroupList();
       expect(within(row).getByRole('button', { name: 'Ungroup' })).toBeEnabled();
       expect(within(row).getByRole('button', { name: 'Delete all versions' })).toBeEnabled();
     });
@@ -803,11 +767,7 @@ describe('version groups in the File Manager', () => {
     it('disables Ungroup, Delete, rename and remove without update and delete permission', async () => {
       mockAuthUser(['library:read', 'library:read_own', 'queue:create']);
       serve([vase(21, 'X1C', 0), vase(22, 'P1S', 1)]);
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-      await screen.findByTestId('variant-group-card');
-      await user.click(screen.getByTitle('List view'));
-      const row = await screen.findByTestId('variant-group-list-row');
+      const { user, row } = await openGroupList();
 
       expect(within(row).getByRole('button', { name: 'Ungroup' })).toBeDisabled();
       expect(within(row).getByRole('button', { name: 'Delete all versions' })).toBeDisabled();
@@ -831,11 +791,7 @@ describe('version groups in the File Manager', () => {
     it('disables Ungroup when only some of the versions are the user\'s own', async () => {
       mockAuthUser(['library:read_own', 'library:update_own', 'queue:create']);
       serve([vase(21, 'X1C', 0), vase(22, 'P1S', 1, { created_by_id: 99 })]);
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-      await screen.findByTestId('variant-group-card');
-      await user.click(screen.getByTitle('List view'));
-      const row = await screen.findByTestId('variant-group-list-row');
+      const { row } = await openGroupList();
       expect(within(row).getByRole('button', { name: 'Ungroup' })).toBeDisabled();
     });
 
@@ -847,11 +803,7 @@ describe('version groups in the File Manager', () => {
         vase(21, 'X1C', 0, { variant_group_editable: false }),
         vase(22, 'P1S', 1, { variant_group_editable: false }),
       ]);
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-      await screen.findByTestId('variant-group-card');
-      await user.click(screen.getByTitle('List view'));
-      const row = await screen.findByTestId('variant-group-list-row');
+      const { user, row } = await openGroupList();
 
       const reason = 'You do not have permission to change this group';
       const ungroup = within(row).getByRole('button', { name: 'Ungroup' });
@@ -875,11 +827,7 @@ describe('version groups in the File Manager', () => {
         vase(21, 'X1C', 0, { variant_group_editable: true }),
         vase(22, 'P1S', 1, { variant_group_editable: true }),
       ]);
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-      await screen.findByTestId('variant-group-card');
-      await user.click(screen.getByTitle('List view'));
-      const row = await screen.findByTestId('variant-group-list-row');
+      const { row } = await openGroupList();
       expect(within(row).getByRole('button', { name: 'Ungroup' })).toBeEnabled();
     });
 
@@ -887,11 +835,7 @@ describe('version groups in the File Manager', () => {
       // May edit everything but delete only their own: version 22 is someone else's.
       mockAuthUser(['library:read_all', 'library:update_all', 'library:delete_own', 'queue:create']);
       serve([vase(21, 'X1C', 0), vase(22, 'P1S', 1, { created_by_id: 99 })]);
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-      await screen.findByTestId('variant-group-card');
-      await user.click(screen.getByTitle('List view'));
-      const row = await screen.findByTestId('variant-group-list-row');
+      const { row } = await openGroupList();
       const del = within(row).getByRole('button', { name: 'Delete all versions' });
       expect(del).toBeDisabled();
       expect(within(row).getByRole('button', { name: 'Ungroup' })).toBeEnabled();
@@ -900,17 +844,14 @@ describe('version groups in the File Manager', () => {
     it('disables Print without queue:create', async () => {
       mockAuthUser(['library:read_own']);
       serve([vase(21, 'X1C', 0), vase(22, 'P1S', 1)]);
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-      await screen.findByTestId('variant-group-card');
-      await user.click(screen.getByTitle('List view'));
-      const row = await screen.findByTestId('variant-group-list-row');
+      const { row } = await openGroupList();
       expect(within(row).getByRole('button', { name: 'Print all versions as one job' })).toBeDisabled();
     });
   });
 
+  const twoVersions = () => serve([vase(21, 'X1C', 0), vase(22, 'P1S', 1)]);
+
   describe('group actions', () => {
-    const twoVersions = () => serve([vase(21, 'X1C', 0), vase(22, 'P1S', 1)]);
 
     it('ungroups after a confirm, through the delete-group endpoint', async () => {
       twoVersions();
@@ -1002,7 +943,6 @@ describe('version groups in the File Manager', () => {
   });
 
   describe('printing a group', () => {
-    const twoVersions = () => serve([vase(21, 'X1C', 0), vase(22, 'P1S', 1)]);
     const group = (targets: Record<number, string>) => ({
       id: 7,
       name: 'Vase',

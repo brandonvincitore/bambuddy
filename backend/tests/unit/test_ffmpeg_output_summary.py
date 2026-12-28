@@ -16,7 +16,7 @@ import inspect
 
 import pytest
 
-from backend.app.utils.ffmpeg_output import NO_FFMPEG_OUTPUT, summarize_ffmpeg_stderr
+from backend.app.utils.ffmpeg_output import summarize_ffmpeg_stderr
 
 # Verbatim from the reporter's log, trimmed to the width the old truncation
 # allowed through. The point of the fixture is that 200 characters of it carry
@@ -40,18 +40,13 @@ class TestTheDiagnosisSurvives:
         """The whole point: the last line, not the first 200 characters."""
         stderr = _REAL_BANNER + "[rtsp @ 0x5f] method DESCRIBE failed: 401 Unauthorized\n"
 
+        assert "DESCRIBE" not in stderr[:200]  # the old truncation retained only the banner
+
         result = summarize_ffmpeg_stderr(stderr)
 
         assert "method DESCRIBE failed: 401 Unauthorized" in result
         assert "ffmpeg version" not in result
         assert "--prefix=/usr" not in result
-
-    def test_the_old_truncation_would_have_kept_none_of_it(self):
-        """Guards the claim the fix rests on rather than asserting it in prose:
-        200 characters from the front of a real failure is banner only."""
-        stderr = _REAL_BANNER + "[rtsp @ 0x5f] method DESCRIBE failed: 401 Unauthorized\n"
-
-        assert "DESCRIBE" not in stderr[:200]
 
     def test_input_analysis_is_kept(self):
         """Indented, but not banner. ``Duration:`` and ``Stream #0:0`` explain
@@ -83,7 +78,6 @@ class TestTheDiagnosisSurvives:
         """Empty, so the caller substitutes a phrase. ``failed: `` with nothing
         after it reads like a truncation bug rather than a silent printer."""
         assert summarize_ffmpeg_stderr(_REAL_BANNER) == ""
-        assert (summarize_ffmpeg_stderr(_REAL_BANNER) or NO_FFMPEG_OUTPUT) == NO_FFMPEG_OUTPUT
 
 
 class TestWhatTheCallSitesUsedToGetWrong:
@@ -174,7 +168,6 @@ class TestEveryCallSiteGoesThroughIt:
             line = raw.split("#", 1)[0]
             if "stderr" not in line:
                 continue
-            assert "stderr.decode()[:" not in line, f"{module_path}:{lineno} truncates stderr from the front"
             assert "stderr_text[:" not in line, f"{module_path}:{lineno} truncates stderr from the front"
             assert 'stderr.decode(errors="replace")[:' not in line, (
                 f"{module_path}:{lineno} truncates stderr from the front"

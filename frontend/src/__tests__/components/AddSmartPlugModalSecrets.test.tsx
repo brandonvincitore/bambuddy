@@ -4,7 +4,7 @@
  * and asks for it again when the plug's address changes.
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -14,8 +14,6 @@ import { AddSmartPlugModal } from '../../components/AddSmartPlugModal';
 import type { SmartPlug } from '../../api/client';
 
 const M = '********';
-
-afterEach(() => server.resetHandlers());
 
 function plug(overrides: Partial<SmartPlug>): SmartPlug {
   return {

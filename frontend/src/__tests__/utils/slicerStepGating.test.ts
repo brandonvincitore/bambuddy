@@ -24,11 +24,8 @@ import {
  * this file is about is unchanged -- see the second describe for the new axis.
  */
 describe('STEP is offered to the desktop slicer but not the sidecar', () => {
-  it.each(['part.step', 'part.stp', 'PART.STEP'])('%s is a desktop handoff', (name) => {
+  it.each(['part.step', 'part.stp', 'PART.STEP'])('%s supports OrcaSlicer handoff with sidecar slicing disabled', (name) => {
     expect(isSliceableFilename(name, 'orcaslicer')).toBe(true);
-  });
-
-  it.each(['part.step', 'part.stp', 'PART.STEP'])('%s is not sidecar-sliceable', (name) => {
     expect(isApiSliceableFilename(name)).toBe(false);
   });
 

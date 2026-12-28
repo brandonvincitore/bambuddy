@@ -61,12 +61,7 @@ class TestAScreenStartedPrintNamesItsFile:
         client._process_message(screen_start())
 
         assert client.state.current_project_url == "file:///userdata/model/history/JOB_A.gcode.3mf"
-
-    def test_the_sticky_copy_is_captured_too(self, client):
-        """The connection diagnostic runs after the print, by which point the
-        per-print field has been cleared."""
-        client._process_message(screen_start())
-
+        # The connection diagnostic runs after the per-print URL has been cleared.
         assert client.state.last_project_url == "file:///userdata/model/history/JOB_A.gcode.3mf"
 
     def test_the_verdict_now_skips_the_sweep(self, client):
@@ -94,7 +89,6 @@ class TestAScreenStartedPrintNamesItsFile:
         """The slicer's own mapping describes the same print and arrived first;
         the echo can carry a different shape or none at all."""
         client._captured_ams_mapping = [0, -1, -1, -1]
-        # Captured from the request for this same destination.
         client._captured_mapping_url = "file:///userdata/model/history/JOB_A.gcode.3mf"
 
         client._process_message(screen_start(ams_mapping=[3]))

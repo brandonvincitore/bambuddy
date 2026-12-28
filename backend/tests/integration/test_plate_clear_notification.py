@@ -14,7 +14,6 @@ from backend.app.services.notification_service import notification_service
 
 
 class TestPlateClearNotificationDispatch:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_sends_to_a_provider_that_opted_in(self, notification_provider_factory, db_session):
         await notification_provider_factory(name="Opted In", on_plate_clear_required=True)
@@ -31,7 +30,6 @@ class TestPlateClearNotificationDispatch:
         # own variable is what matters here.
         assert send.await_args.kwargs["variables"]["printer"] == "Workshop"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_silent_for_a_provider_that_did_not_opt_in(self, notification_provider_factory, db_session):
         await notification_provider_factory(name="Default Off", on_plate_clear_required=False)
@@ -42,7 +40,6 @@ class TestPlateClearNotificationDispatch:
 
         send.assert_not_awaited()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_skips_a_provider_scoped_to_a_different_printer(
         self, notification_provider_factory, printer_factory, db_session
@@ -59,7 +56,6 @@ class TestPlateClearNotificationDispatch:
 
 
 class TestPlateClearProviderField:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_defaults_to_off_on_create_and_round_trips_on_update(self, async_client: AsyncClient):
         create = await async_client.post(

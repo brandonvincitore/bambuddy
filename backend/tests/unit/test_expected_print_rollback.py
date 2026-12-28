@@ -17,38 +17,26 @@ from __future__ import annotations
 
 import pytest
 
-
-@pytest.fixture
-def expected_print_tables():
-    """The module-level registries, emptied around each test."""
-    from backend.app import main
-
-    names = (
-        "_expected_prints",
-        "_expected_print_creators",
-        "_expected_print_registered_at",
-        "_print_ams_mappings",
-        "_print_plate_ids",
-        "_print_cost_center_ids",
-        "_active_prints",
-    )
-    saved = {n: dict(getattr(main, n)) for n in names}
-    for n in names:
-        getattr(main, n).clear()
-    yield main
-    for n in names:
-        getattr(main, n).clear()
-        getattr(main, n).update(saved[n])
-
+from backend.app import main
 
 # ---------------------------------------------------------------------------
 # unregister_expected_print is the exact inverse of register_expected_print
 # ---------------------------------------------------------------------------
 
 
-def test_unregister_leaves_every_registry_as_it_found_them(expected_print_tables):
+def test_replacement_without_creator_does_not_inherit_the_previous_user():
+    main.register_expected_print(1, "widget.3mf", 298, created_by_id=7)
+    main.register_expected_print(2, "widget.3mf", 301, created_by_id=9)
+    main.register_expected_print(1, "widget.3mf", 299)
+
+    for name in ("widget.3mf", "widget", "widget.gcode"):
+        assert main._expected_prints[1, name] == 299
+        assert (1, name) not in main._expected_print_creators
+        assert main._expected_print_creators[2, name] == 9
+
+
+def test_unregister_leaves_every_registry_as_it_found_them():
     """The strongest form: register then unregister is a round trip to empty."""
-    main = expected_print_tables
 
     main.register_expected_print(
         1, "widget.3mf", 298, ams_mapping=[3, 6], created_by_id=7, plate_id=1, cost_center_id=5
@@ -65,9 +53,8 @@ def test_unregister_leaves_every_registry_as_it_found_them(expected_print_tables
     assert main._print_cost_center_ids == {}
 
 
-def test_unregister_clears_the_filename_variants_too(expected_print_tables):
+def test_unregister_clears_the_filename_variants_too():
     """Registration stores the name three ways; a partial undo still matches."""
-    main = expected_print_tables
 
     main.register_expected_print(1, "widget.3mf", 298)
     main.unregister_expected_print(1, "widget.3mf", 298)
@@ -76,8 +63,7 @@ def test_unregister_clears_the_filename_variants_too(expected_print_tables):
         assert key not in main._expected_prints, f"{key} survived"
 
 
-def test_unregister_does_not_touch_another_printers_expectation(expected_print_tables):
-    main = expected_print_tables
+def test_unregister_does_not_touch_another_printers_expectation():
 
     main.register_expected_print(1, "widget.3mf", 298)
     main.register_expected_print(2, "widget.3mf", 299)
@@ -87,9 +73,7 @@ def test_unregister_does_not_touch_another_printers_expectation(expected_print_t
     assert main._expected_prints[(2, "widget.3mf")] == 299
 
 
-def test_archive_keyed_tables_survive_while_another_file_still_points_at_them(
-    expected_print_tables,
-):
+def test_archive_keyed_tables_survive_while_another_file_still_points_at_them():
     """Mirrors the TTL sweep's rule, which is the easy thing to get wrong.
 
     ``_print_ams_mappings`` and ``_print_plate_ids`` are keyed by printer and
@@ -97,7 +81,6 @@ def test_archive_keyed_tables_survive_while_another_file_still_points_at_them(
     on the first unregister would strip usage-tracking data from a print that is
     still expected.
     """
-    main = expected_print_tables
 
     main.register_expected_print(1, "plate1.3mf", 298, ams_mapping=[3], plate_id=1)
     main.register_expected_print(1, "plate2.3mf", 298, ams_mapping=[3], plate_id=2)
@@ -108,9 +91,8 @@ def test_archive_keyed_tables_survive_while_another_file_still_points_at_them(
     assert (1, 298) in main._print_plate_ids
 
 
-def test_unregistering_an_unknown_print_is_a_no_op(expected_print_tables):
+def test_unregistering_an_unknown_print_is_a_no_op():
     """Runs from a ``finally``, so it must tolerate having nothing to do."""
-    main = expected_print_tables
 
     main.unregister_expected_print(99, "never-registered.3mf", 1234)
 
@@ -122,8 +104,7 @@ def test_unregistering_an_unknown_print_is_a_no_op(expected_print_tables):
 # ---------------------------------------------------------------------------
 
 
-def test_scheduler_rollback_undoes_a_recorded_registration(expected_print_tables):
-    main = expected_print_tables
+def test_scheduler_rollback_undoes_a_recorded_registration():
     from backend.app.services.print_scheduler import PrintScheduler
 
     sched = PrintScheduler()
@@ -136,16 +117,13 @@ def test_scheduler_rollback_undoes_a_recorded_registration(expected_print_tables
     assert sched._unconfirmed_expected_print == {}
 
 
-def test_scheduler_rollback_is_a_no_op_after_a_confirmed_send(expected_print_tables):
+def test_scheduler_rollback_is_a_no_op_after_a_confirmed_send():
     """A sent print's expectation must survive — the callback needs it."""
-    main = expected_print_tables
     from backend.app.services.print_scheduler import PrintScheduler
 
     sched = PrintScheduler()
     main.register_expected_print(1, "widget.3mf", 298, ams_mapping=[3, 6])
-    sched._unconfirmed_expected_print[597] = (1, "widget.3mf", 298)
-    # What `_start_print` does once start_print() returns True.
-    sched._unconfirmed_expected_print.pop(597, None)
+    # A confirmed send has already removed the pending rollback entry.
 
     sched._rollback_unconfirmed_expected_print(597)
 
@@ -153,7 +131,7 @@ def test_scheduler_rollback_is_a_no_op_after_a_confirmed_send(expected_print_tab
     assert main._print_ams_mappings[(1, 298)] == [3, 6]
 
 
-def test_scheduler_rollback_never_raises(expected_print_tables, monkeypatch):
+def test_scheduler_rollback_never_raises(monkeypatch):
     """It runs in the ``finally`` of dispatch, usually with an exception already
     propagating — it must not replace it with one of its own."""
     from backend.app.services.print_scheduler import PrintScheduler
@@ -161,7 +139,7 @@ def test_scheduler_rollback_never_raises(expected_print_tables, monkeypatch):
     sched = PrintScheduler()
     sched._unconfirmed_expected_print[597] = (1, "widget.3mf", 298)
     monkeypatch.setattr(
-        expected_print_tables,
+        main,
         "unregister_expected_print",
         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")),
     )
@@ -171,9 +149,8 @@ def test_scheduler_rollback_never_raises(expected_print_tables, monkeypatch):
     assert sched._unconfirmed_expected_print == {}, "entry must be dropped even on failure"
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
-async def test_dispatch_withdraws_the_expectation_when_start_print_raises(expected_print_tables):
+async def test_dispatch_withdraws_the_expectation_when_start_print_raises():
     """End to end through `_dispatch_one`, on the reported failure.
 
     A database error inside `_start_print` must leave no expectation behind, must
@@ -183,7 +160,6 @@ async def test_dispatch_withdraws_the_expectation_when_start_print_raises(expect
     """
     from unittest.mock import AsyncMock, MagicMock, patch
 
-    main = expected_print_tables
     from backend.app.services.print_scheduler import PrintScheduler
 
     sched = PrintScheduler()
@@ -216,22 +192,19 @@ async def test_dispatch_withdraws_the_expectation_when_start_print_raises(expect
     clear.assert_awaited_once_with(db, 597)
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
-async def test_dispatch_keeps_the_expectation_when_the_print_was_sent(expected_print_tables):
+async def test_dispatch_keeps_the_expectation_when_the_print_was_sent():
     """The mirror image: a confirmed send must survive dispatch teardown, or the
     print-complete callback would create a duplicate archive."""
     from unittest.mock import AsyncMock, MagicMock, patch
 
-    main = expected_print_tables
     from backend.app.services.print_scheduler import PrintScheduler
 
     sched = PrintScheduler()
 
     async def fake_start_print(db, item):
         main.register_expected_print(1, "widget.3mf", 298, ams_mapping=[3, 6])
-        sched._unconfirmed_expected_print[597] = (1, "widget.3mf", 298)
-        sched._unconfirmed_expected_print.pop(597, None)  # start_print() returned True
+        # start_print() returned True and cleared the pending rollback entry.
 
     db = MagicMock()
     db.get = AsyncMock(return_value=MagicMock(id=597, created_by_id=None))
@@ -251,9 +224,8 @@ async def test_dispatch_keeps_the_expectation_when_the_print_was_sent(expected_p
     assert main._print_ams_mappings[(1, 298)] == [3, 6]
 
 
-def test_rollback_entries_are_per_item(expected_print_tables):
+def test_rollback_entries_are_per_item():
     """Two dispatches in flight must not roll back each other's registration."""
-    main = expected_print_tables
     from backend.app.services.print_scheduler import PrintScheduler
 
     sched = PrintScheduler()
@@ -273,10 +245,9 @@ def test_rollback_entries_are_per_item(expected_print_tables):
 # ---------------------------------------------------------------------------
 
 
-def test_a_fresh_dispatch_without_a_plate_drops_the_previous_plate(expected_print_tables):
+def test_a_fresh_dispatch_without_a_plate_drops_the_previous_plate():
     """EP-6: plate 2 was sent but never started; the whole file is queued next.
     Its start and completion must not read plate 2 for usage and cost."""
-    main = expected_print_tables
 
     main.register_expected_print(1, "widget.3mf", 298, ams_mapping=[3], plate_id=2, cost_center_id=5)
     main.register_expected_print(1, "widget.3mf", 298)
@@ -286,9 +257,8 @@ def test_a_fresh_dispatch_without_a_plate_drops_the_previous_plate(expected_prin
     assert (1, 298) not in main._print_cost_center_ids
 
 
-def test_but_not_while_a_plate_of_the_archive_is_printing(expected_print_tables):
+def test_but_not_while_a_plate_of_the_archive_is_printing():
     """Plate 1 runs; dropping its entries would leave its completion without them."""
-    main = expected_print_tables
 
     main.register_expected_print(1, "widget.3mf", 298, ams_mapping=[3], plate_id=1)
     main._active_prints[(1, "widget.3mf")] = 298
@@ -298,9 +268,8 @@ def test_but_not_while_a_plate_of_the_archive_is_printing(expected_print_tables)
     assert main._print_ams_mappings.get((1, 298)) == [3]
 
 
-def test_a_failed_send_leaves_a_running_plate_s_entries(expected_print_tables):
+def test_a_failed_send_leaves_a_running_plate_s_entries():
     """EP-4: plate 1 runs on printer 1, plate 2's send to printer 2 fails."""
-    main = expected_print_tables
 
     main.register_expected_print(1, "plate1.3mf", 298, ams_mapping=[3], plate_id=1, cost_center_id=5)
     # Plate 1 started: its expectation became an active print
@@ -317,10 +286,9 @@ def test_a_failed_send_leaves_a_running_plate_s_entries(expected_print_tables):
     assert (2, 298) not in main._print_plate_ids
 
 
-def test_plates_of_one_archive_on_two_printers_keep_their_own(expected_print_tables):
+def test_plates_of_one_archive_on_two_printers_keep_their_own():
     """Each printer's print of the archive is charged with its own trays,
     plate and cost centre: the second dispatch does not take the first's."""
-    main = expected_print_tables
 
     main.register_expected_print(1, "widget.3mf", 298, ams_mapping=[3], plate_id=1, cost_center_id=5)
     main._active_prints[(1, "widget.3mf")] = 298

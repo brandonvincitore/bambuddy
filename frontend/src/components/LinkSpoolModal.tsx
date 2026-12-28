@@ -31,7 +31,6 @@ export function LinkSpoolModal({ isOpen, onClose, tagUid, trayUuid, printerId, a
     enabled: isOpen,
   });
 
-  // Filter Spoolman unlinked spools matching search
   const filteredSpools = useMemo(() => {
     if (!spools) return [];
     return spools.filter((s: UnlinkedSpool) => {
@@ -72,7 +71,6 @@ export function LinkSpoolModal({ isOpen, onClose, tagUid, trayUuid, printerId, a
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
       <div className="relative bg-bambu-dark-secondary rounded-xl shadow-xl w-full max-w-md mx-4 max-h-[80vh] flex flex-col border border-bambu-dark-tertiary">
-        {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-white/10">
           <div>
             <h3 className="text-lg font-semibold text-white flex items-center gap-2">
@@ -88,7 +86,6 @@ export function LinkSpoolModal({ isOpen, onClose, tagUid, trayUuid, printerId, a
           </button>
         </div>
 
-        {/* Search */}
         <div className="p-4 border-b border-white/10">
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray" />
@@ -107,7 +104,6 @@ export function LinkSpoolModal({ isOpen, onClose, tagUid, trayUuid, printerId, a
           )}
         </div>
 
-        {/* Spool List */}
         <div className="flex-1 overflow-y-auto p-2 min-h-0">
           {isLoading ? (
             <div className="flex justify-center py-8">
@@ -146,7 +142,6 @@ export function LinkSpoolModal({ isOpen, onClose, tagUid, trayUuid, printerId, a
           )}
         </div>
 
-        {/* Footer */}
         <div className="p-4 border-t border-white/10 flex justify-end">
           <Button variant="ghost" onClick={onClose}>
             {t('inventory.cancel') || 'Cancel'}

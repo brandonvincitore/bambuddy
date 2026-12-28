@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useState, type DragEvent } from 'react';
 
 interface UsePageFileDropOptions {
   /** Called when files are dropped that pass the extension filter. */
@@ -35,22 +35,7 @@ export function usePageFileDrop({
 }: UsePageFileDropOptions): UsePageFileDropResult {
   const [isDraggingOver, setIsDraggingOver] = useState(false);
 
-  const onFilesRef = useRef(onFiles);
-  const onRejectedRef = useRef(onRejected);
-  const extensionsRef = useRef(extensions);
-  useEffect(() => { onFilesRef.current = onFiles; }, [onFiles]);
-  useEffect(() => { onRejectedRef.current = onRejected; }, [onRejected]);
-  useEffect(() => { extensionsRef.current = extensions; }, [extensions]);
-
   const handleDragOver = useCallback((e: DragEvent) => {
-    if (disabled) return;
-    e.preventDefault();
-    if (e.dataTransfer.types.includes('Files')) {
-      setIsDraggingOver(true);
-    }
-  }, [disabled]);
-
-  const handleDragEnter = useCallback((e: DragEvent) => {
     if (disabled) return;
     e.preventDefault();
     if (e.dataTransfer.types.includes('Files')) {
@@ -76,17 +61,16 @@ export function usePageFileDrop({
     const all = Array.from(e.dataTransfer.files);
     if (all.length === 0) return;
 
-    const exts = extensionsRef.current;
-    const matched = exts && exts.length > 0
-      ? all.filter(f => exts.some(ext => f.name.toLowerCase().endsWith(ext)))
+    const matched = extensions && extensions.length > 0
+      ? all.filter(f => extensions.some(ext => f.name.toLowerCase().endsWith(ext)))
       : all;
 
     if (matched.length > 0) {
-      onFilesRef.current(matched);
+      onFiles(matched);
     } else {
-      onRejectedRef.current?.();
+      onRejected?.();
     }
-  }, [disabled]);
+  }, [disabled, extensions, onFiles, onRejected]);
 
   useEffect(() => {
     if (!isDraggingOver) return;
@@ -108,7 +92,7 @@ export function usePageFileDrop({
     isDraggingOver,
     dragHandlers: {
       onDragOver: handleDragOver,
-      onDragEnter: handleDragEnter,
+      onDragEnter: handleDragOver,
       onDragLeave: handleDragLeave,
       onDrop: handleDrop,
     },

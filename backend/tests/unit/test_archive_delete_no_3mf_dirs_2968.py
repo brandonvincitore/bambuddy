@@ -14,9 +14,6 @@ the archive freed the row and kept the video -- on an H2-series or P2S printer,
 where a print sent from Bambu Studio always archives without a 3MF, that is most
 of the library.
 
-Reported by @ceasley, whose log carries three of those ERROR lines from a single
-afternoon of deleting no-3MF archives.
-
 **The trap this file exists to hold shut.** ``<archive_dir>/<id>`` shares a
 namespace with the per-printer folders: a normal archive lives at
 ``<archive_dir>/<printer_id>/<timestamp>_<name>/``, so ``archive/1`` is printer
@@ -95,24 +92,20 @@ class TestItCannotDeleteAPrinterFolder:
         assert (real / "Benchy.3mf").exists()
         assert (archive_root / "archive" / "1").is_dir()
 
-    @pytest.mark.asyncio
     async def test_end_to_end_through_delete_archive(self, archive_root, db_session):
         """Not just the resolver: the whole delete, against real rows."""
         printer = Printer(name="H2D", ip_address="192.0.2.9", access_code="12345678", serial_number="COLLIDE")
         db_session.add(printer)
         await db_session.flush()
 
-        real = archive_root / "archive" / str(printer.id) / "20260828_193000_Benchy"
-        real.mkdir(parents=True)
-        (real / "Benchy.3mf").write_bytes(b"a real archived print")
+        real = _printer_folder_with_a_print(archive_root, printer.id)
 
         archive = PrintArchive(
             printer_id=printer.id, filename="Cleaner_PRO", file_path="", file_size=0, status="completed"
         )
         db_session.add(archive)
         await db_session.commit()
-        if archive.id != printer.id:
-            pytest.skip(f"ids did not collide in this fixture (archive {archive.id}, printer {printer.id})")
+        assert archive.id == printer.id
 
         assert await ArchiveService(db_session).delete_archive(archive.id) is True
         assert (real / "Benchy.3mf").exists(), "deleting the archive took the printer's whole folder"
@@ -286,7 +279,6 @@ class TestBothDeletePathsUseIt:
         await db_session.commit()
         return archive, video_dir, source_dir
 
-    @pytest.mark.asyncio
     async def test_soft_delete_removes_the_video_and_the_upload(self, archive_root, db_session):
         archive, video_dir, source_dir = await self._no_3mf_archive_with_files(
             archive_root, db_session, "SOFT1", "192.0.2.1"
@@ -297,7 +289,6 @@ class TestBothDeletePathsUseIt:
         assert not video_dir.exists()
         assert not source_dir.exists()
 
-    @pytest.mark.asyncio
     async def test_hard_delete_removes_the_video_and_the_upload(self, archive_root, db_session):
         archive, video_dir, source_dir = await self._no_3mf_archive_with_files(
             archive_root, db_session, "HARD1", "192.0.2.2"
@@ -308,7 +299,6 @@ class TestBothDeletePathsUseIt:
         assert not video_dir.exists()
         assert not source_dir.exists()
 
-    @pytest.mark.asyncio
     async def test_hard_delete_still_removes_the_row_when_a_guard_trips(self, archive_root, db_session):
         """A row pointing outside the tree must still be deletable, or the
         archive becomes permanently stuck in the UI."""

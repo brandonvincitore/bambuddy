@@ -10,10 +10,8 @@ import pytest
 from httpx import AsyncClient
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_create_color_entry_with_extras(async_client: AsyncClient):
-    """POST /inventory/colors stores extra_colors + effect_type."""
     payload = {
         "manufacturer": "3dfilamentprofiles",
         "color_name": "Aurora Tetracolour",
@@ -31,7 +29,6 @@ async def test_create_color_entry_with_extras(async_client: AsyncClient):
     assert body["hex_color"] == "#EC984C"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_create_color_entry_accepts_8char_hex(async_client: AsyncClient):
     """Catalog hex_color may include alpha (#RRGGBBAA) post-#1154."""
@@ -46,7 +43,6 @@ async def test_create_color_entry_accepts_8char_hex(async_client: AsyncClient):
     assert response.json()["hex_color"] == "#1A2B3C80"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_update_color_entry_clears_extras(async_client: AsyncClient):
     """PUT with empty extra_colors clears the field (server normalizes "" → null)."""
@@ -79,7 +75,6 @@ async def test_update_color_entry_clears_extras(async_client: AsyncClient):
     assert body["effect_type"] is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_create_color_entry_rejects_bad_extra_colors(async_client: AsyncClient):
     response = await async_client.post(
@@ -94,7 +89,6 @@ async def test_create_color_entry_rejects_bad_extra_colors(async_client: AsyncCl
     assert response.status_code == 422
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_create_color_entry_rejects_bad_effect_type(async_client: AsyncClient):
     response = await async_client.post(
@@ -109,10 +103,8 @@ async def test_create_color_entry_rejects_bad_effect_type(async_client: AsyncCli
     assert response.status_code == 422
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_get_color_catalog_returns_extras(async_client: AsyncClient):
-    """GET /inventory/colors response shape includes the new fields."""
     await async_client.post(
         "/api/v1/inventory/colors",
         json={
@@ -132,10 +124,8 @@ async def test_get_color_catalog_returns_extras(async_client: AsyncClient):
     assert glitter["effect_type"] == "sparkle"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_create_spool_with_color_extras(async_client: AsyncClient):
-    """POST /inventory/spools threads the new spool-side fields end-to-end."""
     payload = {
         "material": "PLA",
         "subtype": "Multicolor",
@@ -186,10 +176,8 @@ async def _seed_black_collision(client: AsyncClient) -> None:
         assert response.status_code == 200, response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_by_material_returns_material_specific_name(async_client: AsyncClient):
-    """Same hex + different material → returns the correctly-paired name."""
     await _seed_black_collision(async_client)
 
     matte = await async_client.get(
@@ -205,7 +193,6 @@ async def test_by_material_returns_material_specific_name(async_client: AsyncCli
     assert basic.json() == {"color_name": "Black"}
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_by_material_falls_back_to_first_when_material_unknown(async_client: AsyncClient):
     """Unknown / unsupplied material → priority-order fallback, same as
@@ -225,7 +212,6 @@ async def test_by_material_falls_back_to_first_when_material_unknown(async_clien
     assert nomat.json()["color_name"] in {"Charcoal", "Black"}
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_by_material_returns_null_when_hex_missing(async_client: AsyncClient):
     """Hex not present in the catalog → color_name=None (do NOT 404)."""
@@ -237,7 +223,6 @@ async def test_by_material_returns_null_when_hex_missing(async_client: AsyncClie
     assert response.json() == {"color_name": None}
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_by_material_case_insensitive_on_both_inputs(async_client: AsyncClient):
     """Lookup must tolerate mixed-case hex (legacy imports stored ``#B39B84``-
@@ -274,7 +259,6 @@ async def test_by_material_case_insensitive_on_both_inputs(async_client: AsyncCl
     assert mixed_mat.json() == {"color_name": "Charcoal"}
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_by_material_rejects_short_hex(async_client: AsyncClient):
     """Invalid hex (< 6 chars after stripping '#') → color_name=None, no crash."""

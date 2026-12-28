@@ -133,7 +133,6 @@ class TestSqliteFallback:
 
 
 @pytest.mark.sqlite_only  # runs migrations against a real SQLite database
-@pytest.mark.asyncio
 class TestSafeExecuteAgainstRealSqlite:
     async def test_a_duplicate_add_column_is_swallowed(self, db_session):
         conn = await db_session.connection()

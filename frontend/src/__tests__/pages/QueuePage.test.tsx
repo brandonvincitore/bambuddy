@@ -188,15 +188,6 @@ describe('QueuePage', () => {
       });
     });
 
-    it('shows summary cards', async () => {
-      render(<QueuePage />);
-
-      await waitFor(() => {
-        // Check for the page title (Print Queue is the h1)
-        expect(screen.getByText('Print Queue')).toBeInTheDocument();
-      });
-    });
-
     it('shows filter dropdowns', async () => {
       render(<QueuePage />);
 
@@ -792,6 +783,20 @@ describe('QueuePage', () => {
         expect(p2s).toHaveTextContent('PETG · Blue');
         // The plate is named per model, not in the title.
         expect(within(row).queryByText(/• Plate/)).toBeNull();
+      });
+
+      it('shows separate plans when only the last RGB digit differs', async () => {
+        serve(item({ ...red, color: '#FF000F', color_name: 'Pink Red' }));
+        render(<QueuePage />);
+        const row = await rowOf();
+
+        await waitFor(() => {
+          const [p1s, p2s] = within(row).getAllByTestId('queue-variant-filaments');
+          expect(p1s).toHaveTextContent('P1S · Plate 2:');
+          expect(p1s).toHaveTextContent('PLA · Red');
+          expect(p2s).toHaveTextContent('P2S · Plate 2:');
+          expect(p2s).toHaveTextContent('PLA · Pink Red');
+        });
       });
     });
 

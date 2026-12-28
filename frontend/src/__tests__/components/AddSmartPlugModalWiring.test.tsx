@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { render } from '../utils';
@@ -161,6 +161,65 @@ describe('AddSmartPlugModal wiring: create', () => {
       ip_address: '192.0.2.22',
       ha_entity_id: null,
       ha_power_entity: null,
+    });
+  });
+
+  it('Home Assistant: keeps the three sensor pickers independent across plug type changes', async () => {
+    const user = userEvent.setup();
+    const sensors = [
+      ['sensor.watts', 'Watts', 'W'],
+      ['sensor.kilowatts', 'Kilowatts', 'kW'],
+      ['sensor.milliwatts', 'Milliwatts', 'mW'],
+      ['sensor.today', 'Today', 'Wh'],
+      ['sensor.total', 'Total', 'kWh'],
+      ['sensor.megawatt_hours', 'Megawatt hours', 'MWh'],
+      ['sensor.no_unit', 'No unit', null],
+    ].map(([entity_id, friendly_name, unit_of_measurement]) => ({
+      entity_id, friendly_name, unit_of_measurement, state: '1',
+    }));
+    server.use(http.get('*/api/v1/smart-plugs/ha/sensors', () => HttpResponse.json(sensors)));
+    render(<AddSmartPlugModal onClose={() => undefined} />);
+
+    const ha = screen.getByRole('button', { name: 'HA' });
+    await user.click(ha);
+    await user.click(await screen.findByPlaceholderText(/search entities/i));
+    await user.click(await screen.findByText('Wiring Switch'));
+
+    const power = await screen.findByPlaceholderText('Search power sensors...');
+    await user.click(power);
+    expect(screen.getByText('Watts')).toBeInTheDocument();
+    expect(screen.getByText('Kilowatts')).toBeInTheDocument();
+    expect(screen.queryByText('Today')).not.toBeInTheDocument();
+    expect(screen.queryByText('No unit')).not.toBeInTheDocument();
+    await user.type(power, 'MILLI');
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'None' })).toHaveFocus();
+    await user.tab();
+    await user.keyboard('{Enter}');
+    expect(power).toHaveValue('Milliwatts (1 mW)');
+
+    const [today] = screen.getAllByPlaceholderText('Search energy sensors...');
+    await user.click(today);
+    expect(screen.getByText('Megawatt hours')).toBeInTheDocument();
+    expect(screen.queryByText('Milliwatts')).not.toBeInTheDocument();
+    await user.type(today, 'sensor.today');
+    fireEvent.click(screen.getByRole('button', { name: 'Tasmota' }));
+    expect(screen.queryAllByPlaceholderText('Search energy sensors...')).toHaveLength(0);
+    fireEvent.click(ha);
+    const [restoredToday, total] = screen.getAllByPlaceholderText('Search energy sensors...');
+    expect(restoredToday).toHaveValue('sensor.today');
+    await user.click(screen.getByText('Today'));
+    expect(restoredToday).toHaveValue('Today (1 Wh)');
+
+    await user.click(total);
+    await user.click(screen.getByText('Total'));
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0].body).toMatchObject({
+      ha_power_entity: 'sensor.milliwatts',
+      ha_energy_today_entity: 'sensor.today',
+      ha_energy_total_entity: 'sensor.total',
     });
   });
 

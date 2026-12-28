@@ -29,10 +29,7 @@ FTP_PORT = 990
 
 # Hard cap on a single upload. 4 GiB covers the largest realistic
 # multi-plate .gcode.3mf and rejects runaway / malicious clients before
-# they can exhaust the disk or OOM the host. STOR still buffers the
-# whole file in memory before write_bytes — peak RSS ~2x file size during
-# the b''.join — so the cap also caps that peak. If real users hit it
-# with a legitimate file, raise here.
+# they can exhaust disk space.
 MAX_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB
 
 # Per-IP sign-in limit, as the MQTT server's: 5 wrong codes within 60 s and
@@ -141,7 +138,6 @@ class FTPSession:
     async def handle(self) -> None:
         """Handle the FTP session."""
         try:
-            # Send welcome banner
             await self.send(220, "Bambuddy Virtual Printer FTP ready")
 
             while True:
@@ -171,12 +167,10 @@ class FTPSession:
                 else:
                     logger.debug("%sFTP <- %s: %s", self._log_prefix, self.remote_ip, command_line)
 
-                # Parse command and argument
                 parts = command_line.split(" ", 1)
                 cmd = parts[0].upper()
                 arg = parts[1] if len(parts) > 1 else ""
 
-                # Dispatch command
                 handler = getattr(self, f"cmd_{cmd}", None)
                 if handler:
                     await handler(arg)
@@ -327,12 +321,7 @@ class FTPSession:
                 logger.debug("FTP passive port %s in use, retrying (%s/10)", port, attempt + 1)
         return False
 
-    async def cmd_EPSV(self, arg: str) -> None:
-        """Handle EPSV command - Extended Passive Mode (IPv6 compatible)."""
-        if not self.authenticated:
-            await self.send(530, "Not logged in")
-            return
-
+    async def _reset_data_connection(self) -> None:
         # Close any existing data connection/server
         await self._close_data_connection()
 
@@ -341,6 +330,14 @@ class FTPSession:
         self._data_reader = None
         self._data_writer = None
         self._transfer_done = asyncio.Event()
+
+    async def cmd_EPSV(self, arg: str) -> None:
+        """Handle EPSV command - Extended Passive Mode (IPv6 compatible)."""
+        if not self.authenticated:
+            await self.send(530, "Not logged in")
+            return
+
+        await self._reset_data_connection()
 
         if await self._bind_passive_port():
             # EPSV response format: 229 Entering Extended Passive Mode (|||port|)
@@ -356,14 +353,7 @@ class FTPSession:
             await self.send(530, "Not logged in")
             return
 
-        # Close any existing data connection/server
-        await self._close_data_connection()
-
-        # Reset connection state for the new transfer
-        self._data_connected.clear()
-        self._data_reader = None
-        self._data_writer = None
-        self._transfer_done = asyncio.Event()
+        await self._reset_data_connection()
 
         if await self._bind_passive_port():
             # Determine the IP to advertise in PASV response
@@ -411,7 +401,6 @@ class FTPSession:
                 pass
             return
 
-        # Log TLS details for debugging
         ssl_obj = writer.get_extra_info("ssl_object")
         if ssl_obj:
             logger.info(
@@ -461,23 +450,13 @@ class FTPSession:
                 pass  # Best-effort data server shutdown; port may already be released
             self.data_server = None
 
-        # Only delay if we actually closed something
         if had_connection:
             await asyncio.sleep(0.1)
 
     async def cmd_STOR(self, arg: str) -> None:
         """Handle STOR command - receive file upload.
 
-        Streams each chunk directly to disk inside the receive loop instead
-        of buffering the whole file in a ``list[bytes]`` and joining at the
-        end. Wire protocol unchanged — same 150/226/426 sequence, same
-        single-write target path (no ``.part`` or atomic rename), no new
-        verbs, no concurrency guard. The visible behaviour difference is
-        that the destination file grows progressively during upload rather
-        than appearing all-at-once on completion; slicers don't LIST during
-        STOR, so this isn't observable. Peak RSS for a multi-GB upload
-        drops from ~2× file size to one chunk (64 KiB).
-        ``MAX_UPLOAD_BYTES`` cap kept — purely server-internal DoS guard.
+        Streams up to 64 KiB at a time to disk, subject to ``MAX_UPLOAD_BYTES``.
         """
         if not self.authenticated:
             await self.send(530, "Not logged in")
@@ -510,7 +489,6 @@ class FTPSession:
             await self._close_data_connection()
             return
 
-        # Receive + stream to disk
         total_received = 0
         write_failed: Exception | None = None
         try:
@@ -537,7 +515,6 @@ class FTPSession:
             )
             write_failed = e
 
-        # Close data connection
         await self._close_data_connection()
 
         if write_failed is not None:
@@ -587,7 +564,6 @@ class FTPSession:
                 await self.send(426, "Transfer failed: uploaded 3MF is incomplete or corrupt")
                 return
 
-        # Confirm + notify
         logger.info("FTP saved file: %s (%s bytes)", file_path, total_received)
         await self.send(226, "Transfer complete")
 
@@ -659,15 +635,9 @@ class FTPSession:
     async def cmd_LIST(self, arg: str) -> None:
         """Handle LIST command - list directory contents.
 
-        Intentionally answers 150 + 226 without opening the passive data
-        channel. Bambuddy is an upload-only VP — no slicer in capture logs
-        actually issues LIST during the project_file flow, so the
-        no-data-conn ack is what every observed slicer accepts. A previous
-        audit recommended opening + closing the data conn for protocol
-        purity; reverted because (a) the bug was theoretical, (b) slicer
-        compatibility matters more than RFC purity here, and (c) adding
-        NLST/MLSD alongside changes the "supported verbs" surface in a way
-        we cannot regression-test without every supported slicer build.
+        Acknowledge LIST with 150 and 226 without opening a data connection.
+        This upload-only VP uses the response accepted by observed slicers;
+        they do not issue LIST during the project_file flow.
         """
         if not self.authenticated:
             await self.send(530, "Not logged in")
@@ -794,14 +764,10 @@ class VirtualPrinterFTPServer:
         self._ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
         self._ssl_context.maximum_version = ssl.TLSVersion.TLSv1_2
 
-        # Keep the historical `HIGH:!aNULL:!MD5:!RC4` baseline so the cipher
-        # set stays a strict superset of what shipped before (the previous
-        # set offered ~58 extra suites — CCM, ARIA, CAMELLIA, DSS variants —
-        # that no Bambu slicer is known to pick, but the
-        # [[feedback_dont_remove_compat_pinning]] HARD RULE says don't
-        # narrow a compat surface without proof). The two explicit additions
-        # cover the #1610 case on hardened distros (Fedora / RHEL with
-        # `update-crypto-policies`, hardened Alpine builds) where the system
+        # Keep the historical `HIGH:!aNULL:!MD5:!RC4` baseline for slicer
+        # compatibility. The two explicit additions cover #1610 on hardened
+        # distros (Fedora / RHEL with `update-crypto-policies`, hardened
+        # Alpine builds) where the system
         # policy strips the plain-RSA `AES256-GCM-SHA384` / `AES128-GCM-SHA256`
         # suites from `HIGH` — without them present the slicer's FTPS
         # ClientHello (which mimics the cipher set real Bambu printers offer)

@@ -413,7 +413,6 @@ class TestBrokerOutage:
     async def test_a_printer_deleted_offline_is_not_announced_again(self, relay):
         await _send(relay, _state([_ams(0)]))
         relay.connected = False
-        relay._publish_clear.return_value = None
 
         await relay.on_printer_removed("SERIAL1")
         relay.connected = True
@@ -434,14 +433,9 @@ class TestBrokerOutage:
 
         assert _cleared(relay) == {PRINTER_TOPIC}
 
-    async def test_a_config_whose_printer_exists_is_kept(self, relay):
-        with patch.object(relay, "_printer_exists", AsyncMock(return_value=True)):
-            await relay._clear_if_orphaned(PRINTER_TOPIC, "SERIAL1")
-
-        relay._publish_clear.assert_not_called()
-
-    async def test_a_failed_lookup_keeps_the_config(self, relay):
-        with patch.object(relay, "_printer_exists", AsyncMock(return_value=None)):
+    @pytest.mark.parametrize("exists", [True, None], ids=["printer-exists", "lookup-failed"])
+    async def test_the_config_is_kept(self, relay, exists):
+        with patch.object(relay, "_printer_exists", AsyncMock(return_value=exists)):
             await relay._clear_if_orphaned(PRINTER_TOPIC, "SERIAL1")
 
         relay._publish_clear.assert_not_called()

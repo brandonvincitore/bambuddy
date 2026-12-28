@@ -12,7 +12,6 @@ from backend.app.models.virtual_printer import VirtualPrinter
 from backend.app.services.log_reader import collect_sensitive_strings, sanitize_log_content
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("model", ["N9", "N7", "O1D", "N6", "O1C2", None])
 async def test_the_virtual_printer_serial_is_redacted(db_session, model):
     from backend.app.services.virtual_printer.manager import DEFAULT_VIRTUAL_PRINTER_MODEL, _get_serial_for_model
@@ -28,7 +27,6 @@ async def test_the_virtual_printer_serial_is_redacted(db_session, model):
     )
 
 
-@pytest.mark.asyncio
 async def test_the_serial_from_before_a_model_change_is_redacted(db_session):
     """The log may predate the VP's current model."""
     from backend.app.services.virtual_printer.manager import _get_serial_for_model

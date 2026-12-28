@@ -55,12 +55,4 @@ def _model_default(column: Column) -> bool:
     return bool(column.default.arg)
 
 
-# The value each toggle has to be driven to for the assertion to mean anything.
-#
-# Nine of these columns default to True on the model and on the response schema,
-# so a test that sends True and asserts True is answered by the default alone:
-# a field dropped by a hand-maintained map still reads back True, and the
-# mutation that would prove the map is load-bearing survives. Driving each
-# toggle to whatever its default is not makes the round trip the only thing that
-# can supply the answer.
 TOGGLE_TARGET: dict[str, bool] = {column.name: not _model_default(column) for column in _EVENT_TOGGLES}

@@ -8,12 +8,16 @@ status and events until the socket dropped.
 
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 
+from backend.app.models.api_key import APIKey
 from backend.app.models.auth_ephemeral import AuthEphemeralToken, TokenType
+from backend.tests._fixtures.sqlite_backup import create_legacy_backup_schema
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -88,9 +92,6 @@ async def test_an_admin_removing_2fa_closes_the_sockets(async_client: AsyncClien
 
 
 def _socket(user_id=None, key_id=None):
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock
-
     socket = MagicMock()
     socket.state = SimpleNamespace(
         bambuddy_principal_user_id=user_id,
@@ -113,8 +114,7 @@ async def test_a_backup_restore_closes_the_signed_in_sockets(async_client: Async
 
     db_path = tmp_path / "bambuddy.db"
     with sqlite3.connect(db_path) as db:
-        db.execute("CREATE TABLE backup_marker (id INTEGER PRIMARY KEY)")
-    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+        create_legacy_backup_schema(db)
     monkeypatch.setattr(app_settings, "base_dir", tmp_path)
     monkeypatch.setattr(app_settings, "database_url", f"sqlite+aiosqlite:///{db_path}")
     zip_path, *_ = await create_backup_zip(output_path=tmp_path)
@@ -164,8 +164,7 @@ async def test_a_restore_that_turns_authentication_on_closes_the_anonymous_socke
 
     db_path = tmp_path / "bambuddy.db"
     with sqlite3.connect(db_path) as db:
-        db.execute("CREATE TABLE backup_marker (id INTEGER PRIMARY KEY)")
-    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+        create_legacy_backup_schema(db)
     monkeypatch.setattr(app_settings, "base_dir", tmp_path)
     monkeypatch.setattr(app_settings, "database_url", f"sqlite+aiosqlite:///{db_path}")
     zip_path, *_ = await create_backup_zip(output_path=tmp_path)
@@ -195,12 +194,10 @@ async def test_a_restore_that_turns_authentication_on_closes_the_anonymous_socke
 
 
 async def _ws_tokens(db, username: str) -> list[str]:
-    from sqlalchemy import select
-
     rows = await db.execute(
-        select(AuthEphemeralToken.token_type)
-        .where(AuthEphemeralToken.username == username, AuthEphemeralToken.token_type != "revoked_jti")
-        .execution_options(populate_existing=True)
+        select(AuthEphemeralToken.token_type).where(
+            AuthEphemeralToken.username == username, AuthEphemeralToken.token_type != "revoked_jti"
+        )
     )
     return list(rows.scalars().all())
 
@@ -307,7 +304,6 @@ async def test_deactivating_a_user_also_ends_their_keys_connections(async_client
     """REST already refuses a deactivated owner's key; its open dashboards kept
     receiving the events of no printer, and its tokens opened new ones."""
     from backend.app.core.websocket import ws_manager
-    from backend.app.models.api_key import APIKey
 
     carol = await _user(async_client, admin)
     key = APIKey(name="kiosk", key_hash="h", key_prefix="bb_kiosk", user_id=carol)
@@ -332,11 +328,7 @@ async def test_deactivating_a_user_also_ends_their_keys_connections(async_client
         socket.close.assert_awaited_once_with(code=4401)
         from sqlalchemy import select
 
-        left = await db_session.execute(
-            select(AuthEphemeralToken.token)
-            .where(AuthEphemeralToken.api_key_id == key.id)
-            .execution_options(populate_existing=True)
-        )
+        left = await db_session.execute(select(AuthEphemeralToken.token).where(AuthEphemeralToken.api_key_id == key.id))
         assert left.scalars().all() == []
     finally:
         if socket in ws_manager.active_connections:
@@ -345,7 +337,6 @@ async def test_deactivating_a_user_also_ends_their_keys_connections(async_client
 
 async def _key_with_socket(db, **fields):
     from backend.app.core.websocket import ws_manager
-    from backend.app.models.api_key import APIKey
 
     key = APIKey(name="kiosk", key_hash="h", key_prefix="bb_kiosk2", **fields)
     db.add(key)
@@ -369,7 +360,6 @@ async def _key_with_socket(db, **fields):
 async def test_disabling_a_key_ends_its_connections(async_client: AsyncClient, admin, db_session):
     """REST refuses it from then on; its dashboards kept the events of no printer
     and its token reconnected for an hour."""
-    from sqlalchemy import select
 
     from backend.app.core.websocket import ws_manager
 
@@ -379,11 +369,7 @@ async def test_disabling_a_key_ends_its_connections(async_client: AsyncClient, a
 
         assert response.status_code == 200, response.text
         socket.close.assert_awaited_once_with(code=4401)
-        left = await db_session.execute(
-            select(AuthEphemeralToken.token)
-            .where(AuthEphemeralToken.api_key_id == key)
-            .execution_options(populate_existing=True)
-        )
+        left = await db_session.execute(select(AuthEphemeralToken.token).where(AuthEphemeralToken.api_key_id == key))
         assert left.scalars().all() == []
     finally:
         if socket in ws_manager.active_connections:
@@ -406,9 +392,6 @@ async def test_a_scope_refresh_closes_the_connections_of_an_expired_key(async_cl
 
 
 async def _connect(principal: tuple, verify_results: list):
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock
-
     from fastapi import WebSocketDisconnect
 
     from backend.app.api.routes import websocket as ws_route
@@ -433,7 +416,6 @@ async def _connect(principal: tuple, verify_results: list):
 
 async def test_a_websocket_of_a_disabled_key_is_refused(async_client: AsyncClient, db_session):
     from backend.app.core.websocket import ws_manager
-    from backend.app.models.api_key import APIKey
 
     key = APIKey(name="off", key_hash="h", key_prefix="bb_off", enabled=False)
     db_session.add(key)
@@ -464,7 +446,6 @@ async def test_turning_authentication_on_drops_the_tokens_minted_while_it_was_of
 ):
     """Every tab mints one with auth off, naming nobody: it would reconnect the
     closed dashboard straight away (to the events of no printer)."""
-    from sqlalchemy import select
 
     expires = datetime.now(timezone.utc) + timedelta(hours=1)
     db_session.add_all(
@@ -497,8 +478,7 @@ async def test_a_restore_reads_the_restored_auth_setting_not_the_cached_one(
 
     db_path = tmp_path / "bambuddy.db"
     with sqlite3.connect(db_path) as db:
-        db.execute("CREATE TABLE backup_marker (id INTEGER PRIMARY KEY)")
-    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+        create_legacy_backup_schema(db)
     monkeypatch.setattr(app_settings, "base_dir", tmp_path)
     monkeypatch.setattr(app_settings, "database_url", f"sqlite+aiosqlite:///{db_path}")
     zip_path, *_ = await create_backup_zip(output_path=tmp_path)
@@ -525,8 +505,6 @@ async def test_a_restore_reads_the_restored_auth_setting_not_the_cached_one(
 async def test_authentication_turned_on_while_a_websocket_joins_closes_it(async_client: AsyncClient):
     """Admitted with auth off, it joined after the anonymous sockets were closed:
     nothing checked it again, and it kept every printer."""
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock
 
     from fastapi import WebSocketDisconnect
 

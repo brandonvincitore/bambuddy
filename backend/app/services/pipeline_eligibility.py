@@ -6,27 +6,15 @@ displays the report; the user can ``Run anyway`` to proceed (lenient policy —
 the print may still fail at the printer, but Bambuddy isn't going to refuse
 the click).
 
-Issue kinds (pinned for tests + i18n keys):
-  - printer_not_set         — pipeline has no target_printer_id
-  - printer_not_found       — target_printer_id points at a deleted/missing row
-  - printer_disabled        — Printer.is_active is False (#1476)
-  - printer_offline         — MQTT not connected
-  - filament_type_mismatch  — AMS slot loaded with wrong filament type
-  - filament_color_mismatch — type matches, colour differs
-  - ams_slot_missing        — pipeline expects N filament slots but AMS exposes fewer
-  - filament_unverified     — pipeline filament preset is a non-local tier we
-                              can't statically read (cloud / orca_cloud / standard);
-                              the run will proceed, but the operator should
-                              double-check
-
-The matcher is a pure-ish function over (pipeline, printer row, live AMS state,
-local-preset dict) so unit tests can drive it with fixtures without spinning up
-MQTT. The route handler is the only place that talks to ``printer_manager``.
+See ``IssueKind`` for the issue names shared with tests and frontend i18n.
+The matcher takes live printer state from its caller and queries the supplied
+database session for local presets.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -220,7 +208,7 @@ async def check_pipeline_eligibility(
     pipeline: SlicerPipeline,
     printer_raw_status: dict | None = None,
     *,
-    status_lookup: object = None,
+    status_lookup: Callable[[int], dict | None] | None = None,
 ) -> EligibilityReport:
     """Build the eligibility report.
 
@@ -237,7 +225,6 @@ async def check_pipeline_eligibility(
     # ``target_printer_id is not None`` as the source of truth for the
     # specific-printer path until the editor exposes target_kind explicitly.
     if pipeline.target_printer_id is not None or pipeline.target_kind == "specific_printer":
-        # Specific-printer branch (PR B parity).
         if pipeline.target_printer_id is None:
             return EligibilityReport(
                 ok=False,
@@ -271,7 +258,6 @@ async def check_pipeline_eligibility(
             issues=issues,
         )
 
-    # Class-targeting branch (PR C).
     if not pipeline.target_model_class:
         return EligibilityReport(
             ok=False,
@@ -309,31 +295,17 @@ async def check_pipeline_eligibility(
         )
 
     reports: list[PerPrinterReport] = []
-    if status_lookup is None:
-        # Treat all printers as offline when no lookup was provided — keeps
-        # the matcher pure-ish for unit tests.
-        for printer in candidates:
-            ok, issues = await _check_one_printer(db, pipeline, printer, None)
-            reports.append(
-                PerPrinterReport(
-                    printer_id=printer.id,
-                    printer_name=printer.name,
-                    ok=ok,
-                    issues=issues,
-                )
+    for printer in candidates:
+        raw = status_lookup(printer.id) if status_lookup is not None else None
+        ok, issues = await _check_one_printer(db, pipeline, printer, raw)
+        reports.append(
+            PerPrinterReport(
+                printer_id=printer.id,
+                printer_name=printer.name,
+                ok=ok,
+                issues=issues,
             )
-    else:
-        for printer in candidates:
-            raw = status_lookup(printer.id)
-            ok, issues = await _check_one_printer(db, pipeline, printer, raw)
-            reports.append(
-                PerPrinterReport(
-                    printer_id=printer.id,
-                    printer_name=printer.name,
-                    ok=ok,
-                    issues=issues,
-                )
-            )
+        )
 
     any_ok = any(r.ok for r in reports)
     return EligibilityReport(

@@ -54,13 +54,7 @@ TABLE_AMS3H = _TABLE.format(
 )
 
 
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    from backend.app.core import database as database_module, db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
+pytestmark = pytest.mark.usefixtures("force_sqlite_dialect")
 
 
 async def _insert(conn, ams_id: int, tray_id: int, spool: int) -> None:
@@ -101,7 +95,6 @@ async def _table(conn, ddl: str) -> None:
     await conn.execute(text("CREATE INDEX ix_slot_assignment_spool ON spoolman_slot_assignments (spoolman_spool_id)"))
 
 
-@pytest.mark.asyncio
 async def test_upstreams_table_takes_the_ams3h_and_keeps_its_rows():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
@@ -121,7 +114,6 @@ async def test_upstreams_table_takes_the_ams3h_and_keeps_its_rows():
     await engine.dispose()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("ddl", [TABLE_WIDENED_REBUILT, TABLE_WIDENED_IN_PLACE])
 async def test_a_table_an_earlier_build_widened_is_narrowed_to_real_slots(ddl):
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
@@ -139,7 +131,6 @@ async def test_a_table_an_earlier_build_widened_is_narrowed_to_real_slots(ddl):
     await engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_the_ams3h_table_takes_the_ams3p_and_keeps_its_rows():
     """An install upgraded for the H3C refused the P3C's unit 33 (#3737)."""
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
@@ -159,7 +150,6 @@ async def test_the_ams3h_table_takes_the_ams3p_and_keeps_its_rows():
     await engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_a_final_table_is_left_alone():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:

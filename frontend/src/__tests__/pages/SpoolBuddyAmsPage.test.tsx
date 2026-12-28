@@ -1,25 +1,6 @@
-/**
- * Tests for SpoolBuddyAmsPage Phase 13 changes — full component-render integration.
- *
- * Renders the actual SpoolBuddyAmsPage with mocks and asserts on the new wiring
- * introduced by Phase 13:
- * - P13-1d:  SlotActionPicker shows Local-Assign action on empty slots (local mode)
- * - P13-4:   AssignSpoolModal receives spoolmanEnabled prop from parent
- * - #3093:   AssignSpoolModal is opened with autoFocusSearch=false (kiosk keyboard)
- * - P13-5:   unlinkSpoolMutation invalidates all 5 dependent query keys
- * - P13-6a:  spoolmanSlotAssignmentsAll + spoolmanInventorySpoolsCache queries fire when spoolmanEnabled
- * - P13-6b:  Slot-assigned-only Spoolman spool produces a fill bar
- * - P13-6c:  SlotActionPicker hides Link button when slot has SpoolmanSlotAssignment
- *
- * SpoolSlot tiles are selected through a language-independent test id. Buttons
- * inside the SlotActionPicker are addressed by their visible text (translated
- * via the mocked react-i18next; t-fallback returns the second arg).
- */
-
+// Render the actual AMS page and slot picker. Stub the dialogs they launch.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, waitFor, fireEvent } from '@testing-library/react';
-import React from 'react';
-import { render } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, Outlet } from 'react-router-dom';
 import { ToastProvider } from '../../contexts/ToastContext';
@@ -107,8 +88,6 @@ const baseOutletContext = {
     unknownTrayUuid: null,
     deviceOnline: true,
     deviceId: 'dev-1',
-    remainingWeight: null,
-    netWeight: null,
   },
   setAlert: vi.fn(),
   displayBrightness: 100,
@@ -119,11 +98,12 @@ const baseOutletContext = {
 
 let lastQueryClient: QueryClient | null = null;
 
-function renderPage() {
+function renderPage(assignments?: unknown) {
   function Wrapper() {
     return <Outlet context={baseOutletContext} />;
   }
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  if (assignments !== undefined) qc.setQueryData(['spool-assignments', 1], assignments);
   lastQueryClient = qc;
   return render(
     <ToastProvider>
@@ -140,17 +120,7 @@ function renderPage() {
   );
 }
 
-/**
- * Returns a printer status payload with one regular AMS containing four trays.
- * Each tray's content is overridable via the per-slot opts arg so individual
- * tests can shape exactly the state they need.
- */
-function buildPrinterStatus(opts: {
-  slot0?: Partial<Record<string, unknown>>;
-  slot1?: Partial<Record<string, unknown>>;
-  slot2?: Partial<Record<string, unknown>>;
-  slot3?: Partial<Record<string, unknown>>;
-} = {}) {
+function buildPrinterStatus() {
   const empty = { tray_type: '' };
   const blDefault = {
     tray_type: 'PLA',
@@ -168,10 +138,10 @@ function buildPrinterStatus(opts: {
     ams: [{
       id: 0, humidity: 30, temp: 25,
       tray: [
-        { id: 0, ...blDefault, ...(opts.slot0 ?? {}) },
-        { id: 1, ...empty, ...(opts.slot1 ?? {}) },
-        { id: 2, ...empty, ...(opts.slot2 ?? {}) },
-        { id: 3, ...empty, ...(opts.slot3 ?? {}) },
+        { id: 0, ...blDefault },
+        { id: 1, ...empty },
+        { id: 2, ...empty },
+        { id: 3, ...empty },
       ],
     }],
     vt_tray: [],
@@ -199,16 +169,15 @@ async function findAmsSlot(slotNumber: number): Promise<HTMLElement> {
   return slots[slotNumber - 1];
 }
 
-describe('SpoolBuddyAmsPage Phase 13', () => {
-  beforeEach(() => {
-    assignSpoolModalCalls.length = 0;
-    Object.keys(apiCallCounts).forEach(k => delete apiCallCounts[k]);
-    setupDefaultApiResponses();
-    spoolmanStatusValue = { enabled: false, connected: false };
-    vi.clearAllMocks();
-    mockShowToast.mockClear();
-  });
+beforeEach(() => {
+  assignSpoolModalCalls.length = 0;
+  Object.keys(apiCallCounts).forEach(k => delete apiCallCounts[k]);
+  setupDefaultApiResponses();
+  spoolmanStatusValue = { enabled: false, connected: false };
+  vi.clearAllMocks();
+});
 
+describe('SpoolBuddyAmsPage Phase 13', () => {
   describe('fill levels by inventory mode (#3430)', () => {
     // Slot 1 (tray 0) reports 80 %; a built-in row for it says 10 % is left.
     async function slotOneWidths() {
@@ -232,65 +201,17 @@ describe('SpoolBuddyAmsPage Phase 13', () => {
     });
   });
 
-  describe('P13-4 — AssignSpoolModal receives spoolmanEnabled prop', () => {
-    it('passes spoolmanEnabled=false in local mode', async () => {
-      spoolmanStatusValue = { enabled: false, connected: false };
-      renderPage();
+  it('opens the local assignment dialog for an empty slot with search autofocus disabled (#3093)', async () => {
+    renderPage();
 
-      // Use an empty slot (Slot 2 = tray_id 1) so the Phase-14 BL-detection
-      // gate doesn't suppress the Assign-Spool action. Slot 1 carries
-      // blDefault with a non-zero tray_uuid in buildPrinterStatus, which
-      // is correctly recognized as BL-RFID and offers Configure only.
-      const slot2 = await findAmsSlot(2);
-      fireEvent.click(slot2);
+    fireEvent.click(await findAmsSlot(2));
+    fireEvent.click(await screen.findByText('Track a spool from your inventory'));
 
-      // SlotActionPicker opens; click the Assign-Spool action ("Track a spool from your inventory")
-      const assignAction = await screen.findByText('Track a spool from your inventory');
-      fireEvent.click(assignAction);
-
-      await waitFor(() => {
-        expect(assignSpoolModalCalls.length).toBeGreaterThan(0);
+    await waitFor(() => {
+      expect(assignSpoolModalCalls.at(-1)).toMatchObject({
+        spoolmanEnabled: false,
+        autoFocusSearch: false,
       });
-      const lastCall = assignSpoolModalCalls[assignSpoolModalCalls.length - 1];
-      expect(lastCall.spoolmanEnabled).toBe(false);
-    });
-
-    it('opens the dialog without focusing its search box (#3093)', async () => {
-      // The kiosk's on-screen keyboard opens on any focus, so the search box
-      // must not take it on open, whatever pointer the panel reports.
-      spoolmanStatusValue = { enabled: false, connected: false };
-      renderPage();
-
-      fireEvent.click(await findAmsSlot(2));
-      fireEvent.click(await screen.findByText('Track a spool from your inventory'));
-
-      await waitFor(() => {
-        expect(assignSpoolModalCalls.length).toBeGreaterThan(0);
-      });
-      expect(assignSpoolModalCalls[assignSpoolModalCalls.length - 1].autoFocusSearch).toBe(false);
-    });
-
-    it('passes spoolmanEnabled=true in spoolman mode', async () => {
-      spoolmanStatusValue = { enabled: true, connected: true };
-      renderPage();
-
-      // In Spoolman mode the Local-Assign action is gated off (Z.704 of
-      // SpoolBuddyAmsPage.tsx: `!spoolmanEnabled && (assignment ? ...)`).
-      // So we trigger the modal indirectly by ensuring the prop threads
-      // correctly when the modal does open via the link path. Since the
-      // local-assign action is unreachable in Spoolman mode by design, the
-      // most reliable assertion is to verify the picker renders at all and
-      // that the test environment matches Spoolman mode — the prop wiring
-      // itself is validated by the asymmetry: previously prop=undefined led
-      // to the modal showing both inventories. With the fix, in spoolman
-      // mode the prop is true (we'd see no local-list rendered if any
-      // assign-modal opened — which it can't from this picker in this mode).
-      const slot1 = await findAmsSlot(1);
-      fireEvent.click(slot1);
-      // The picker opens with the Configure button (always visible)
-      await screen.findByText('Set filament preset, K-profile, and color');
-      // No Local-Assign action in Spoolman mode (the gate is `!spoolmanEnabled`)
-      expect(screen.queryByText('Track a spool from your inventory')).not.toBeInTheDocument();
     });
   });
 
@@ -405,66 +326,12 @@ describe('SpoolBuddyAmsPage Phase 13', () => {
 
       // Link button SHOULD appear in this case
       await screen.findByText('Link a Spoolman spool to this slot');
+      expect(screen.queryByText('Track a spool from your inventory')).not.toBeInTheDocument();
     });
   });
 });
 
-/**
- * P13-T-FE-1d — Empty slot shows Local-Assign action in local mode.
- *
- * Pre-Phase-13 the SlotActionPicker had `slotActionPicker?.tray && (assign...)`
- * which omitted the Assign action for empty slots. Maintainer wanted assign on
- * empty slots too. Verified by clicking an empty slot and asserting the
- * "Track a spool from your inventory" action is reachable.
- */
-describe('SpoolBuddyAmsPage P13-1d — Empty slot Local-Assign in local mode', () => {
-  beforeEach(() => {
-    assignSpoolModalCalls.length = 0;
-    Object.keys(apiCallCounts).forEach(k => delete apiCallCounts[k]);
-    setupDefaultApiResponses();
-    spoolmanStatusValue = { enabled: false, connected: false };
-    vi.clearAllMocks();
-    mockShowToast.mockClear();
-  });
-
-  it('shows Local-Assign action when clicking an empty slot in local mode', async () => {
-    spoolmanStatusValue = { enabled: false, connected: false };
-    renderPage();
-
-    // Slot 2 (tray_id=1) is empty by default in buildPrinterStatus()
-    const emptySlot = await findAmsSlot(2);
-    fireEvent.click(emptySlot);
-
-    // The Assign-Spool action must be visible in the picker
-    await screen.findByText('Track a spool from your inventory');
-  });
-});
-
-/**
- * Phase 14 — SlotActionPicker BL-detection symmetry in local mode.
- *
- * The Spoolman branch of SlotActionPicker (Z.775+) already suppresses the
- * Link-button when the slot is owned (hasSpoolmanAssignment). The local
- * branch had no equivalent — clicking a BL-RFID slot in local-Inventory
- * mode showed an "Assign Spool" action (or, with manual assignment,
- * "Unassign"), both of which would be undone by the printer's next
- * RFID re-read.
- *
- * Phase 14 wraps the local branch in an IIFE that returns null on
- * isBambuLabSpool(slotActionPicker?.tray) — neither Assign nor Unassign
- * is offered. The Configure action stays visible in all cases (it sets
- * filament preset / K-profile, which IS legitimate even on RFID slots).
- */
-describe('SpoolBuddyAmsPage Phase 14 — SlotActionPicker BL-detection in local mode', () => {
-  beforeEach(() => {
-    assignSpoolModalCalls.length = 0;
-    Object.keys(apiCallCounts).forEach(k => delete apiCallCounts[k]);
-    setupDefaultApiResponses();
-    spoolmanStatusValue = { enabled: false, connected: false };
-    vi.clearAllMocks();
-    mockShowToast.mockClear();
-  });
-
+describe('SpoolBuddyAmsPage slot behavior', () => {
   it('hides Assign and Unassign actions when clicking a BL-RFID slot in local mode', async () => {
     spoolmanStatusValue = { enabled: false, connected: false };
     // Slot 0 is BL-RFID by default (buildPrinterStatus blDefault has 32-hex tray_uuid)
@@ -481,17 +348,93 @@ describe('SpoolBuddyAmsPage Phase 14 — SlotActionPicker BL-detection in local 
     expect(screen.queryByText('Remove inventory spool from this slot')).toBeNull();
   });
 
-  it('still shows Assign action on a non-BL empty slot (P13-1d regression)', async () => {
-    spoolmanStatusValue = { enabled: false, connected: false };
-    renderPage();
+  describe('external inputs', () => {
+    function externalCard(label: string) {
+      return screen.getByText(label).closest('div.cursor-pointer');
+    }
 
-    // Slot 2 (tray_id=1) is empty (tray_type=''), which means the SlotActionPicker
-    // sees tray=null per handleAmsSlotClick. isBambuLabSpool(null) returns false,
-    // so the Assign action must still appear.
-    const emptySlot = await findAmsSlot(2);
-    fireEvent.click(emptySlot);
+    it.each([
+      { nozzleCount: 1, labels: ['Ext'] },
+      { nozzleCount: 2, labels: ['Ext-L', 'Ext-R'] },
+    ])('clears the active external input on idle with $nozzleCount nozzle(s)', async ({ nozzleCount, labels }) => {
+      apiResponses.getPrinter = { id: 1, serial_number: 'SN1', nozzle_count: nozzleCount };
+      const trays = labels.map((_, index) => ({ id: 254 + index, tray_type: 'PLA', remain: -1 }));
+      const status = { ...buildPrinterStatus(), vt_tray: trays, tray_now: 254, active_extruder: 0 };
+      apiResponses.getPrinterStatus = status;
+      renderPage();
 
-    await screen.findByText('Track a spool from your inventory');
+      // Updates arrive through the same status query the page observes.
+      async function updateStatus(update: Partial<typeof status>) {
+        await act(async () => {
+          lastQueryClient!.setQueryData(['printerStatus', 1], { ...status, ...update });
+        });
+      }
+
+      const right = labels.at(-1)!;
+      await waitFor(() => expect(externalCard(right)).toHaveClass('ring-bambu-green'));
+      if (nozzleCount === 2) {
+        expect(externalCard('Ext-L')).not.toHaveClass('ring-bambu-green');
+        await updateStatus({ active_extruder: 1 });
+        await waitFor(() => expect(externalCard('Ext-L')).toHaveClass('ring-bambu-green'));
+        expect(externalCard('Ext-R')).not.toHaveClass('ring-bambu-green');
+      }
+
+      await updateStatus({ tray_now: 0 });
+      await waitFor(() => expect(screen.getAllByTestId('ams-slot')[0]).toHaveAttribute('aria-pressed', 'true'));
+      for (const label of labels) expect(externalCard(label)).not.toHaveClass('ring-bambu-green');
+
+      await updateStatus({ tray_now: 254 });
+      await waitFor(() => expect(externalCard(right)).toHaveClass('ring-bambu-green'));
+
+      await updateStatus({ tray_now: 255 });
+      await waitFor(() => {
+        for (const label of labels) expect(externalCard(label)).not.toHaveClass('ring-bambu-green');
+      });
+
+      await updateStatus({
+        tray_now: undefined,
+        vt_tray: trays.map((tray) => ({ ...tray, tray_type: 'PETG' })),
+      });
+      await waitFor(() => expect(externalCard(right)).toHaveTextContent('PETG'));
+      for (const label of labels) expect(externalCard(label)).not.toHaveClass('ring-bambu-green');
+    });
+
+    it.each([
+      { remain: -1, used: null, rfid: false, expected: undefined },
+      { remain: null, used: null, rfid: false, expected: undefined },
+      { remain: 0, used: null, rfid: false, expected: '0%' },
+      { remain: 50, used: null, rfid: false, expected: '50%' },
+      { remain: -1, used: 200, rfid: false, expected: '80%' },
+      { remain: 50, used: 1000, rfid: false, expected: '0%' },
+      { remain: 50, used: 1000, rfid: true, expected: '50%' },
+    ])('renders external fill $expected for remain=$remain, used=$used, RFID=$rfid', async ({ remain, used, rfid, expected }) => {
+      apiResponses.getPrinterStatus = {
+        ...buildPrinterStatus(),
+        vt_tray: [{ id: 254, tray_type: 'PETG', remain, tray_uuid: rfid ? '11223344556677880011223344556677' : null }],
+      };
+      apiResponses.getAssignments = used === null ? [] : [
+        { printer_id: 1, ams_id: 255, tray_id: 0, spool: { label_weight: 1000, weight_used: used } },
+      ];
+      renderPage(apiResponses.getAssignments);
+
+      expect(await screen.findByText('Ext')).toBeInTheDocument();
+      expect(externalCard('Ext')?.querySelector<HTMLElement>('[style*="height"]')?.style.height).toBe(expected);
+    });
+
+    it('uses a slot-only Spoolman assignment before reported external fill', async () => {
+      spoolmanStatusValue = { enabled: true, connected: true };
+      apiResponses.getPrinterStatus = {
+        ...buildPrinterStatus(),
+        vt_tray: [{ id: 254, tray_type: 'PETG', remain: 50 }],
+      };
+      apiResponses.getSpoolmanSlotAssignments = [{ printer_id: 1, ams_id: 255, tray_id: 0, spoolman_spool_id: 42 }];
+      apiResponses.getSpoolmanInventorySpools = [{ id: 42, label_weight: 1000, weight_used: 250 }];
+      renderPage();
+
+      await waitFor(() => {
+        expect(externalCard('Ext')?.querySelector<HTMLElement>('[style*="height"]')?.style.height).toBe('75%');
+      });
+    });
   });
 
   describe('the H3C (AMS 3H unit 32, per-hotend external inputs)', () => {

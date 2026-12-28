@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronRight, Play, Copy, Loader2, ExternalLink, AlertCircle, CheckCircle } from 'lucide-react';
 import { Card, CardContent } from './Card';
 import { Button } from './Button';
+import { copyTextToClipboard } from '../utils/clipboard';
 
 interface OpenAPISchema {
   paths: Record<string, Record<string, EndpointSpec>>;
@@ -23,7 +24,6 @@ interface EndpointSpec {
       };
     };
   };
-  responses?: Record<string, ResponseSpec>;
 }
 
 interface ParameterSpec {
@@ -53,19 +53,9 @@ interface SchemaSpec {
   example?: unknown;
 }
 
-interface ResponseSpec {
-  description?: string;
-  content?: {
-    'application/json'?: {
-      schema?: SchemaSpec;
-    };
-  };
-}
-
 interface APIResponse {
   status: number;
   statusText: string;
-  headers: Record<string, string>;
   body: unknown;
   duration: number;
 }
@@ -151,7 +141,6 @@ function EndpointItem({ path, method, spec, schema, apiKey }: EndpointItemProps)
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  // Initialize params with defaults
   useEffect(() => {
     if (expanded && spec.parameters) {
       const defaults: Record<string, string> = {};
@@ -164,7 +153,6 @@ function EndpointItem({ path, method, spec, schema, apiKey }: EndpointItemProps)
     }
   }, [expanded, spec.parameters]);
 
-  // Initialize body with example
   useEffect(() => {
     if (expanded && spec.requestBody?.content?.['application/json']?.schema && !bodyText) {
       const bodySchema = spec.requestBody.content['application/json'].schema;
@@ -173,7 +161,6 @@ function EndpointItem({ path, method, spec, schema, apiKey }: EndpointItemProps)
     }
   }, [expanded, spec.requestBody, schema, bodyText]);
 
-  // Check for missing required parameters
   const getMissingParams = () => {
     const missing: string[] = [];
     for (const param of spec.parameters || []) {
@@ -194,7 +181,6 @@ function EndpointItem({ path, method, spec, schema, apiKey }: EndpointItemProps)
       setResponse({
         status: 0,
         statusText: t('apiBrowser.validationError'),
-        headers: {},
         body: t('apiBrowser.missingRequiredParams', { params: missingParams.join(', ') }),
         duration: 0,
       });
@@ -205,7 +191,6 @@ function EndpointItem({ path, method, spec, schema, apiKey }: EndpointItemProps)
     setResponse(null);
 
     try {
-      // Build URL with path and query params
       let url = path;
       const queryParams = new URLSearchParams();
 
@@ -245,11 +230,6 @@ function EndpointItem({ path, method, spec, schema, apiKey }: EndpointItemProps)
       const res = await fetch(fullUrl, options);
       const duration = Math.round(performance.now() - startTime);
 
-      const responseHeaders: Record<string, string> = {};
-      res.headers.forEach((value, key) => {
-        responseHeaders[key] = value;
-      });
-
       let body: unknown;
       const contentType = res.headers.get('content-type');
       if (contentType?.includes('application/json')) {
@@ -261,7 +241,6 @@ function EndpointItem({ path, method, spec, schema, apiKey }: EndpointItemProps)
       setResponse({
         status: res.status,
         statusText: res.statusText,
-        headers: responseHeaders,
         body,
         duration,
       });
@@ -269,7 +248,6 @@ function EndpointItem({ path, method, spec, schema, apiKey }: EndpointItemProps)
       setResponse({
         status: 0,
         statusText: t('apiBrowser.networkError'),
-        headers: {},
         body: err instanceof Error ? err.message : t('common.unknownError'),
         duration: 0,
       });
@@ -279,33 +257,62 @@ function EndpointItem({ path, method, spec, schema, apiKey }: EndpointItemProps)
   };
 
   const copyResponse = async () => {
-    if (response) {
-      const text = typeof response.body === 'string'
-        ? response.body
-        : JSON.stringify(response.body, null, 2);
-      try {
-        await navigator.clipboard.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-      } catch {
-        // Fallback for non-HTTPS
-        const textArea = document.createElement('textarea');
-        textArea.value = text;
-        textArea.style.position = 'fixed';
-        textArea.style.left = '-999999px';
-        document.body.appendChild(textArea);
-        textArea.select();
-        document.execCommand('copy');
-        document.body.removeChild(textArea);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-      }
+    if (!response) return;
+    const text = typeof response.body === 'string'
+      ? response.body
+      : JSON.stringify(response.body, null, 2);
+    if (await copyTextToClipboard(text)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
     }
   };
 
-  const pathParams = (spec.parameters || []).filter(p => p.in === 'path');
-  const queryParamsSpec = (spec.parameters || []).filter(p => p.in === 'query');
   const hasBody = ['post', 'put', 'patch'].includes(method) && spec.requestBody;
+
+  const renderParameterGroup = (kind: 'path' | 'query', title: string) => {
+    const group = (spec.parameters || []).filter(param => param.in === kind);
+    if (group.length === 0) return null;
+    return (
+      <div className="space-y-2">
+        <h4 className="text-sm font-medium text-white">{title}</h4>
+        <div className="space-y-2">
+          {group.map(param => {
+            const value = params[param.name] || '';
+            const onChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+              setParams(p => ({ ...p, [param.name]: e.target.value }));
+            return (
+              <div key={param.name} className="flex items-center gap-2">
+                <label className="text-sm text-bambu-gray w-32 flex-shrink-0">
+                  {param.name}
+                  {param.required && <span className="text-red-700 dark:text-red-400 ml-1">*</span>}
+                </label>
+                {kind === 'query' && param.schema?.enum ? (
+                  <select
+                    value={value}
+                    onChange={onChange}
+                    className="flex-1 px-2 py-1 bg-bambu-dark border border-bambu-dark-tertiary rounded text-white text-sm focus:border-bambu-green focus:outline-none"
+                  >
+                    <option value="">{t('apiBrowser.selectOption')}</option>
+                    {param.schema.enum.map(opt => (
+                      <option key={opt} value={opt}>{opt}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={value}
+                    onChange={onChange}
+                    placeholder={param.description || param.schema?.type || t('apiBrowser.placeholders.value')}
+                    className="flex-1 px-2 py-1 bg-bambu-dark border border-bambu-dark-tertiary rounded text-white text-sm font-mono focus:border-bambu-green focus:outline-none"
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="border border-bambu-dark-tertiary rounded-lg overflow-hidden">
@@ -333,68 +340,9 @@ function EndpointItem({ path, method, spec, schema, apiKey }: EndpointItemProps)
             <p className="text-sm text-bambu-gray">{spec.description}</p>
           )}
 
-          {/* Path Parameters */}
-          {pathParams.length > 0 && (
-            <div className="space-y-2">
-              <h4 className="text-sm font-medium text-white">{t('apiBrowser.pathParameters')}</h4>
-              <div className="space-y-2">
-                {pathParams.map(param => (
-                  <div key={param.name} className="flex items-center gap-2">
-                    <label className="text-sm text-bambu-gray w-32 flex-shrink-0">
-                      {param.name}
-                      {param.required && <span className="text-red-700 dark:text-red-400 ml-1">*</span>}
-                    </label>
-                    <input
-                      type="text"
-                      value={params[param.name] || ''}
-                      onChange={(e) => setParams(p => ({ ...p, [param.name]: e.target.value }))}
-                      placeholder={param.description || param.schema?.type || t('apiBrowser.placeholders.value')}
-                      className="flex-1 px-2 py-1 bg-bambu-dark border border-bambu-dark-tertiary rounded text-white text-sm font-mono focus:border-bambu-green focus:outline-none"
-                    />
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          {renderParameterGroup('path', t('apiBrowser.pathParameters'))}
+          {renderParameterGroup('query', t('apiBrowser.queryParameters'))}
 
-          {/* Query Parameters */}
-          {queryParamsSpec.length > 0 && (
-            <div className="space-y-2">
-              <h4 className="text-sm font-medium text-white">{t('apiBrowser.queryParameters')}</h4>
-              <div className="space-y-2">
-                {queryParamsSpec.map(param => (
-                  <div key={param.name} className="flex items-center gap-2">
-                    <label className="text-sm text-bambu-gray w-32 flex-shrink-0">
-                      {param.name}
-                      {param.required && <span className="text-red-700 dark:text-red-400 ml-1">*</span>}
-                    </label>
-                    {param.schema?.enum ? (
-                      <select
-                        value={params[param.name] || ''}
-                        onChange={(e) => setParams(p => ({ ...p, [param.name]: e.target.value }))}
-                        className="flex-1 px-2 py-1 bg-bambu-dark border border-bambu-dark-tertiary rounded text-white text-sm focus:border-bambu-green focus:outline-none"
-                      >
-                        <option value="">{t('apiBrowser.selectOption')}</option>
-                        {param.schema.enum.map(opt => (
-                          <option key={opt} value={opt}>{opt}</option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        type="text"
-                        value={params[param.name] || ''}
-                        onChange={(e) => setParams(p => ({ ...p, [param.name]: e.target.value }))}
-                        placeholder={param.description || param.schema?.type || t('apiBrowser.placeholders.value')}
-                        className="flex-1 px-2 py-1 bg-bambu-dark border border-bambu-dark-tertiary rounded text-white text-sm font-mono focus:border-bambu-green focus:outline-none"
-                      />
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Request Body */}
           {hasBody && (
             <div className="space-y-2">
               <h4 className="text-sm font-medium text-white">{t('apiBrowser.requestBody')}</h4>
@@ -408,7 +356,6 @@ function EndpointItem({ path, method, spec, schema, apiKey }: EndpointItemProps)
             </div>
           )}
 
-          {/* Execute Button */}
           <div className="flex items-center gap-2">
             <Button onClick={executeRequest} disabled={loading}>
               {loading ? (
@@ -426,7 +373,6 @@ function EndpointItem({ path, method, spec, schema, apiKey }: EndpointItemProps)
             )}
           </div>
 
-          {/* Response */}
           {response && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -519,7 +465,6 @@ export function APIBrowser({ apiKey = '' }: APIBrowserProps) {
     );
   }
 
-  // Group endpoints by tag
   const endpointsByTag: Record<string, Array<{ path: string; method: string; spec: EndpointSpec }>> = {};
 
   for (const [path, methods] of Object.entries(schema.paths)) {
@@ -536,7 +481,6 @@ export function APIBrowser({ apiKey = '' }: APIBrowserProps) {
     }
   }
 
-  // Filter endpoints based on search
   const filteredTags = Object.entries(endpointsByTag)
     .map(([tag, endpoints]) => {
       if (!searchQuery) return { tag, endpoints };
@@ -578,7 +522,6 @@ export function APIBrowser({ apiKey = '' }: APIBrowserProps) {
 
   return (
     <div className="space-y-4">
-      {/* Header */}
       <div className="flex items-center justify-between gap-4">
         <div className="flex-1">
           <input
@@ -608,7 +551,6 @@ export function APIBrowser({ apiKey = '' }: APIBrowserProps) {
         </div>
       </div>
 
-      {/* Endpoint count */}
       <p className="text-sm text-bambu-gray">
         {t('apiBrowser.endpointCount', {
           endpoints: filteredTags.reduce((acc, group) => acc + group.endpoints.length, 0),
@@ -616,7 +558,6 @@ export function APIBrowser({ apiKey = '' }: APIBrowserProps) {
         })}
       </p>
 
-      {/* Endpoints by Tag */}
       <div className="space-y-3">
         {filteredTags.map(({ tag, endpoints }) => (
           <Card key={tag}>

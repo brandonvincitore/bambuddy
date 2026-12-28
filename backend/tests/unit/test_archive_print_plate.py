@@ -52,7 +52,6 @@ def parsed_plates(monkeypatch):
     return seen
 
 
-@pytest.mark.asyncio
 async def test_plate_from_the_gcode_path_is_stored(db_session, dirs, printer_id):
     source = _three_mf(dirs / "multi.3mf", [1, 2, 3])
 
@@ -63,7 +62,6 @@ async def test_plate_from_the_gcode_path_is_stored(db_session, dirs, printer_id)
     assert archive.plate_id == 3
 
 
-@pytest.mark.asyncio
 async def test_a_plate_the_file_does_not_have_is_not_stored(db_session, dirs, printer_id):
     source = _three_mf(dirs / "x_plate_2.gcode.3mf", [1])
 
@@ -74,7 +72,6 @@ async def test_a_plate_the_file_does_not_have_is_not_stored(db_session, dirs, pr
     assert archive.plate_id is None
 
 
-@pytest.mark.asyncio
 async def test_the_given_plate_wins_over_the_path(db_session, dirs, printer_id, parsed_plates):
     """The dispatcher knows the plate; the path can be stale (#1166)."""
     source = _three_mf(dirs / "multi.3mf", [1, 2, 3])
@@ -87,7 +84,6 @@ async def test_the_given_plate_wins_over_the_path(db_session, dirs, printer_id, 
     assert parsed_plates == [2]
 
 
-@pytest.mark.asyncio
 async def test_the_given_plate_is_parsed_when_the_path_names_none(db_session, dirs, printer_id, parsed_plates):
     source = _three_mf(dirs / "multi.3mf", [1, 2, 3])
 

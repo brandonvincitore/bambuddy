@@ -6,7 +6,10 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
-from backend.app.schemas.printer_ha_sensor import HADisplayEntity  # noqa: F401
+from backend.app.schemas.printer_ha_sensor import (
+    HADisplayEntity,  # noqa: F401
+    _validate_sensor_alert,
+)
 
 
 class LocationHASensorBase(BaseModel):
@@ -38,20 +41,7 @@ class LocationHASensorBase(BaseModel):
 
     @model_validator(mode="after")
     def validate_kind_matches_entity(self) -> "LocationHASensorBase":
-        domain = self.entity_id.split(".")[0]
-        expected = "binary" if domain == "binary_sensor" else "numeric"
-        if self.kind != expected:
-            raise ValueError(f"kind must be '{expected}' for a {domain} entity")
-
-        # Alert fields are per-kind: a threshold on a battery sensor and an
-        # on/off alert on a temperature reading are both configuration the
-        # poller would silently ignore, so reject them at the edge instead.
-        if self.kind == "binary" and (self.alert_above is not None or self.alert_below is not None):
-            raise ValueError("alert_above/alert_below only apply to numeric sensors")
-        if self.kind == "numeric" and self.alert_state is not None:
-            raise ValueError("alert_state only applies to binary sensors")
-        if self.alert_above is not None and self.alert_below is not None and self.alert_below >= self.alert_above:
-            raise ValueError("alert_below must be lower than alert_above")
+        _validate_sensor_alert(self.entity_id, self.kind, self.alert_state, self.alert_above, self.alert_below)
 
         # A notification with nothing to trigger on would never fire — that
         # reads as a broken feature, not as a no-op.

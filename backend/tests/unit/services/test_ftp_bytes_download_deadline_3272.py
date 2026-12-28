@@ -36,17 +36,14 @@ async def _deadline_for(**kwargs) -> float:
     return seen[0]
 
 
-@pytest.mark.asyncio
 async def test_unknown_size_keeps_default_deadline():
     assert await _deadline_for() == 300.0
 
 
-@pytest.mark.asyncio
 async def test_small_file_keeps_default_deadline():
     assert await _deadline_for(expected_size=2 * 1024 * 1024) == 300.0
 
 
-@pytest.mark.asyncio
 async def test_large_file_deadline_follows_size_without_ceiling():
     # The reporter's largest timelapse; at the floor rate it needs ~94 minutes.
     size = 143_788_322
@@ -55,12 +52,10 @@ async def test_large_file_deadline_follows_size_without_ceiling():
     assert deadline > bambu_ftp._DOWNLOAD_MAX_TIMEOUT
 
 
-@pytest.mark.asyncio
 async def test_explicit_longer_timeout_is_never_shortened():
     assert await _deadline_for(expected_size=1024, timeout=900.0) == 900.0
 
 
-@pytest.mark.asyncio
 async def test_cap_log_names_file_and_size(caplog):
     async def expire(aw, timeout):
         # Let the worker finish while the client is still patched, so no real

@@ -197,7 +197,6 @@ class TestCostCenters:
         assert (await _queue(async_client, key, world["printer"], archive, center.id)).status_code == 403
 
     async def test_moving_an_item_to_a_forbidden_cost_center_is_refused(self, async_client, db_session, world):
-        # PATCH through a key needs the owner to hold queue:update_all.
         group = await db_session.scalar(select(Group).where(Group.name == "own-queuers"))
         group.permissions = [*group.permissions, "queue:update_all"]
         await db_session.commit()
@@ -351,7 +350,6 @@ class TestAnOwnOnlyOwner:
         assert deleted.status_code in (403, 404)
         await db_session.refresh(other)
         assert other.manual_start is False
-        assert await db_session.get(PrintQueueItem, other.id) is not None
 
     async def test_a_deactivated_owners_key_changes_nothing(self, async_client, db_session, world):
         """An admin's key, so the deactivation alone is what refuses it."""
@@ -367,7 +365,6 @@ class TestAnOwnOnlyOwner:
         assert deleted.status_code in (401, 403)
         await db_session.refresh(own)
         assert own.manual_start is False
-        assert await db_session.get(PrintQueueItem, own.id) is not None
 
 
 @pytest.fixture

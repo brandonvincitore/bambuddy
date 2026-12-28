@@ -58,8 +58,6 @@ beforeEach(() => {
   server.use(
     http.get('/api/v1/printers/', () => HttpResponse.json([printer])),
     http.get('/api/v1/printers/:id/status', () => HttpResponse.json(status)),
-    http.get('/api/v1/settings/ui-preferences', () => HttpResponse.json({})),
-    http.get('/api/v1/queue/', () => HttpResponse.json([])),
   );
 });
 
@@ -117,13 +115,6 @@ describe('Cam Wall tile size', () => {
 });
 
 describe('Cam Wall tile controls (#3479)', () => {
-  it('gives the Printers page wall its tile controls', async () => {
-    store.set('printerPageView', 'camwall');
-    render(<PrintersPage />);
-
-    expect(await screen.findByRole('button', { name: 'Turn on chamber light' })).toBeInTheDocument();
-  });
-
   it('keeps the choice to always show them in this browser', async () => {
     store.set('printerPageView', 'camwall');
     const user = userEvent.setup();

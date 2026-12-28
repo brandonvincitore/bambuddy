@@ -16,9 +16,20 @@ from backend.app.services.model_providers.makerworld.errors import (
     MakerWorldUnavailableError,
     MakerWorldUrlError,
 )
-from backend.app.services.model_providers.makerworld.http import _MAX_3MF_BYTES, MAKERWORLD_API_BASE
+from backend.app.services.model_providers.makerworld.http import _MAX_3MF_BYTES
 from backend.app.services.model_providers.makerworld.service import MakerWorldService, set_shared_http_client
 from backend.app.services.model_providers.makerworld.url import parse_url
+
+
+def _make_service(*, auth_token: str | None = "tok-abc") -> MakerWorldService:
+    svc = MakerWorldService(client=MagicMock(spec=httpx.AsyncClient), auth_token=auth_token)
+    svc._client.get = AsyncMock()
+    return svc
+
+
+@pytest.fixture
+def service():
+    return _make_service(auth_token=None)
 
 
 class TestParseUrl:
@@ -59,27 +70,9 @@ class TestParseUrl:
             parse_url("")
 
 
-class TestApiBase:
-    """Sanity check on the module-level constant — changing it is a deploy-risk."""
-
-    def test_api_base_targets_bambulab_backend(self):
-        # ``api.bambulab.com`` is not Cloudflare-fronted; ``makerworld.com`` is
-        # and returns empty JSON to plain httpx. Regressing this constant
-        # silently breaks the whole integration.
-        assert MAKERWORLD_API_BASE == "https://api.bambulab.com/v1/design-service"
-
-
 class TestGetDesign:
     """Metadata endpoint happy-path + error mapping."""
 
-    @pytest.fixture
-    def service(self):
-        # Use a MagicMock for the client so each call can be individually stubbed
-        svc = MakerWorldService(client=MagicMock(spec=httpx.AsyncClient))
-        svc._client.get = AsyncMock()
-        return svc
-
-    @pytest.mark.asyncio
     async def test_returns_decoded_json(self, service):
         resp = MagicMock()
         resp.status_code = 200
@@ -89,7 +82,6 @@ class TestGetDesign:
         data = await service.get_design(1400373)
         assert data == {"id": 1400373, "title": "Benchy"}
 
-    @pytest.mark.asyncio
     async def test_hits_bambulab_api_base(self, service):
         resp = MagicMock()
         resp.status_code = 200
@@ -98,12 +90,11 @@ class TestGetDesign:
 
         await service.get_design(1)
         call = service._client.get.call_args
-        # First positional arg is the URL — must be on the api.bambulab.com
-        # backend, not the Cloudflare-fronted makerworld.com host.
+        # The Cloudflare-fronted makerworld.com host can return empty JSON to httpx.
+        # The request must use the production api.bambulab.com backend.
         url = call.args[0] if call.args else call.kwargs.get("url")
         assert url == "https://api.bambulab.com/v1/design-service/design/1"
 
-    @pytest.mark.asyncio
     async def test_sends_honest_bambuddy_user_agent(self, service):
         """The client identifies honestly as Bambuddy, not as Firefox.
 
@@ -144,7 +135,6 @@ class TestGetDesign:
         ):
             assert dead_header not in headers
 
-    @pytest.mark.asyncio
     async def test_maps_404_to_not_found(self, service):
         resp = MagicMock()
         resp.status_code = 404
@@ -153,7 +143,6 @@ class TestGetDesign:
         with pytest.raises(MakerWorldNotFoundError):
             await service.get_design(404)
 
-    @pytest.mark.asyncio
     async def test_maps_401_without_token_to_auth_error(self, service):
         """No token was sent, so a 401 means "sign-in required" — not "your
         sign-in expired", and nothing gets marked dead (there is nothing to
@@ -167,7 +156,6 @@ class TestGetDesign:
             await service.get_design(1)
         assert "Bambu Cloud" in str(exc_info.value)
 
-    @pytest.mark.asyncio
     async def test_401_with_token_reports_expired_and_hides_upstream_text(self):
         """Bambu answers a dead token with ``{"error": "Please login."}``. We used
         to forward that verbatim, which produced a "Please login." toast on a UI
@@ -199,7 +187,6 @@ class TestGetDesign:
         assert "Profiles" in message
         assert marked == [True], "a rejected token must be recorded as dead"
 
-    @pytest.mark.asyncio
     async def test_transient_401_with_token_does_not_invalidate(self):
         """A 401 WITHOUT Bambu's expiry signature (endpoint/edge noise) must fail
         the request but NOT durably sign the user out — otherwise one stray 401
@@ -225,7 +212,6 @@ class TestGetDesign:
 
         assert marked == [], "a benign 401 must not record the credential as dead"
 
-    @pytest.mark.asyncio
     async def test_maps_403_to_forbidden_with_upstream_reason(self, service):
         """403 is distinct from 401: auth was valid, MakerWorld refuses the
         specific resource (content-gated, region-locked, etc.). The upstream
@@ -242,7 +228,6 @@ class TestGetDesign:
             await service.get_design(1)
         assert "members" in str(exc_info.value)
 
-    @pytest.mark.asyncio
     async def test_maps_5xx_to_unavailable(self, service):
         resp = MagicMock()
         resp.status_code = 503
@@ -251,14 +236,12 @@ class TestGetDesign:
         with pytest.raises(MakerWorldUnavailableError):
             await service.get_design(1)
 
-    @pytest.mark.asyncio
     async def test_maps_timeout_to_unavailable(self, service):
         service._client.get.side_effect = httpx.TimeoutException("tooo slow")
 
         with pytest.raises(MakerWorldUnavailableError):
             await service.get_design(1)
 
-    @pytest.mark.asyncio
     async def test_rejects_non_dict_json(self, service):
         resp = MagicMock()
         resp.status_code = 200
@@ -275,11 +258,6 @@ class TestResolve:
     merge lives here (not in the route) so every future provider gets it from
     its own ``resolve`` implementation."""
 
-    @pytest.fixture
-    def service(self):
-        return MakerWorldService(client=MagicMock(spec=httpx.AsyncClient))
-
-    @pytest.mark.asyncio
     async def test_merges_compatibility_from_design_into_instances(self, service):
         """Per-instance printer compatibility info lives on
         ``design.instances[].extention.modelInfo`` but not on
@@ -331,7 +309,6 @@ class TestResolve:
         assert by_id[1452158]["otherCompatibility"] == []
         assert resolved.design == design_payload
 
-    @pytest.mark.asyncio
     async def test_handles_missing_compatibility_gracefully(self, service):
         """Older designs (or hits without a matching design.instances entry)
         must not crash resolve — they just don't get the compat fields."""
@@ -355,7 +332,6 @@ class TestResolve:
         second = next(i for i in resolved.instances if i["id"] == 9999999)
         assert "compatibility" not in second or second["compatibility"] is None
 
-    @pytest.mark.asyncio
     async def test_normalises_null_and_non_list_hits_to_empty(self, service):
         service.get_design = AsyncMock(return_value={"id": 1400373})
         service.get_design_instances = AsyncMock(return_value={"total": 0, "hits": None})
@@ -372,10 +348,6 @@ class TestGetDownload:
     the integer design id) only when that gives none (#3447, #3448). Malformed
     upstream shapes map to UnavailableError (502)."""
 
-    @pytest.fixture
-    def service(self):
-        return MakerWorldService(client=MagicMock(spec=httpx.AsyncClient))
-
     def _design(self, **overrides):
         design = {
             "id": 1400373,
@@ -388,10 +360,6 @@ class TestGetDownload:
     def _manifest(self, url="https://makerworld.bblmw.com/x.3mf?exp=1", name="benchy.3mf"):
         return {"url": url, "name": name}
 
-    async def _run(self, service, ref):
-        return await service.get_download(ref)
-
-    @pytest.mark.asyncio
     async def test_the_link_comes_from_the_instance_behind_the_profile(self, service):
         """Explicit profile_id: its instance is asked, the profile endpoint is not."""
         service.get_design = AsyncMock(
@@ -403,8 +371,8 @@ class TestGetDownload:
         service.get_instance_download = AsyncMock(return_value=manifest)
         service.get_profile_download = AsyncMock()
 
-        info = await self._run(
-            service, ProviderResourceRef(source_type="makerworld", external_id="1400373", sub_id="298919107")
+        info = await service.get_download(
+            ProviderResourceRef(source_type="makerworld", external_id="1400373", sub_id="298919107")
         )
 
         service.get_instance_download.assert_awaited_once_with(4028000)
@@ -414,18 +382,16 @@ class TestGetDownload:
         # The enriched ref carries the resolved profile for the dedupe key.
         assert info.ref.sub_id == "298919107"
 
-    @pytest.mark.asyncio
     async def test_falls_back_to_first_design_instance_profile(self, service):
         """No profile given → first ``design.instances[].profileId`` wins."""
         service.get_design = AsyncMock(return_value=self._design())
         service.get_instance_download = AsyncMock(return_value=self._manifest())
 
-        info = await self._run(service, ProviderResourceRef(source_type="makerworld", external_id="1400373"))
+        info = await service.get_download(ProviderResourceRef(source_type="makerworld", external_id="1400373"))
 
         service.get_instance_download.assert_awaited_once_with(4028000)
         assert info.ref.sub_id == "298919107"
 
-    @pytest.mark.asyncio
     async def test_second_tier_falls_back_to_instances_envelope(self, service):
         """Design carries no usable profileId → the ``/design/{id}/instances``
         envelope is consulted before giving up, once, for the instance too."""
@@ -435,13 +401,12 @@ class TestGetDownload:
         )
         service.get_instance_download = AsyncMock(return_value=self._manifest())
 
-        info = await self._run(service, ProviderResourceRef(source_type="makerworld", external_id="1400373"))
+        info = await service.get_download(ProviderResourceRef(source_type="makerworld", external_id="1400373"))
 
         service.get_design_instances.assert_awaited_once_with(1400373)
         service.get_instance_download.assert_awaited_once_with(4028001)
         assert info.ref.sub_id == "298919564"
 
-    @pytest.mark.asyncio
     async def test_an_instance_the_design_lists_without_id_is_found_in_the_envelope(self, service):
         service.get_design = AsyncMock(return_value=self._design(instances=[{"profileId": 298919107}]))
         service.get_design_instances = AsyncMock(
@@ -449,11 +414,10 @@ class TestGetDownload:
         )
         service.get_instance_download = AsyncMock(return_value=self._manifest())
 
-        await self._run(service, ProviderResourceRef(source_type="makerworld", external_id="1400373"))
+        await service.get_download(ProviderResourceRef(source_type="makerworld", external_id="1400373"))
 
         service.get_instance_download.assert_awaited_once_with(4028000)
 
-    @pytest.mark.asyncio
     async def test_no_link_from_the_instance_asks_the_profile(self, service):
         """The profile endpoint gets the alphanumeric modelId, not the integer id."""
         service.get_design = AsyncMock(return_value=self._design())
@@ -461,39 +425,36 @@ class TestGetDownload:
         manifest = self._manifest(name="from-profile.3mf")
         service.get_profile_download = AsyncMock(return_value=manifest)
 
-        info = await self._run(
-            service, ProviderResourceRef(source_type="makerworld", external_id="1400373", sub_id="298919107")
+        info = await service.get_download(
+            ProviderResourceRef(source_type="makerworld", external_id="1400373", sub_id="298919107")
         )
 
         service.get_profile_download.assert_awaited_once_with(298919107, "US2bb73b106683e5")
         assert info.url == manifest["url"]
         assert info.suggested_filename == "from-profile.3mf"
 
-    @pytest.mark.asyncio
     async def test_a_profile_no_instance_lists_asks_the_profile(self, service):
         service.get_design = AsyncMock(return_value=self._design())
         service.get_design_instances = AsyncMock(return_value={"total": 0, "hits": []})
         service.get_instance_download = AsyncMock()
         service.get_profile_download = AsyncMock(return_value=self._manifest())
 
-        info = await self._run(
-            service, ProviderResourceRef(source_type="makerworld", external_id="1400373", sub_id="777")
+        info = await service.get_download(
+            ProviderResourceRef(source_type="makerworld", external_id="1400373", sub_id="777")
         )
 
         service.get_instance_download.assert_not_awaited()
         service.get_profile_download.assert_awaited_once_with(777, "US2bb73b106683e5")
         assert info.ref.sub_id == "777"
 
-    @pytest.mark.asyncio
     async def test_the_instance_link_needs_no_model_id(self, service):
         service.get_design = AsyncMock(return_value=self._design(modelId=None))
         service.get_instance_download = AsyncMock(return_value=self._manifest())
 
-        info = await self._run(service, ProviderResourceRef(source_type="makerworld", external_id="1400373"))
+        info = await service.get_download(ProviderResourceRef(source_type="makerworld", external_id="1400373"))
 
         assert info.url == self._manifest()["url"]
 
-    @pytest.mark.asyncio
     async def test_missing_alphanumeric_model_id_is_unavailable(self, service):
         """No link from the instance, and a design without the ``modelId``
         field can't reach iot-service."""
@@ -501,17 +462,15 @@ class TestGetDownload:
         service.get_instance_download = AsyncMock(return_value={"url": ""})
 
         with pytest.raises(MakerWorldUnavailableError, match="modelId"):
-            await self._run(service, ProviderResourceRef(source_type="makerworld", external_id="1400373"))
+            await service.get_download(ProviderResourceRef(source_type="makerworld", external_id="1400373"))
 
-    @pytest.mark.asyncio
     async def test_no_profiles_anywhere_is_unavailable(self, service):
         service.get_design = AsyncMock(return_value=self._design(instances=[]))
         service.get_design_instances = AsyncMock(return_value={"total": 0, "hits": []})
 
         with pytest.raises(MakerWorldUnavailableError, match="no instances"):
-            await self._run(service, ProviderResourceRef(source_type="makerworld", external_id="1400373"))
+            await service.get_download(ProviderResourceRef(source_type="makerworld", external_id="1400373"))
 
-    @pytest.mark.asyncio
     async def test_a_refusal_from_the_instance_is_not_retried_on_the_profile(self, service):
         """Bambu's reason (paid, points, region) reaches the user rather than
         the profile endpoint's empty link."""
@@ -520,10 +479,9 @@ class TestGetDownload:
         service.get_profile_download = AsyncMock()
 
         with pytest.raises(MakerWorldForbiddenError, match="paid model"):
-            await self._run(service, ProviderResourceRef(source_type="makerworld", external_id="1400373"))
+            await service.get_download(ProviderResourceRef(source_type="makerworld", external_id="1400373"))
         service.get_profile_download.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_no_link_from_either_is_unavailable(self, service):
         """The reports: the profile answers with ``url: ""``, and here the instance does too."""
         service.get_design = AsyncMock(return_value=self._design())
@@ -531,7 +489,7 @@ class TestGetDownload:
         service.get_profile_download = AsyncMock(return_value={"name": "benchy.3mf", "url": ""})
 
         with pytest.raises(MakerWorldUnavailableError, match="download URL"):
-            await self._run(service, ProviderResourceRef(source_type="makerworld", external_id="1400373"))
+            await service.get_download(ProviderResourceRef(source_type="makerworld", external_id="1400373"))
 
 
 class TestGetProfileDownload:
@@ -542,20 +500,13 @@ class TestGetProfileDownload:
     an empty ``url`` and is only the fallback behind the instance endpoint.
     """
 
-    def _make_service(self, *, auth_token: str | None = "tok-abc") -> MakerWorldService:
-        svc = MakerWorldService(client=MagicMock(spec=httpx.AsyncClient), auth_token=auth_token)
-        svc._client.get = AsyncMock()
-        return svc
-
-    @pytest.mark.asyncio
     async def test_requires_auth_token(self):
-        svc = self._make_service(auth_token=None)
+        svc = _make_service(auth_token=None)
         with pytest.raises(MakerWorldAuthError):
             await svc.get_profile_download(1452154, "US2bb73b106683e5")
 
-    @pytest.mark.asyncio
     async def test_returns_signed_manifest(self):
-        svc = self._make_service()
+        svc = _make_service()
         resp = MagicMock()
         resp.status_code = 200
         resp.json.return_value = {
@@ -568,11 +519,10 @@ class TestGetProfileDownload:
         assert manifest["url"].startswith("https://makerworld.bblmw.com/")
         assert manifest["name"] == "benchy.3mf"
 
-    @pytest.mark.asyncio
     async def test_sends_bearer_and_model_id_query(self):
         """Auth goes in ``Authorization`` and the alphanumeric modelId as a
         ``model_id`` query param — this is what YASTL#51 reverse-engineered."""
-        svc = self._make_service(auth_token="tok-abc")
+        svc = _make_service(auth_token="tok-abc")
         resp = MagicMock()
         resp.status_code = 200
         resp.json.return_value = {"url": "https://makerworld.bblmw.com/x.3mf"}
@@ -585,9 +535,8 @@ class TestGetProfileDownload:
         assert call.kwargs["headers"]["Authorization"] == "Bearer tok-abc"
         assert call.kwargs["params"] == {"model_id": "US2bb73b106683e5"}
 
-    @pytest.mark.asyncio
     async def test_maps_401_to_auth_error(self):
-        svc = self._make_service()
+        svc = _make_service()
         resp = MagicMock()
         resp.status_code = 401
         resp.json.return_value = {"error": "token expired"}
@@ -596,9 +545,8 @@ class TestGetProfileDownload:
         with pytest.raises(MakerWorldAuthError):
             await svc.get_profile_download(1, "M1")
 
-    @pytest.mark.asyncio
     async def test_maps_403_to_forbidden(self):
-        svc = self._make_service()
+        svc = _make_service()
         resp = MagicMock()
         resp.status_code = 403
         resp.json.return_value = {"error": "paid model"}
@@ -608,9 +556,8 @@ class TestGetProfileDownload:
             await svc.get_profile_download(1, "M1")
         assert "paid model" in str(exc_info.value)
 
-    @pytest.mark.asyncio
     async def test_maps_404_to_not_found(self):
-        svc = self._make_service()
+        svc = _make_service()
         resp = MagicMock()
         resp.status_code = 404
         svc._client.get.return_value = resp
@@ -618,17 +565,15 @@ class TestGetProfileDownload:
         with pytest.raises(MakerWorldNotFoundError):
             await svc.get_profile_download(1, "M1")
 
-    @pytest.mark.asyncio
     async def test_maps_timeout_to_unavailable(self):
-        svc = self._make_service()
+        svc = _make_service()
         svc._client.get.side_effect = httpx.TimeoutException("nope")
 
         with pytest.raises(MakerWorldUnavailableError):
             await svc.get_profile_download(1, "M1")
 
-    @pytest.mark.asyncio
     async def test_rejects_non_dict_json(self):
-        svc = self._make_service()
+        svc = _make_service()
         resp = MagicMock()
         resp.status_code = 200
         resp.json.return_value = ["not", "a", "dict"]
@@ -643,27 +588,20 @@ class TestGetInstanceDownload:
     mints the signed URL since the profile endpoint stopped (#3447, #3448).
     Same bearer, same status mapping, the resource named as an instance."""
 
-    def _make_service(self, *, auth_token: str | None = "tok-abc") -> MakerWorldService:
-        svc = MakerWorldService(client=MagicMock(spec=httpx.AsyncClient), auth_token=auth_token)
-        svc._client.get = AsyncMock()
-        return svc
-
     def _respond(self, svc, status, body=None):
         resp = MagicMock()
         resp.status_code = status
         resp.json.return_value = body if body is not None else {}
         svc._client.get.return_value = resp
 
-    @pytest.mark.asyncio
     async def test_requires_auth_token(self):
-        svc = self._make_service(auth_token=None)
+        svc = _make_service(auth_token=None)
         with pytest.raises(MakerWorldAuthError):
             await svc.get_instance_download(4028000)
         svc._client.get.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_sends_bearer_and_type_download(self):
-        svc = self._make_service(auth_token="tok-abc")
+        svc = _make_service(auth_token="tok-abc")
         self._respond(
             svc, 200, {"name": "m.3mf", "url": "https://makerworld.bblmw.com/m.3mf", "highCompression": False}
         )
@@ -677,40 +615,35 @@ class TestGetInstanceDownload:
         assert call.kwargs["params"] == {"type": "download"}
         assert manifest["name"] == "m.3mf"
 
-    @pytest.mark.asyncio
     async def test_maps_401_to_auth_error(self):
-        svc = self._make_service()
+        svc = _make_service()
         self._respond(svc, 401, {"error": "token expired"})
         with pytest.raises(MakerWorldAuthError):
             await svc.get_instance_download(4028000)
 
-    @pytest.mark.asyncio
     async def test_an_expired_sign_in_is_noted(self):
         """The same sign-out as every other MakerWorld call (``_note_auth_failure``)."""
-        svc = self._make_service()
+        svc = _make_service()
         svc._note_auth_failure = AsyncMock()
         self._respond(svc, 401, {"code": 4, "error": "Please login."})
         with pytest.raises(MakerWorldAuthError):
             await svc.get_instance_download(4028000)
         svc._note_auth_failure.assert_awaited_once_with(svc._client.get.return_value)
 
-    @pytest.mark.asyncio
     async def test_maps_403_to_forbidden_naming_the_instance(self):
-        svc = self._make_service()
+        svc = _make_service()
         self._respond(svc, 403, {})
         with pytest.raises(MakerWorldForbiddenError, match="instance 4028000"):
             await svc.get_instance_download(4028000)
 
-    @pytest.mark.asyncio
     async def test_maps_404_to_not_found_naming_the_instance(self):
-        svc = self._make_service()
+        svc = _make_service()
         self._respond(svc, 404)
         with pytest.raises(MakerWorldNotFoundError, match="instance not found: 4028000"):
             await svc.get_instance_download(4028000)
 
-    @pytest.mark.asyncio
     async def test_other_status_is_unavailable(self):
-        svc = self._make_service()
+        svc = _make_service()
         self._respond(svc, 500)
         with pytest.raises(MakerWorldUnavailableError, match="for instance 4028000"):
             await svc.get_instance_download(4028000)
@@ -725,7 +658,6 @@ class TestDownload3MF:
         ctx.__aexit__ = AsyncMock(return_value=None)
         return ctx
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "url",
         [
@@ -740,7 +672,6 @@ class TestDownload3MF:
         with pytest.raises(MakerWorldUrlError):
             await svc.download_3mf(url)
 
-    @pytest.mark.asyncio
     async def test_download_allowlist_is_driven_by_injected_hosts(self):
         """``download_hosts`` is the SSRF seam, not a hardcoded constant (review
         round 3 note 2). ``build_service`` passes ``ModelProvider.download_hosts()``
@@ -764,7 +695,6 @@ class TestDownload3MF:
         with pytest.raises(MakerWorldUrlError):
             await svc.download_3mf("https://makerworld.bblmw.com/makerworld/model/X/Y/foo.3mf?exp=1&key=k")
 
-    @pytest.mark.asyncio
     async def test_s3_suffix_family_is_allowed_regardless_of_injected_hosts(self):
         """``_ALLOWED_DOWNLOAD_SUFFIXES`` is deliberately outside the
         ``download_hosts()`` seam: Bambu's presigned S3 endpoints are this
@@ -781,7 +711,6 @@ class TestDownload3MF:
         assert name == "plate.3mf"
         assert s3.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_s3_host_delegates_to_urllib_path(self):
         svc = MakerWorldService(client=MagicMock(spec=httpx.AsyncClient))
         with patch(
@@ -799,7 +728,6 @@ class TestDownload3MF:
         assert payload == b"payload"
         assert filename == "file.3mf"
 
-    @pytest.mark.asyncio
     async def test_cdn_url_uses_httpx_with_minimal_headers(self):
         """Signed CDN URLs already carry the auth in the query string — don't
         leak the Bambu Cloud bearer to the CDN too. The client is reduced to a
@@ -826,7 +754,6 @@ class TestDownload3MF:
         # Redirects off — host allowlist is only meaningful on the initial URL.
         assert call.kwargs["follow_redirects"] is False
 
-    @pytest.mark.asyncio
     async def test_happy_path_streams_bytes(self):
         svc = MakerWorldService(client=MagicMock(spec=httpx.AsyncClient))
 
@@ -846,7 +773,6 @@ class TestDownload3MF:
         assert payload.startswith(b"PK\x03\x04")
         assert filename == "foo.3mf"
 
-    @pytest.mark.asyncio
     async def test_http_error_on_cdn_path_raises_unavailable(self):
         svc = MakerWorldService(client=MagicMock(spec=httpx.AsyncClient))
         resp = MagicMock()
@@ -857,7 +783,6 @@ class TestDownload3MF:
         with pytest.raises(MakerWorldUnavailableError):
             await svc.download_3mf("https://makerworld.bblmw.com/makerworld/model/X/Y/foo.3mf?exp=1&key=k")
 
-    @pytest.mark.asyncio
     async def test_exceeds_size_cap_raises(self):
         svc = MakerWorldService(client=MagicMock(spec=httpx.AsyncClient))
         resp = MagicMock()
@@ -881,7 +806,6 @@ class TestDownload3MF:
 class TestS3UrllibDownload:
     """Module-level ``_download_s3_urllib`` — the verbatim-URL path for S3."""
 
-    @pytest.mark.asyncio
     async def test_returns_bytes_and_filename(self):
         from backend.app.services.model_providers.makerworld.http import _download_s3_urllib
 
@@ -903,7 +827,6 @@ class TestS3UrllibDownload:
         assert data == b"hello"
         assert filename == "fallback.3mf"
 
-    @pytest.mark.asyncio
     async def test_redirect_is_treated_as_error(self):
         """The ``_NoRedirect`` handler returns ``None`` from ``redirect_request``,
         which makes ``urllib`` raise ``HTTPError`` instead of following. The
@@ -930,7 +853,6 @@ class TestS3UrllibDownload:
                 "fallback.3mf",
             )
 
-    @pytest.mark.asyncio
     async def test_non_200_raises_unavailable(self):
         from backend.app.services.model_providers.makerworld.http import _download_s3_urllib
 
@@ -952,7 +874,6 @@ class TestS3UrllibDownload:
                 "fallback.3mf",
             )
 
-    @pytest.mark.asyncio
     async def test_size_cap_enforced(self):
         from backend.app.services.model_providers.makerworld.http import _download_s3_urllib
 
@@ -975,7 +896,6 @@ class TestS3UrllibDownload:
                 "fallback.3mf",
             )
 
-    @pytest.mark.asyncio
     async def test_network_error_mapped_to_unavailable(self):
         from backend.app.services.model_providers.makerworld.http import _download_s3_urllib
 
@@ -995,24 +915,15 @@ class TestS3UrllibDownload:
 class TestFetchThumbnail:
     """Proxy the CDN thumbnails so img-src CSP doesn't need to allow external hosts."""
 
-    @pytest.fixture
-    def service(self):
-        svc = MakerWorldService(client=MagicMock(spec=httpx.AsyncClient))
-        svc._client.get = AsyncMock()
-        return svc
-
-    @pytest.mark.asyncio
     async def test_rejects_non_cdn_host(self, service):
         with pytest.raises(MakerWorldUrlError):
             await service.fetch_thumbnail("https://evil.example.com/img.jpg")
 
-    @pytest.mark.asyncio
     async def test_rejects_loopback(self, service):
         # SSRF: don't let anyone abuse this as an open proxy toward 127.0.0.1
         with pytest.raises(MakerWorldUrlError):
             await service.fetch_thumbnail("http://127.0.0.1/secret.jpg")
 
-    @pytest.mark.asyncio
     async def test_does_not_follow_redirects(self, service):
         """Host allowlist is only enforced on the initial URL — a 302 from the
         CDN to any other host would otherwise bypass the allowlist. ``follow_
@@ -1026,7 +937,6 @@ class TestFetchThumbnail:
         await service.fetch_thumbnail("https://makerworld.bblmw.com/makerworld/model/X/cover.jpg")
         assert service._client.get.call_args.kwargs["follow_redirects"] is False
 
-    @pytest.mark.asyncio
     async def test_rejects_html_content_type_even_with_image_extension(self, service):
         # An upstream error page (HTML) at a .jpg URL must be refused —
         # otherwise we'd forward it to the browser under an image framing.
@@ -1039,7 +949,6 @@ class TestFetchThumbnail:
         with pytest.raises(MakerWorldUnavailableError):
             await service.fetch_thumbnail("https://makerworld.bblmw.com/makerworld/model/X/cover.jpg")
 
-    @pytest.mark.asyncio
     async def test_happy_path_with_proper_image_content_type(self, service):
         resp = MagicMock()
         resp.status_code = 200
@@ -1054,7 +963,6 @@ class TestFetchThumbnail:
         # Semi-colon params stripped
         assert content_type == "image/jpeg"
 
-    @pytest.mark.asyncio
     async def test_infers_mime_from_extension_when_cdn_lies(self, service):
         """MakerWorld's CDN returns application/octet-stream for real PNG/JPG
         files. Relying on upstream content-type alone would fail every
@@ -1071,7 +979,6 @@ class TestFetchThumbnail:
         assert payload.startswith(b"\x89PNG")
         assert content_type == "image/png"
 
-    @pytest.mark.asyncio
     async def test_refuses_when_no_extension_and_non_image_type(self, service):
         """If the URL carries no image extension AND upstream doesn't declare
         image/*, we can't confidently serve it as an image — refuse."""
@@ -1092,7 +999,6 @@ class TestSharedHttpClient:
     the service class, or the import-time snapshot never sees the lifespan's
     late registration and every request spins up its own client."""
 
-    @pytest.mark.asyncio
     async def test_reuses_registered_client(self):
         client = MagicMock(spec=httpx.AsyncClient)
         set_shared_http_client(client)
@@ -1106,7 +1012,6 @@ class TestSharedHttpClient:
         finally:
             set_shared_http_client(None)
 
-    @pytest.mark.asyncio
     async def test_creates_and_owns_own_client_when_none_registered(self):
         set_shared_http_client(None)
         svc = MakerWorldService()
@@ -1129,7 +1034,6 @@ class TestADownloadIsAZip:
             suggested_filename="f.3mf",
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("body", [b"<html>Access denied</html>", b"PK\x03\x04truncated"])
     async def test_a_body_that_is_not_a_zip_is_refused(self, body):
         svc = MakerWorldService(client=MagicMock(spec=httpx.AsyncClient))
@@ -1138,7 +1042,6 @@ class TestADownloadIsAZip:
         with pytest.raises(MakerWorldUnavailableError, match="not a valid 3MF"):
             await svc.download(self._info())
 
-    @pytest.mark.asyncio
     async def test_a_zip_is_returned(self):
         import io
         import zipfile

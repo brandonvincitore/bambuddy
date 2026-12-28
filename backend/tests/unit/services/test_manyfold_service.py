@@ -44,17 +44,17 @@ def manyfold() -> FakeManyfold:
     return fake
 
 
-def _service(fake: FakeManyfold, **overrides) -> ManyfoldService:
+def _service(fake: FakeManyfold, *, handler=None, **overrides) -> ManyfoldService:
     config = ManyfoldConfig(
         url=overrides.get("url", BASE),
         client_id=overrides.get("client_id", fake.client_id),
         client_secret=overrides.get("client_secret", fake.client_secret),
     )
-    return ManyfoldService(config, client=fake.client())
+    client = fake.client() if handler is None else httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return ManyfoldService(config, client=client)
 
 
 class TestSignIn:
-    @pytest.mark.asyncio
     async def test_one_token_serves_many_requests(self, manyfold):
         # Manyfold allows 10 sign-ins in 3 minutes; a page of previews must not use them up.
         service = _service(manyfold)
@@ -63,14 +63,12 @@ class TestSignIn:
         await _service(manyfold).get_model("cube01")
         assert manyfold.token_requests == 1
 
-    @pytest.mark.asyncio
     async def test_asks_only_for_read_access(self, manyfold):
         await _service(manyfold).list_models()
         token_request = next(r for r in manyfold.requests if r.url.path == "/oauth/token")
         assert "scope=public+read" in token_request.content.decode()
         assert "grant_type=client_credentials" in token_request.content.decode()
 
-    @pytest.mark.asyncio
     async def test_a_refused_token_is_renewed_once(self, manyfold):
         service = _service(manyfold)
         await service.list_models()
@@ -79,7 +77,6 @@ class TestSignIn:
         assert result["total"] == 3
         assert manyfold.token_requests == 2
 
-    @pytest.mark.asyncio
     async def test_an_expired_token_is_renewed_before_use(self, manyfold):
         manyfold.token_lifetime = 60  # shorter than the renewal margin
         service = _service(manyfold)
@@ -87,13 +84,6 @@ class TestSignIn:
         await service.list_models()
         assert manyfold.token_requests == 2
 
-    @pytest.mark.asyncio
-    async def test_wrong_secret(self, manyfold):
-        with pytest.raises(ManyfoldAuthError) as err:
-            await _service(manyfold, client_secret="nope").list_models()
-        assert err.value.code == "manyfold_credentials"
-
-    @pytest.mark.asyncio
     async def test_a_refused_secret_is_not_tried_again_at_once(self, manyfold):
         # A page or a bulk import must not use up Manyfold's 10 sign-ins in 3 minutes.
         for _ in range(5):
@@ -105,7 +95,6 @@ class TestSignIn:
         assert (await _service(manyfold).list_models())["total"] == 3
         assert manyfold.token_requests == 2
 
-    @pytest.mark.asyncio
     async def test_saving_the_connection_forgets_a_refusal(self, manyfold):
         with pytest.raises(ManyfoldAuthError):
             await _service(manyfold, client_secret="nope").list_models()
@@ -114,7 +103,6 @@ class TestSignIn:
             await _service(manyfold, client_secret="nope").list_models()
         assert manyfold.token_requests == 2
 
-    @pytest.mark.asyncio
     async def test_a_401_from_object_storage_does_not_renew_the_token(self, manyfold):
         def answer(request: httpx.Request) -> httpx.Response:
             if request.url.host == "storage.example.com":
@@ -123,23 +111,18 @@ class TestSignIn:
                 return httpx.Response(302, headers={"Location": "https://storage.example.com/cube.stl"})
             return manyfold.handle(request)
 
-        service = ManyfoldService(
-            ManyfoldConfig(BASE, manyfold.client_id, manyfold.client_secret),
-            client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
-        )
+        service = _service(manyfold, handler=answer)
         file = await service.get_file("cube01", "f1")
         with pytest.raises(ManyfoldAuthError):
             await service.download_file(file)
         assert manyfold.token_requests == 1
 
-    @pytest.mark.asyncio
     async def test_application_without_read_scope(self, manyfold):
         manyfold.scopes = "public upload"
         with pytest.raises(ManyfoldAuthError) as err:
             await _service(manyfold).list_models()
         assert err.value.code == "manyfold_scope"
 
-    @pytest.mark.asyncio
     async def test_rate_limited_sign_in(self):
         transport = httpx.MockTransport(lambda request: httpx.Response(429))
         service = ManyfoldService(ManyfoldConfig(BASE, "a", "b"), client=httpx.AsyncClient(transport=transport))
@@ -147,7 +130,6 @@ class TestSignIn:
             await service.list_models()
         assert err.value.code == "manyfold_rate_limited"
 
-    @pytest.mark.asyncio
     async def test_unreachable(self):
         def refuse(request):
             raise httpx.ConnectError("connection refused")
@@ -159,14 +141,12 @@ class TestSignIn:
             await service.list_models()
         assert err.value.code == "manyfold_unreachable"
 
-    @pytest.mark.asyncio
     async def test_not_configured(self, manyfold):
         with pytest.raises(ManyfoldAuthError) as err:
             await _service(manyfold, client_secret="").list_models()
         assert err.value.code == "manyfold_not_configured"
         assert manyfold.requests == []
 
-    @pytest.mark.asyncio
     async def test_changed_credentials_get_their_own_token(self, manyfold):
         await _service(manyfold).list_models()
         other = FakeManyfold(client_id="other-id", client_secret="other-secret")
@@ -176,7 +156,6 @@ class TestSignIn:
 
 
 class TestBrowsing:
-    @pytest.mark.asyncio
     async def test_list_pages_and_search(self, manyfold):
         service = _service(manyfold)
         first = await service.list_models()
@@ -194,7 +173,6 @@ class TestBrowsing:
         assert [m["id"] for m in found["models"]] == ["boat02"]
         assert manyfold.requests[-1].url.params["q"] == "bench"
 
-    @pytest.mark.asyncio
     async def test_model_details(self, manyfold):
         model = await _service(manyfold).get_model("cube01")
         assert model["name"] == "Calibration Cube"
@@ -209,19 +187,16 @@ class TestBrowsing:
             ("f4", False),
         ]
 
-    @pytest.mark.asyncio
     async def test_missing_model(self, manyfold):
         with pytest.raises(ManyfoldNotFoundError):
             await _service(manyfold).get_model("gone99")
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("bad", ["../etc", "a/b", "", "x" * 65, "a b", "a?b=1"])
     async def test_malformed_ids_never_reach_manyfold(self, manyfold, bad):
         with pytest.raises(ManyfoldNotFoundError):
             await _service(manyfold).get_model(bad)
         assert manyfold.requests == []
 
-    @pytest.mark.asyncio
     async def test_sub_path_installs(self, manyfold):
         # Behind a reverse proxy at /manyfold: every request keeps the prefix.
         seen = []
@@ -242,7 +217,6 @@ class TestBrowsing:
 
 
 class TestFiles:
-    @pytest.mark.asyncio
     async def test_download_uses_the_raw_link(self, manyfold):
         service = _service(manyfold)
         file = await service.get_file("cube01", "f1")
@@ -250,7 +224,6 @@ class TestFiles:
         assert file["raw_path"] == "/models/cube01/raw/cube.stl"
         assert await service.download_file(file) == STL
 
-    @pytest.mark.asyncio
     async def test_names_with_spaces_and_folders(self, manyfold):
         manyfold.add_model("parts04", "Parts", {"p1": FakeFile("sub dir/My Part.stl", "model/stl", STL)})
         service = _service(manyfold)
@@ -258,7 +231,6 @@ class TestFiles:
         assert file["filename"] == "My Part.stl"
         assert await service.download_file(file) == STL
 
-    @pytest.mark.asyncio
     async def test_a_download_link_pointing_elsewhere_is_not_followed(self, manyfold):
         # contentUrl is only read for the path under /models/<id>/raw/.
         def answer(request: httpx.Request) -> httpx.Response:
@@ -266,28 +238,20 @@ class TestFiles:
                 return httpx.Response(200, json={"contentUrl": "http://evil.test/models/other/raw/x.stl", "name": "x"})
             return manyfold.handle(request)
 
-        service = ManyfoldService(
-            ManyfoldConfig(BASE, manyfold.client_id, manyfold.client_secret),
-            client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
-        )
+        service = _service(manyfold, handler=answer)
         with pytest.raises(ManyfoldUnavailableError):
             await service.get_file("cube01", "f1")
 
-    @pytest.mark.asyncio
     async def test_dot_dot_in_the_link_is_refused(self, manyfold):
         def answer(request: httpx.Request) -> httpx.Response:
             if request.url.path == "/models/cube01/model_files/f1":
                 return httpx.Response(200, json={"contentUrl": f"{BASE}/models/cube01/raw/..%2F..%2Fsecrets"})
             return manyfold.handle(request)
 
-        service = ManyfoldService(
-            ManyfoldConfig(BASE, manyfold.client_id, manyfold.client_secret),
-            client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
-        )
+        service = _service(manyfold, handler=answer)
         with pytest.raises(ManyfoldUnavailableError):
             await service.get_file("cube01", "f1")
 
-    @pytest.mark.asyncio
     async def test_object_storage_redirect_is_followed_without_the_token(self, manyfold):
         # Manyfold on S3-style storage answers a download with a redirect.
         seen: list[httpx.Request] = []
@@ -300,16 +264,12 @@ class TestFiles:
                 return httpx.Response(302, headers={"Location": "https://storage.example.com/bucket/cube.stl?sig=x"})
             return manyfold.handle(request)
 
-        service = ManyfoldService(
-            ManyfoldConfig(BASE, manyfold.client_id, manyfold.client_secret),
-            client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
-        )
+        service = _service(manyfold, handler=answer)
         file = await service.get_file("cube01", "f1")
         assert await service.download_file(file) == STL
         storage = [r for r in seen if r.url.host == "storage.example.com"]
         assert storage and "Authorization" not in storage[0].headers
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "target", ["http://169.254.169.254/latest/meta-data/", "http://metadata.google.internal/", "file:///etc/passwd"]
     )
@@ -322,31 +282,23 @@ class TestFiles:
                 return httpx.Response(302, headers={"Location": target})
             return manyfold.handle(request)
 
-        service = ManyfoldService(
-            ManyfoldConfig(BASE, manyfold.client_id, manyfold.client_secret),
-            client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
-        )
+        service = _service(manyfold, handler=answer)
         file = await service.get_file("cube01", "f1")
         with pytest.raises(ManyfoldUnavailableError):
             await service.download_file(file)
         assert all(r.url.host == "manyfold.test" for r in seen)
 
-    @pytest.mark.asyncio
     async def test_endless_redirects_stop(self, manyfold):
         def answer(request: httpx.Request) -> httpx.Response:
             if "/raw/" in request.url.path:
                 return httpx.Response(302, headers={"Location": f"{BASE}/models/cube01/raw/cube.stl"})
             return manyfold.handle(request)
 
-        service = ManyfoldService(
-            ManyfoldConfig(BASE, manyfold.client_id, manyfold.client_secret),
-            client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
-        )
+        service = _service(manyfold, handler=answer)
         file = await service.get_file("cube01", "f1")
         with pytest.raises(ManyfoldUnavailableError):
             await service.download_file(file)
 
-    @pytest.mark.asyncio
     async def test_oversized_file_is_refused(self, manyfold, monkeypatch):
         monkeypatch.setattr(svc, "MAX_FILE_BYTES", 50)
         service = _service(manyfold)
@@ -357,7 +309,6 @@ class TestFiles:
 
 
 class TestPreviews:
-    @pytest.mark.asyncio
     async def test_rendered_preview_of_a_3d_file(self, manyfold):
         data, content_type = await _service(manyfold).fetch_preview("cube01")
         assert (data, content_type) == (PNG, "image/png")
@@ -365,21 +316,18 @@ class TestPreviews:
         assert preview_request.url.path == "/models/cube01/model_files/f1.stl"
         assert preview_request.url.params["derivative"] == "render"
 
-    @pytest.mark.asyncio
     async def test_image_preview_asks_for_the_small_copy(self, manyfold):
         manyfold.models["cube01"]["preview"] = "f3"
         data, content_type = await _service(manyfold).fetch_preview("cube01")
         assert content_type == "image/jpeg"
         assert manyfold.requests[-1].url.params["derivative"] == "preview"
 
-    @pytest.mark.asyncio
     async def test_no_render_means_no_preview_not_the_whole_stl(self, manyfold):
         # Without a render Manyfold sends the original file: refuse it, don't pass an STL off as an image.
         manyfold.models["cube01"]["files"]["f1"].render = None
         with pytest.raises(ManyfoldNotFoundError):
             await _service(manyfold).fetch_preview("cube01")
 
-    @pytest.mark.asyncio
     async def test_model_without_preview(self, manyfold):
         with pytest.raises(ManyfoldNotFoundError):
             await _service(manyfold).fetch_preview("boat02")

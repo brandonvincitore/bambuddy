@@ -36,14 +36,7 @@ from backend.app.services.slice_dispatch import slice_dispatch
 
 
 def _make_3mf_with_settings(settings_payload: dict | None = None) -> bytes:
-    """Build a tiny in-memory 3MF zip with all the embedded-config files
-    that real-world Bambu Studio / OrcaSlicer 3MFs ship with.
-
-    The strip-before-forwarding helper has to remove ALL of these (not
-    just `project_settings.config`) — leftover entries reference printer
-    / filament IDs from the original slice and trip the CLI's input
-    validation when a different `--load-settings` triplet is supplied.
-    """
+    """Build a tiny in-memory 3MF zip with embedded Bambu Studio / OrcaSlicer settings."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("3D/3dmodel.model", "<model/>")
@@ -67,6 +60,25 @@ def _install_mock_sidecar(handler: Callable[[httpx.Request], httpx.Response]) ->
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=10.0)
     slicer_api_module.set_shared_http_client(client)
     return client
+
+
+def _capture_slice_body() -> dict[str, bytes]:
+    captured: dict[str, bytes] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = bytes(request.content)
+        return httpx.Response(
+            status_code=200,
+            content=_make_3mf_with_settings(),  # #2671: validation requires a real 3MF
+            headers={
+                "x-print-time-seconds": "10",
+                "x-filament-used-g": "0.1",
+                "x-filament-used-mm": "1.0",
+            },
+        )
+
+    _install_mock_sidecar(handler)
+    return captured
 
 
 def _is_slice_post(request: httpx.Request) -> bool:
@@ -145,10 +157,6 @@ async def slice_test_setup(db_session, tmp_path, monkeypatch):
     db_session.add(SettingsModel(key="preferred_slicer", value="orcaslicer"))
     await db_session.commit()
 
-    for p in presets.values():
-        await db_session.refresh(p)
-    await db_session.refresh(src_file)
-
     yield {
         "src_file_id": src_file.id,
         "printer_id": presets["printer"].id,
@@ -166,7 +174,6 @@ async def slice_test_setup(db_session, tmp_path, monkeypatch):
 
 
 class TestSliceValidation:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_404_when_source_missing(self, async_client: AsyncClient, slice_test_setup):
         _install_mock_sidecar(lambda r: httpx.Response(200, content=b""))
@@ -180,7 +187,6 @@ class TestSliceValidation:
         )
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_400_for_wrong_file_type(self, async_client: AsyncClient, db_session, slice_test_setup):
         gcode_path = slice_test_setup["tmp_path"] / "library" / "files" / "out.gcode"
@@ -193,7 +199,6 @@ class TestSliceValidation:
         )
         db_session.add(gfile)
         await db_session.commit()
-        await db_session.refresh(gfile)
 
         _install_mock_sidecar(lambda r: httpx.Response(200, content=b""))
         response = await async_client.post(
@@ -207,7 +212,6 @@ class TestSliceValidation:
         assert response.status_code == 400
         assert "STL or 3MF" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_step_source_is_refused_with_an_explanation(
         self, async_client: AsyncClient, db_session, slice_test_setup
@@ -219,7 +223,6 @@ class TestSliceValidation:
         come back as "The input model file to the slicer can not be parsed",
         which reads as a corrupt model rather than an unsupported format.
         """
-        from backend.app.models.library import LibraryFile
 
         step_path = slice_test_setup["tmp_path"] / "part.step"
         step_path.write_bytes(b"ISO-10303-21;\n")
@@ -231,7 +234,6 @@ class TestSliceValidation:
         )
         db_session.add(sfile)
         await db_session.commit()
-        await db_session.refresh(sfile)
 
         response = await async_client.post(
             f"/api/v1/library/files/{sfile.id}/slice",
@@ -255,7 +257,6 @@ class TestSliceValidation:
 
 
 class TestSliceLibraryFile:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_happy_path_returns_202_then_job_completes_with_library_file(
         self, async_client: AsyncClient, slice_test_setup
@@ -295,7 +296,6 @@ class TestSliceLibraryFile:
         assert final["result"]["print_time_seconds"] == 656
         assert captured["url"].endswith("/slice")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bed_type_override_patches_process_profile(self, async_client: AsyncClient, slice_test_setup):
         """#1337: when SliceRequest.bed_type is set, the process JSON sent to
@@ -303,21 +303,7 @@ class TestSliceLibraryFile:
         the patch, slicing high-temp filaments on a "Cool Plate" process
         preset fails inside the slicer CLI with "does not support filament 1"
         and the user has no way to switch plates from the SliceModal."""
-        captured: dict = {}
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            captured["body"] = bytes(request.content)
-            return httpx.Response(
-                status_code=200,
-                content=_make_3mf_with_settings(),  # #2671: real zip; validation rejects non-3MF bodies
-                headers={
-                    "x-print-time-seconds": "10",
-                    "x-filament-used-g": "0.1",
-                    "x-filament-used-mm": "1.0",
-                },
-            )
-
-        _install_mock_sidecar(handler)
+        captured = _capture_slice_body()
         response = await async_client.post(
             f"/api/v1/library/files/{slice_test_setup['src_file_id']}/slice",
             json={
@@ -339,27 +325,12 @@ class TestSliceLibraryFile:
             "bed_type override must appear in the process JSON sent to the sidecar"
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bed_type_omitted_leaves_process_profile_untouched(self, async_client: AsyncClient, slice_test_setup):
         """Companion to the override test: the patch must NOT fire when the
         client omits bed_type, so the process preset's own curr_bed_type
         (or absence thereof) is forwarded to the sidecar unchanged."""
-        captured: dict = {}
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            captured["body"] = bytes(request.content)
-            return httpx.Response(
-                status_code=200,
-                content=_make_3mf_with_settings(),  # #2671: real zip; validation rejects non-3MF bodies
-                headers={
-                    "x-print-time-seconds": "10",
-                    "x-filament-used-g": "0.1",
-                    "x-filament-used-mm": "1.0",
-                },
-            )
-
-        _install_mock_sidecar(handler)
+        captured = _capture_slice_body()
         response = await async_client.post(
             f"/api/v1/library/files/{slice_test_setup['src_file_id']}/slice",
             json={
@@ -375,7 +346,6 @@ class TestSliceLibraryFile:
             "bed_type must stay out of the process JSON when no override is set"
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_auto_orient_and_arrange_reach_the_sidecar(self, async_client: AsyncClient, slice_test_setup):
         """#2548: the two layout passes are per-slice options, so ticking
@@ -383,21 +353,7 @@ class TestSliceLibraryFile:
         sidecar's ``orient`` / ``arrange`` form fields. Before this the
         flags existed on the wire but only #1493's cross-class detector
         could set arrange, and nothing at all could set orient."""
-        captured: dict = {}
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            captured["body"] = bytes(request.content)
-            return httpx.Response(
-                status_code=200,
-                content=_make_3mf_with_settings(),
-                headers={
-                    "x-print-time-seconds": "10",
-                    "x-filament-used-g": "0.1",
-                    "x-filament-used-mm": "1.0",
-                },
-            )
-
-        _install_mock_sidecar(handler)
+        captured = _capture_slice_body()
         response = await async_client.post(
             f"/api/v1/library/files/{slice_test_setup['src_file_id']}/slice",
             json={
@@ -415,27 +371,12 @@ class TestSliceLibraryFile:
         assert b'name="orient"' in captured["body"]
         assert b'name="arrange"' in captured["body"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_layout_flags_absent_by_default(self, async_client: AsyncClient, slice_test_setup):
         """Companion to the above. Both default to off, and off is expressed
         by omitting the field — the sidecar reads any present value as
         truthy, so a "false" on the wire would auto-arrange every slice."""
-        captured: dict = {}
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            captured["body"] = bytes(request.content)
-            return httpx.Response(
-                status_code=200,
-                content=_make_3mf_with_settings(),
-                headers={
-                    "x-print-time-seconds": "10",
-                    "x-filament-used-g": "0.1",
-                    "x-filament-used-mm": "1.0",
-                },
-            )
-
-        _install_mock_sidecar(handler)
+        captured = _capture_slice_body()
         response = await async_client.post(
             f"/api/v1/library/files/{slice_test_setup['src_file_id']}/slice",
             json={
@@ -451,7 +392,6 @@ class TestSliceLibraryFile:
         assert b'name="orient"' not in captured["body"]
         assert b'name="arrange"' not in captured["body"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_invalid_preset_id_surfaces_as_failed_job_with_status_400(
         self, async_client: AsyncClient, slice_test_setup
@@ -473,7 +413,6 @@ class TestSliceLibraryFile:
         assert final["error_status"] == 400
         assert "preset_type" in (final["error_detail"] or "")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         ("slicer", "source", "as_designed", "reaches_the_slicer"),
@@ -539,7 +478,6 @@ class TestSliceLibraryFile:
             assert "Bambu Studio has no Textured Cool Plate" in final["error_detail"]
             assert not any(_is_slice_post(r) for r in sent)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unknown_preferred_slicer_fails_with_400(
         self, async_client: AsyncClient, db_session, slice_test_setup
@@ -564,7 +502,6 @@ class TestSliceLibraryFile:
         assert final["error_status"] == 400
         assert "preferred_slicer" in (final["error_detail"] or "")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_sidecar_unreachable_fails_with_502(self, async_client: AsyncClient, slice_test_setup):
         def handler(_: httpx.Request) -> httpx.Response:
@@ -585,7 +522,6 @@ class TestSliceLibraryFile:
         assert final["error_status"] == 502
         assert "unreachable" in (final["error_detail"] or "").lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         ("source_model", "target_model", "falls_back"),
@@ -628,9 +564,7 @@ class TestSliceLibraryFile:
             )
             db_session.add(target)
         await db_session.commit()
-        await db_session.refresh(threemf)
         if target_model:
-            await db_session.refresh(target)
             printer_id = target.id
 
         call_count = {"n": 0}
@@ -677,7 +611,6 @@ class TestSliceLibraryFile:
             assert final["error_status"] == 502
             assert call_count["n"] == 1  # no retry with another printer's settings
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_stl_does_not_fall_back_on_cli_failure(self, async_client: AsyncClient, slice_test_setup):
         # STL has no embedded settings — the CLI 5xx is terminal.
@@ -707,7 +640,6 @@ class TestSliceLibraryFile:
         assert final["error_status"] == 502
         assert call_count["n"] == 1  # No retry for STL
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_3mf_input_forwarded_unmodified_to_sidecar(
         self, async_client: AsyncClient, db_session, slice_test_setup
@@ -730,7 +662,6 @@ class TestSliceLibraryFile:
         )
         db_session.add(threemf)
         await db_session.commit()
-        await db_session.refresh(threemf)
 
         captured: dict = {}
 
@@ -773,7 +704,6 @@ class TestSliceLibraryFile:
         assert "Metadata/cut_information.xml" in names
         assert "3D/3dmodel.model" in names
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_use_embedded_settings_skips_profile_triplet(
         self, async_client: AsyncClient, db_session, slice_test_setup
@@ -793,7 +723,6 @@ class TestSliceLibraryFile:
         )
         db_session.add(threemf)
         await db_session.commit()
-        await db_session.refresh(threemf)
 
         captured: dict = {}
         call_count = {"n": 0}
@@ -837,7 +766,6 @@ class TestSliceLibraryFile:
         assert b"presetProfile" not in body
         assert b"filamentProfile" not in body
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_use_embedded_settings_ignored_for_stl(self, async_client: AsyncClient, slice_test_setup):
         # An STL has no embedded project settings to honour, so the flag is a
@@ -879,7 +807,6 @@ class TestSliceLibraryFile:
 
 
 class TestSliceJobs:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unknown_job_returns_404(self, async_client: AsyncClient):
         # Sweep dispatcher state so a fresh ID is unknown.
@@ -914,6 +841,32 @@ def _make_sliced_3mf(printer_model_id: str, bed_type: str | None = None) -> byte
             ),
         )
     return buf.getvalue()
+
+
+async def _seed_target_printer_preset(db_session, model: str) -> LocalPreset:
+    name = f"{model} 0.4 nozzle"
+    preset = LocalPreset(
+        name=f"# {name}",
+        preset_type="printer",
+        source="orcaslicer",
+        setting=json.dumps({"name": name, "printer_model": model}),
+    )
+    db_session.add(preset)
+    await db_session.commit()
+    return preset
+
+
+def _multipart_plate(body: bytes) -> int | None:
+    marker = b'name="plate"\r\n\r\n'
+    idx = body.find(marker)
+    if idx == -1:
+        return None
+    start = idx + len(marker)
+    end = body.find(b"\r\n", start)
+    try:
+        return int(body[start:end].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
 
 
 class TestCrossClassSliceAllLoop:
@@ -969,7 +922,19 @@ class TestCrossClassSliceAllLoop:
             zf.writestr(f"Metadata/plate_{plate_num}.png", f"P{plate_num}".encode())
         return buf.getvalue()
 
-    @pytest.mark.asyncio
+    async def _seed_x1c_archive(self, tmp_path, printer_factory, archive_factory, relative_path, *, plate_count):
+        src_3mf = tmp_path / "archives" / relative_path
+        src_3mf.parent.mkdir(parents=True, exist_ok=True)
+        src_3mf.write_bytes(self._make_multi_plate_x1c_source(plate_count=plate_count))
+        printer = await printer_factory()
+        return await archive_factory(
+            printer.id,
+            filename=src_3mf.name,
+            file_path=str(src_3mf.relative_to(tmp_path)),
+            sliced_for_model="X1C",
+            with_run=False,
+        )
+
     @pytest.mark.integration
     async def test_loops_per_plate_when_cross_class_with_plate_zero(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -979,30 +944,13 @@ class TestCrossClassSliceAllLoop:
         tmp_path = slice_test_setup["tmp_path"]
         monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
 
-        src_dir = tmp_path / "archives" / "src"
-        src_dir.mkdir(parents=True, exist_ok=True)
-        src_3mf = src_dir / "mewtwo.3mf"
-        src_3mf.write_bytes(self._make_multi_plate_x1c_source(plate_count=3))
-        printer = await printer_factory()
-        source = await archive_factory(
-            printer.id,
-            filename="mewtwo.3mf",
-            file_path=str(src_3mf.relative_to(tmp_path)),
-            sliced_for_model="X1C",
-            with_run=False,
+        source = await self._seed_x1c_archive(
+            tmp_path, printer_factory, archive_factory, "src/mewtwo.3mf", plate_count=3
         )
 
         # H2D target preset — the cross-class detector reads the
         # ``printer_model`` field off the resolved JSON.
-        h2d = LocalPreset(
-            name="# Bambu Lab H2D 0.4 nozzle",
-            preset_type="printer",
-            source="orcaslicer",
-            setting=json.dumps({"name": "Bambu Lab H2D 0.4 nozzle", "printer_model": "Bambu Lab H2D"}),
-        )
-        db_session.add(h2d)
-        await db_session.commit()
-        await db_session.refresh(h2d)
+        h2d = await _seed_target_printer_preset(db_session, "Bambu Lab H2D")
 
         # Mock sidecar: capture every request and respond with that
         # plate's single-plate output. We expect one request per plate
@@ -1016,17 +964,7 @@ class TestCrossClassSliceAllLoop:
             # the plate field by string search since the helper sends
             # ``name="plate"`` immediately followed by the value.
             body = request.content
-            plate = None
-            marker = b'name="plate"\r\n\r\n'
-            idx = body.find(marker)
-            if idx != -1:
-                # Find the next CRLF after the value start.
-                start = idx + len(marker)
-                end = body.find(b"\r\n", start)
-                try:
-                    plate = int(body[start:end].decode("utf-8"))
-                except (UnicodeDecodeError, ValueError):
-                    plate = None
+            plate = _multipart_plate(body)
             arrange_in_body = b'name="arrange"' in body
             captured_requests.append({"plate": plate, "arrange": arrange_in_body})
 
@@ -1067,8 +1005,6 @@ class TestCrossClassSliceAllLoop:
         assert plates_called == [1, 2, 3], plates_called
         assert all(arrange_used), arrange_used
 
-        # The merged archive has plate_1..plate_3.gcode inside its one
-        # output 3MF (single Bambuddy archive, three plates).
         new_archive = await db_session.get(PrintArchive, final["result"]["archive_id"])
         archive_path = tmp_path / new_archive.file_path
         with zipfile.ZipFile(archive_path, "r") as zf:
@@ -1076,11 +1012,9 @@ class TestCrossClassSliceAllLoop:
         assert "Metadata/plate_1.gcode" in entries
         assert "Metadata/plate_2.gcode" in entries
         assert "Metadata/plate_3.gcode" in entries
-        # Per-plate-result totals are summed onto the merged archive.
         assert new_archive.print_time_seconds == 600 * 3
         assert new_archive.filament_used_grams == pytest.approx(5.0 * 3)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_user_requested_arrange_also_loops_per_plate(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -1098,30 +1032,13 @@ class TestCrossClassSliceAllLoop:
         tmp_path = slice_test_setup["tmp_path"]
         monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
 
-        src_dir = tmp_path / "archives" / "src_same_class"
-        src_dir.mkdir(parents=True, exist_ok=True)
-        src_3mf = src_dir / "tray.3mf"
-        src_3mf.write_bytes(self._make_multi_plate_x1c_source(plate_count=2))
-        printer = await printer_factory()
-        source = await archive_factory(
-            printer.id,
-            filename="tray.3mf",
-            file_path=str(src_3mf.relative_to(tmp_path)),
-            sliced_for_model="X1C",
-            with_run=False,
+        source = await self._seed_x1c_archive(
+            tmp_path, printer_factory, archive_factory, "src_same_class/tray.3mf", plate_count=2
         )
 
         # X1C target: same nozzle class as the X1C source, so #1493's
         # detector stays off and only the user's flag is in play.
-        x1c = LocalPreset(
-            name="# Bambu Lab X1 Carbon 0.4 nozzle",
-            preset_type="printer",
-            source="orcaslicer",
-            setting=json.dumps({"name": "Bambu Lab X1 Carbon 0.4 nozzle", "printer_model": "Bambu Lab X1 Carbon"}),
-        )
-        db_session.add(x1c)
-        await db_session.commit()
-        await db_session.refresh(x1c)
+        x1c = await _seed_target_printer_preset(db_session, "Bambu Lab X1 Carbon")
 
         captured_requests: list[dict] = []
 
@@ -1129,16 +1046,7 @@ class TestCrossClassSliceAllLoop:
             if not _is_slice_post(request):
                 return httpx.Response(404)
             body = request.content
-            plate = None
-            marker = b'name="plate"\r\n\r\n'
-            idx = body.find(marker)
-            if idx != -1:
-                start = idx + len(marker)
-                end = body.find(b"\r\n", start)
-                try:
-                    plate = int(body[start:end].decode("utf-8"))
-                except (UnicodeDecodeError, ValueError):
-                    plate = None
+            plate = _multipart_plate(body)
             captured_requests.append(
                 {
                     "plate": plate,
@@ -1185,7 +1093,6 @@ class TestCrossClassSliceAllLoop:
         assert "Metadata/plate_1.gcode" in entries
         assert "Metadata/plate_2.gcode" in entries
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_embedded_settings_slice_all_with_arrange_still_loops(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -1202,28 +1109,11 @@ class TestCrossClassSliceAllLoop:
         tmp_path = slice_test_setup["tmp_path"]
         monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
 
-        src_dir = tmp_path / "archives" / "src_embedded"
-        src_dir.mkdir(parents=True, exist_ok=True)
-        src_3mf = src_dir / "kit.3mf"
-        src_3mf.write_bytes(self._make_multi_plate_x1c_source(plate_count=2))
-        printer = await printer_factory()
-        source = await archive_factory(
-            printer.id,
-            filename="kit.3mf",
-            file_path=str(src_3mf.relative_to(tmp_path)),
-            sliced_for_model="X1C",
-            with_run=False,
+        source = await self._seed_x1c_archive(
+            tmp_path, printer_factory, archive_factory, "src_embedded/kit.3mf", plate_count=2
         )
 
-        x1c = LocalPreset(
-            name="# Bambu Lab X1 Carbon 0.4 nozzle",
-            preset_type="printer",
-            source="orcaslicer",
-            setting=json.dumps({"name": "Bambu Lab X1 Carbon 0.4 nozzle", "printer_model": "Bambu Lab X1 Carbon"}),
-        )
-        db_session.add(x1c)
-        await db_session.commit()
-        await db_session.refresh(x1c)
+        x1c = await _seed_target_printer_preset(db_session, "Bambu Lab X1 Carbon")
 
         captured_requests: list[dict] = []
 
@@ -1231,16 +1121,7 @@ class TestCrossClassSliceAllLoop:
             if not _is_slice_post(request):
                 return httpx.Response(404)
             body = request.content
-            plate = None
-            marker = b'name="plate"\r\n\r\n'
-            idx = body.find(marker)
-            if idx != -1:
-                start = idx + len(marker)
-                end = body.find(b"\r\n", start)
-                try:
-                    plate = int(body[start:end].decode("utf-8"))
-                except (UnicodeDecodeError, ValueError):
-                    plate = None
+            plate = _multipart_plate(body)
             captured_requests.append(
                 {
                     "plate": plate,
@@ -1288,7 +1169,6 @@ class TestCrossClassSliceAllLoop:
         assert "Metadata/plate_1.gcode" in entries
         assert "Metadata/plate_2.gcode" in entries
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cross_class_arrange_survives_user_leaving_the_box_unticked(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -1301,28 +1181,11 @@ class TestCrossClassSliceAllLoop:
         tmp_path = slice_test_setup["tmp_path"]
         monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
 
-        src_dir = tmp_path / "archives" / "src_cross_single"
-        src_dir.mkdir(parents=True, exist_ok=True)
-        src_3mf = src_dir / "clip.3mf"
-        src_3mf.write_bytes(self._make_multi_plate_x1c_source(plate_count=1))
-        printer = await printer_factory()
-        source = await archive_factory(
-            printer.id,
-            filename="clip.3mf",
-            file_path=str(src_3mf.relative_to(tmp_path)),
-            sliced_for_model="X1C",
-            with_run=False,
+        source = await self._seed_x1c_archive(
+            tmp_path, printer_factory, archive_factory, "src_cross_single/clip.3mf", plate_count=1
         )
 
-        h2d = LocalPreset(
-            name="# Bambu Lab H2D 0.4 nozzle",
-            preset_type="printer",
-            source="orcaslicer",
-            setting=json.dumps({"name": "Bambu Lab H2D 0.4 nozzle", "printer_model": "Bambu Lab H2D"}),
-        )
-        db_session.add(h2d)
-        await db_session.commit()
-        await db_session.refresh(h2d)
+        h2d = await _seed_target_printer_preset(db_session, "Bambu Lab H2D")
 
         captured: dict = {}
 
@@ -1387,27 +1250,10 @@ class TestCrossClassSliceAllLoop:
         tmp_path = slice_test_setup["tmp_path"]
         monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
 
-        src_dir = tmp_path / "archives" / "src_3945"
-        src_dir.mkdir(parents=True, exist_ok=True)
-        src_3mf = src_dir / "board.3mf"
-        src_3mf.write_bytes(self._make_multi_plate_x1c_source(plate_count=plate_count))
-        printer = await printer_factory()
-        source = await archive_factory(
-            printer.id,
-            filename="board.3mf",
-            file_path=str(src_3mf.relative_to(tmp_path)),
-            sliced_for_model="X1C",
-            with_run=False,
+        source = await self._seed_x1c_archive(
+            tmp_path, printer_factory, archive_factory, "src_3945/board.3mf", plate_count=plate_count
         )
-        h2d = LocalPreset(
-            name="# Bambu Lab H2D 0.4 nozzle",
-            preset_type="printer",
-            source="orcaslicer",
-            setting=json.dumps({"name": "Bambu Lab H2D 0.4 nozzle", "printer_model": "Bambu Lab H2D"}),
-        )
-        db_session.add(h2d)
-        await db_session.commit()
-        await db_session.refresh(h2d)
+        h2d = await _seed_target_printer_preset(db_session, "Bambu Lab H2D")
 
         calls: list[tuple[int | None, bool, bool]] = []
 
@@ -1446,7 +1292,6 @@ class TestCrossClassSliceAllLoop:
         final = await _wait_for_job(async_client, resp.json()["job_id"], timeout=15.0)
         return final, calls
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_forced_arrange_that_fails_slices_the_original_layout(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -1468,7 +1313,6 @@ class TestCrossClassSliceAllLoop:
         assert final["status"] == "completed", final
         assert calls == [(1, True, True), (1, False, True)]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_forced_arrange_that_fails_keeps_the_layout_as_designed(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -1489,7 +1333,6 @@ class TestCrossClassSliceAllLoop:
         assert final["status"] == "completed", final
         assert calls == [(1, True, False), (1, False, False)]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_forced_arrange_that_fails_on_one_plate_of_slice_all(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -1511,7 +1354,6 @@ class TestCrossClassSliceAllLoop:
         assert final["status"] == "completed", final
         assert calls == [(1, True, True), (1, False, True), (2, True, True), (2, False, True)]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_forced_arrange_that_fails_as_designed_on_slice_all(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -1532,7 +1374,6 @@ class TestCrossClassSliceAllLoop:
         assert final["status"] == "completed", final
         assert calls == [(1, True, False), (1, False, False), (2, True, False), (2, False, False)]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_arrange_the_user_asked_for_still_reports_its_failure(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -1554,7 +1395,6 @@ class TestCrossClassSliceAllLoop:
         assert "auto-arranging" in (final["error_detail"] or "")
         assert calls == [(1, True, True)]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_forced_arrange_other_failure_is_not_retried_without_arrange(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -1581,77 +1421,55 @@ class TestCrossClassSliceAllLoop:
         assert all(arrange for _, arrange, _ in calls), calls
 
 
+async def _seed_cube_archive(tmp_path, printer_factory, archive_factory, *, sliced_for_model="X1C", bed_type=None):
+    src_3mf = tmp_path / "archives" / "src" / "cube.3mf"
+    src_3mf.parent.mkdir(parents=True, exist_ok=True)
+    src_3mf.write_bytes(_make_3mf_with_settings())
+    printer = await printer_factory()
+    source = await archive_factory(
+        printer.id,
+        filename=src_3mf.name,
+        file_path=str(src_3mf.relative_to(tmp_path)),
+        sliced_for_model=sliced_for_model,
+        bed_type=bed_type,
+        with_run=False,
+    )
+    return printer, source
+
+
+async def _reslice_archive(
+    async_client: AsyncClient, slice_test_setup, source_id: int, output_model: str, *, bed_type: str | None = None
+) -> int:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status_code=200,
+            content=_make_sliced_3mf(output_model, bed_type=bed_type),
+            headers={
+                "x-print-time-seconds": "600",
+                "x-filament-used-g": "5.0",
+                "x-filament-used-mm": "1600.0",
+            },
+        )
+
+    _install_mock_sidecar(handler)
+    resp = await async_client.post(
+        f"/api/v1/archives/{source_id}/slice",
+        json={
+            "printer_preset_id": slice_test_setup["printer_id"],
+            "process_preset_id": slice_test_setup["process_id"],
+            "filament_preset_id": slice_test_setup["filament_id"],
+        },
+    )
+    assert resp.status_code == 202, resp.text
+    final = await _wait_for_job(async_client, resp.json()["job_id"])
+    assert final["status"] == "completed", final
+    return final["result"]["archive_id"]
+
+
 class TestSliceArchiveResliceModel:
     """Re-slicing an archive for a different printer must stamp the new
     archive with the printer it was sliced FOR, not the source's printer."""
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_reslice_uses_target_model_not_source_model(
-        self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
-    ):
-        from backend.app.models.archive import PrintArchive
-
-        tmp_path = slice_test_setup["tmp_path"]
-        # archive_dir is a static path off the real data dir; point it under
-        # base_dir (= tmp_path) so the new archive's file resolves there.
-        monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
-
-        # Source archive: a 3MF that was sliced for an X1C.
-        src_dir = tmp_path / "archives" / "src"
-        src_dir.mkdir(parents=True, exist_ok=True)
-        src_3mf = src_dir / "cube.3mf"
-        src_3mf.write_bytes(_make_3mf_with_settings())
-        printer = await printer_factory()
-        source = await archive_factory(
-            printer.id,
-            filename="cube.3mf",
-            file_path=str(src_3mf.relative_to(tmp_path)),
-            sliced_for_model="X1C",
-            with_run=False,
-        )
-        source_id = source.id
-
-        # The slicer returns a 3MF whose embedded printer_model_id is O1D (H2D).
-        def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(
-                status_code=200,
-                content=_make_sliced_3mf("O1D"),
-                headers={
-                    "x-print-time-seconds": "600",
-                    "x-filament-used-g": "5.0",
-                    "x-filament-used-mm": "1600.0",
-                },
-            )
-
-        _install_mock_sidecar(handler)
-
-        resp = await async_client.post(
-            f"/api/v1/archives/{source_id}/slice",
-            json={
-                "printer_preset_id": slice_test_setup["printer_id"],
-                "process_preset_id": slice_test_setup["process_id"],
-                "filament_preset_id": slice_test_setup["filament_id"],
-            },
-        )
-        assert resp.status_code == 202, resp.text
-
-        final = await _wait_for_job(async_client, resp.json()["job_id"])
-        assert final["status"] == "completed", final
-
-        new_id = final["result"]["archive_id"]
-        assert new_id != source_id
-
-        new_archive = await db_session.get(PrintArchive, new_id)
-        # The fix: the re-sliced archive reflects H2D — the printer it was
-        # sliced for — instead of inheriting X1C from the source archive.
-        assert new_archive.sliced_for_model == "H2D"
-
-        # Source archive is untouched.
-        source_reloaded = await db_session.get(PrintArchive, source_id)
-        assert source_reloaded.sliced_for_model == "X1C"
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cross_model_reslice_drops_source_printer_id(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -1666,57 +1484,21 @@ class TestSliceArchiveResliceModel:
         tmp_path = slice_test_setup["tmp_path"]
         monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
 
-        src_dir = tmp_path / "archives" / "src"
-        src_dir.mkdir(parents=True, exist_ok=True)
-        src_3mf = src_dir / "cube.3mf"
-        src_3mf.write_bytes(_make_3mf_with_settings())
-        source_printer = await printer_factory()
-        source = await archive_factory(
-            source_printer.id,
-            filename="cube.3mf",
-            file_path=str(src_3mf.relative_to(tmp_path)),
-            sliced_for_model="X1C",
-            with_run=False,
-        )
-        source_id = source.id
-        source_printer_id = source_printer.id
+        source_printer, source = await _seed_cube_archive(tmp_path, printer_factory, archive_factory)
 
-        def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(
-                status_code=200,
-                content=_make_sliced_3mf("O1D"),  # H2D
-                headers={
-                    "x-print-time-seconds": "600",
-                    "x-filament-used-g": "5.0",
-                    "x-filament-used-mm": "1600.0",
-                },
-            )
+        archive_id = await _reslice_archive(async_client, slice_test_setup, source.id, "O1D")
 
-        _install_mock_sidecar(handler)
-
-        resp = await async_client.post(
-            f"/api/v1/archives/{source_id}/slice",
-            json={
-                "printer_preset_id": slice_test_setup["printer_id"],
-                "process_preset_id": slice_test_setup["process_id"],
-                "filament_preset_id": slice_test_setup["filament_id"],
-            },
-        )
-        assert resp.status_code == 202, resp.text
-        final = await _wait_for_job(async_client, resp.json()["job_id"])
-        assert final["status"] == "completed", final
-
-        new_archive = await db_session.get(PrintArchive, final["result"]["archive_id"])
+        assert archive_id != source.id
+        new_archive = await db_session.get(PrintArchive, archive_id)
         assert new_archive.sliced_for_model == "H2D"
         # Card / reprint modal will now fall back to the sliced_for_model
         # badge instead of showing the source printer's name.
         assert new_archive.printer_id is None
 
-        # Source untouched: still bound to its original printer.
-        source_reloaded = await db_session.get(PrintArchive, source_id)
-        assert source_reloaded.printer_id == source_printer_id
+        await db_session.refresh(source)
+        assert source.printer_id == source_printer.id
+        assert source.sliced_for_model == "X1C"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_same_model_reslice_preserves_source_printer_id(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -1729,50 +1511,15 @@ class TestSliceArchiveResliceModel:
         tmp_path = slice_test_setup["tmp_path"]
         monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
 
-        src_dir = tmp_path / "archives" / "src"
-        src_dir.mkdir(parents=True, exist_ok=True)
-        src_3mf = src_dir / "cube.3mf"
-        src_3mf.write_bytes(_make_3mf_with_settings())
-        source_printer = await printer_factory()
-        source = await archive_factory(
-            source_printer.id,
-            filename="cube.3mf",
-            file_path=str(src_3mf.relative_to(tmp_path)),
-            sliced_for_model="X1C",
-            with_run=False,
-        )
+        source_printer, source = await _seed_cube_archive(tmp_path, printer_factory, archive_factory)
 
-        def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(
-                status_code=200,
-                content=_make_sliced_3mf("BL-P001"),  # X1C — same model as source
-                headers={
-                    "x-print-time-seconds": "600",
-                    "x-filament-used-g": "5.0",
-                    "x-filament-used-mm": "1600.0",
-                },
-            )
+        archive_id = await _reslice_archive(async_client, slice_test_setup, source.id, "BL-P001")
 
-        _install_mock_sidecar(handler)
-
-        resp = await async_client.post(
-            f"/api/v1/archives/{source.id}/slice",
-            json={
-                "printer_preset_id": slice_test_setup["printer_id"],
-                "process_preset_id": slice_test_setup["process_id"],
-                "filament_preset_id": slice_test_setup["filament_id"],
-            },
-        )
-        assert resp.status_code == 202, resp.text
-        final = await _wait_for_job(async_client, resp.json()["job_id"])
-        assert final["status"] == "completed", final
-
-        new_archive = await db_session.get(PrintArchive, final["result"]["archive_id"])
+        new_archive = await db_session.get(PrintArchive, archive_id)
         assert new_archive.sliced_for_model == "X1C"
         # Same-model: keep the source's printer assignment so reprint pre-selects it.
         assert new_archive.printer_id == source_printer.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reslice_with_unknown_source_model_preserves_printer_id(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -1787,45 +1534,13 @@ class TestSliceArchiveResliceModel:
         tmp_path = slice_test_setup["tmp_path"]
         monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
 
-        src_dir = tmp_path / "archives" / "src"
-        src_dir.mkdir(parents=True, exist_ok=True)
-        src_3mf = src_dir / "cube.3mf"
-        src_3mf.write_bytes(_make_3mf_with_settings())
-        source_printer = await printer_factory()
-        source = await archive_factory(
-            source_printer.id,
-            filename="cube.3mf",
-            file_path=str(src_3mf.relative_to(tmp_path)),
-            sliced_for_model=None,
-            with_run=False,
+        source_printer, source = await _seed_cube_archive(
+            tmp_path, printer_factory, archive_factory, sliced_for_model=None
         )
 
-        def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(
-                status_code=200,
-                content=_make_sliced_3mf("O1D"),
-                headers={
-                    "x-print-time-seconds": "600",
-                    "x-filament-used-g": "5.0",
-                    "x-filament-used-mm": "1600.0",
-                },
-            )
+        archive_id = await _reslice_archive(async_client, slice_test_setup, source.id, "O1D")
 
-        _install_mock_sidecar(handler)
-
-        resp = await async_client.post(
-            f"/api/v1/archives/{source.id}/slice",
-            json={
-                "printer_preset_id": slice_test_setup["printer_id"],
-                "process_preset_id": slice_test_setup["process_id"],
-                "filament_preset_id": slice_test_setup["filament_id"],
-            },
-        )
-        assert resp.status_code == 202, resp.text
-        final = await _wait_for_job(async_client, resp.json()["job_id"])
-        assert final["status"] == "completed", final
-
-        new_archive = await db_session.get(PrintArchive, final["result"]["archive_id"])
+        new_archive = await db_session.get(PrintArchive, archive_id)
         # Insufficient info to decide cross-model → preserve printer_id.
         assert new_archive.printer_id == source_printer.id
 
@@ -1848,7 +1563,6 @@ class TestSliceArchiveReslicedThumbnail:
             zf.writestr("Auxiliaries/.thumbnails/thumbnail_middle.png", b"COVER_ART")
         return buf.getvalue()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_uses_source_plate_png_when_sliced_output_lacks_one(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -1911,7 +1625,6 @@ class TestSliceArchiveReslicedThumbnail:
             "Re-sliced archive's thumbnail should be the source's per-plate render, not the Auxiliaries cover art."
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_falls_back_to_auxiliaries_when_source_lacks_plate_png(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -1979,7 +1692,6 @@ class TestSliceArchiveReslicedBedType:
     card shows the right build-plate badge (the card reads the column, not
     extra_data, so the value was previously invisible after a re-slice)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bed_type_lifted_from_sliced_output(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -1989,54 +1701,19 @@ class TestSliceArchiveReslicedBedType:
         tmp_path = slice_test_setup["tmp_path"]
         monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
 
-        src_dir = tmp_path / "archives" / "src"
-        src_dir.mkdir(parents=True, exist_ok=True)
-        src_3mf = src_dir / "cube.3mf"
-        src_3mf.write_bytes(_make_3mf_with_settings())
-        printer = await printer_factory()
-        source = await archive_factory(
-            printer.id,
-            filename="cube.3mf",
-            file_path=str(src_3mf.relative_to(tmp_path)),
-            sliced_for_model="X1C",
-            bed_type="Cool Plate",
-            with_run=False,
-        )
+        _, source = await _seed_cube_archive(tmp_path, printer_factory, archive_factory, bed_type="Cool Plate")
 
         # Mock slicer: produced 3MF declares a different plate type than
         # the source archive's ``Cool Plate``. The new column must reflect
         # the slicer's value (the user picked a different plate in the
         # SliceModal) instead of inheriting the source's.
-        def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(
-                status_code=200,
-                content=_make_sliced_3mf("O1D", bed_type="Textured PEI Plate"),
-                headers={
-                    "x-print-time-seconds": "600",
-                    "x-filament-used-g": "5.0",
-                    "x-filament-used-mm": "1600.0",
-                },
-            )
-
-        _install_mock_sidecar(handler)
-
-        resp = await async_client.post(
-            f"/api/v1/archives/{source.id}/slice",
-            json={
-                "printer_preset_id": slice_test_setup["printer_id"],
-                "process_preset_id": slice_test_setup["process_id"],
-                "filament_preset_id": slice_test_setup["filament_id"],
-            },
+        archive_id = await _reslice_archive(
+            async_client, slice_test_setup, source.id, "O1D", bed_type="Textured PEI Plate"
         )
-        assert resp.status_code == 202, resp.text
 
-        final = await _wait_for_job(async_client, resp.json()["job_id"])
-        assert final["status"] == "completed", final
-
-        new = await db_session.get(PrintArchive, final["result"]["archive_id"])
+        new = await db_session.get(PrintArchive, archive_id)
         assert new.bed_type == "Textured PEI Plate"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bed_type_falls_back_to_source_when_missing_from_output(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -2049,48 +1726,11 @@ class TestSliceArchiveReslicedBedType:
         tmp_path = slice_test_setup["tmp_path"]
         monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
 
-        src_dir = tmp_path / "archives" / "src"
-        src_dir.mkdir(parents=True, exist_ok=True)
-        src_3mf = src_dir / "cube.3mf"
-        src_3mf.write_bytes(_make_3mf_with_settings())
-        printer = await printer_factory()
-        source = await archive_factory(
-            printer.id,
-            filename="cube.3mf",
-            file_path=str(src_3mf.relative_to(tmp_path)),
-            sliced_for_model="X1C",
-            bed_type="Cool Plate",
-            with_run=False,
-        )
+        _, source = await _seed_cube_archive(tmp_path, printer_factory, archive_factory, bed_type="Cool Plate")
 
-        def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(
-                status_code=200,
-                # No bed_type embedded — simulates a sidecar that drops it.
-                content=_make_sliced_3mf("O1D"),
-                headers={
-                    "x-print-time-seconds": "600",
-                    "x-filament-used-g": "5.0",
-                    "x-filament-used-mm": "1600.0",
-                },
-            )
+        archive_id = await _reslice_archive(async_client, slice_test_setup, source.id, "O1D")
 
-        _install_mock_sidecar(handler)
-
-        resp = await async_client.post(
-            f"/api/v1/archives/{source.id}/slice",
-            json={
-                "printer_preset_id": slice_test_setup["printer_id"],
-                "process_preset_id": slice_test_setup["process_id"],
-                "filament_preset_id": slice_test_setup["filament_id"],
-            },
-        )
-        assert resp.status_code == 202, resp.text
-
-        final = await _wait_for_job(async_client, resp.json()["job_id"])
-        assert final["status"] == "completed", final
-
-        new = await db_session.get(PrintArchive, final["result"]["archive_id"])
+        new = await db_session.get(PrintArchive, archive_id)
         assert new.bed_type == "Cool Plate"
 
 
@@ -2199,7 +1839,6 @@ class TestIsArrangeFailure:
 
 
 class TestSliceSlicerRejection:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_3mf_surfaces_slicer_rejection_instead_of_falling_back(
         self, async_client: AsyncClient, db_session, slice_test_setup
@@ -2256,12 +1895,6 @@ class TestSliceSlicerRejection:
         assert call_count["n"] == 1
 
 
-# ---------------------------------------------------------------------------
-# Nozzle-class re-slice guard — single-nozzle <-> dual-nozzle (H2D) is blocked
-# ---------------------------------------------------------------------------
-
-from fastapi import HTTPException  # noqa: E402
-
 from backend.app.api.routes.library import (  # noqa: E402
     _canonical_printer_model,
     guard_nozzle_class_reslice,
@@ -2295,54 +1928,27 @@ class TestNozzleClassGuard:
     def _request() -> object:
         return type("_Req", (), {})()
 
-    @pytest.mark.asyncio
-    async def test_single_to_dual_is_allowed(self, monkeypatch):
-        """Cross-class re-slice: handled by the two-pass converter, so the
-        guard does NOT raise."""
+    @pytest.mark.parametrize(
+        ("source_model", "target_model"),
+        [
+            pytest.param("X1C", "H2D", id="single-to-dual"),
+            pytest.param("H2D", "X1C", id="dual-to-single"),
+            pytest.param("X1C", "P1S", id="same-nozzle-class"),
+            pytest.param(None, "H2D", id="missing-source-model"),
+        ],
+    )
+    async def test_reslice_is_allowed(self, monkeypatch, source_model, target_model):
         import backend.app.api.routes.library as lib
 
         async def _target(_db, _user, _request):
-            return "H2D"
+            return target_model
 
         monkeypatch.setattr(lib, "_resolve_target_printer_model", _target)
-        # No raise — the converter handles this case now.
-        await guard_nozzle_class_reslice(None, None, self._request(), "X1C")
+        await guard_nozzle_class_reslice(None, None, self._request(), source_model)
 
-    @pytest.mark.asyncio
-    async def test_dual_to_single_is_allowed(self, monkeypatch):
-        import backend.app.api.routes.library as lib
-
-        async def _target(_db, _user, _request):
-            return "X1C"
-
-        monkeypatch.setattr(lib, "_resolve_target_printer_model", _target)
-        await guard_nozzle_class_reslice(None, None, self._request(), "H2D")
-
-    @pytest.mark.asyncio
-    async def test_same_nozzle_class_is_allowed(self, monkeypatch):
-        import backend.app.api.routes.library as lib
-
-        async def _target(_db, _user, _request):
-            return "P1S"
-
-        monkeypatch.setattr(lib, "_resolve_target_printer_model", _target)
-        await guard_nozzle_class_reslice(None, None, self._request(), "X1C")
-
-    @pytest.mark.asyncio
-    async def test_no_source_model_is_a_noop(self, monkeypatch):
-        import backend.app.api.routes.library as lib
-
-        async def _target(_db, _user, _request):
-            return "H2D"
-
-        monkeypatch.setattr(lib, "_resolve_target_printer_model", _target)
-        await guard_nozzle_class_reslice(None, None, self._request(), None)
-
-    @pytest.mark.asyncio
     async def test_null_request_is_a_noop(self):
         await guard_nozzle_class_reslice(None, None, None, "X1C")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_reslice_x1c_to_h2d_preset_path_is_not_400(
         self, async_client: AsyncClient, db_session, slice_test_setup, printer_factory, archive_factory, monkeypatch
@@ -2367,15 +1973,7 @@ class TestNozzleClassGuard:
             with_run=False,
         )
 
-        h2d = LocalPreset(
-            name="# Bambu Lab H2D 0.4 nozzle",
-            preset_type="printer",
-            source="orcaslicer",
-            setting=json.dumps({"name": "Bambu Lab H2D 0.4 nozzle", "printer_model": "Bambu Lab H2D"}),
-        )
-        db_session.add(h2d)
-        await db_session.commit()
-        await db_session.refresh(h2d)
+        h2d = await _seed_target_printer_preset(db_session, "Bambu Lab H2D")
 
         resp = await async_client.post(
             f"/api/v1/archives/{source.id}/slice",
@@ -2447,24 +2045,7 @@ class TestUnusedSlotSubstitutionOnSinglePlateSource:
             pos = body.find(marker, end)
         return names
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_unused_slots_are_substituted_when_the_body_omits_plate(
-        self, async_client: AsyncClient, db_session, slice_test_setup
-    ):
-        tmp_path = slice_test_setup["tmp_path"]
-        src = tmp_path / "library" / "files" / "train.3mf"
-        src.write_bytes(self._single_plate_using_only_slot_3())
-        threemf = LibraryFile(
-            filename="train.3mf",
-            file_path=str(src.relative_to(tmp_path)),
-            file_type="3mf",
-            file_size=src.stat().st_size,
-        )
-        db_session.add(threemf)
-
-        # Four distinguishable filament presets, one per project slot. Only
-        # slot 3's is compatible with the target in the reported scenario.
+    async def _seed_filament_slots_and_capture(self, db_session) -> tuple[list[LocalPreset], list[list[str]]]:
         slots = []
         for i in range(1, 5):
             p = LocalPreset(
@@ -2476,9 +2057,6 @@ class TestUnusedSlotSubstitutionOnSinglePlateSource:
             db_session.add(p)
             slots.append(p)
         await db_session.commit()
-        await db_session.refresh(threemf)
-        for p in slots:
-            await db_session.refresh(p)
 
         captured: list[list[str]] = []
 
@@ -2497,6 +2075,26 @@ class TestUnusedSlotSubstitutionOnSinglePlateSource:
             )
 
         _install_mock_sidecar(handler)
+        return slots, captured
+
+    @pytest.mark.integration
+    async def test_unused_slots_are_substituted_when_the_body_omits_plate(
+        self, async_client: AsyncClient, db_session, slice_test_setup
+    ):
+        tmp_path = slice_test_setup["tmp_path"]
+        src = tmp_path / "library" / "files" / "train.3mf"
+        src.write_bytes(self._single_plate_using_only_slot_3())
+        threemf = LibraryFile(
+            filename="train.3mf",
+            file_path=str(src.relative_to(tmp_path)),
+            file_type="3mf",
+            file_size=src.stat().st_size,
+        )
+        db_session.add(threemf)
+
+        # Four distinguishable filament presets, one per project slot. Only
+        # slot 3's is compatible with the target in the reported scenario.
+        slots, captured = await self._seed_filament_slots_and_capture(db_session)
         response = await async_client.post(
             f"/api/v1/library/files/{threemf.id}/slice",
             json={
@@ -2518,7 +2116,6 @@ class TestUnusedSlotSubstitutionOnSinglePlateSource:
         # plate doesn't print with can fail the CLI's validators.
         assert captured[0] == ["slot3", "slot3", "slot3", "slot3"], captured[0]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_slice_all_keeps_every_slot(self, async_client: AsyncClient, db_session, slice_test_setup):
         """``plate=0`` is the all-plates sentinel, so nothing is unused.
@@ -2564,38 +2161,7 @@ class TestUnusedSlotSubstitutionOnSinglePlateSource:
         )
         db_session.add(threemf)
 
-        slots = []
-        for i in range(1, 5):
-            p = LocalPreset(
-                name=f"slot{i}",
-                preset_type="filament",
-                source="orcaslicer",
-                setting=json.dumps({"name": f"slot{i}", "type": "filament"}),
-            )
-            db_session.add(p)
-            slots.append(p)
-        await db_session.commit()
-        await db_session.refresh(threemf)
-        for p in slots:
-            await db_session.refresh(p)
-
-        captured: list[list[str]] = []
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            if not _is_slice_post(request):
-                return httpx.Response(404)
-            captured.append(self._filament_names_sent(request.content))
-            return httpx.Response(
-                status_code=200,
-                content=_make_3mf_with_settings(),
-                headers={
-                    "x-print-time-seconds": "100",
-                    "x-filament-used-g": "1.0",
-                    "x-filament-used-mm": "100",
-                },
-            )
-
-        _install_mock_sidecar(handler)
+        slots, captured = await self._seed_filament_slots_and_capture(db_session)
         response = await async_client.post(
             f"/api/v1/library/files/{threemf.id}/slice",
             json={
@@ -2666,10 +2232,8 @@ class TestFilamentRequirementsFullSlots:
         )
         db_session.add(lib)
         await db_session.commit()
-        await db_session.refresh(lib)
         return lib.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_full_slots_returns_one_row_per_project_slot(
         self, async_client: AsyncClient, db_session, slice_test_setup
@@ -2683,11 +2247,9 @@ class TestFilamentRequirementsFullSlots:
         assert [f["slot_id"] for f in filaments] == [1, 2, 3, 4]
         # Only slot 4 prints, so only its row is selectable in the modal.
         assert [f["used_in_plate"] for f in filaments] == [False, False, False, True]
-        # The used row keeps what the slice actually reported.
         assert filaments[3]["used_grams"] == 105.9
         assert filaments[3]["tray_info_idx"] == "GFL99"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_print_path_still_gets_only_the_used_slot(
         self, async_client: AsyncClient, db_session, slice_test_setup
@@ -2706,7 +2268,6 @@ class TestFilamentRequirementsFullSlots:
         assert [f["slot_id"] for f in filaments] == [4]
         assert filaments[0]["used_in_plate"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unsliced_sources_are_unaffected_by_the_flag(
         self, async_client: AsyncClient, db_session, slice_test_setup
@@ -2731,7 +2292,6 @@ class TestFilamentRequirementsFullSlots:
         )
         db_session.add(lib)
         await db_session.commit()
-        await db_session.refresh(lib)
 
         with_flag = await async_client.get(
             f"/api/v1/library/files/{lib.id}/filament-requirements?plate_id=1&full_slots=true"

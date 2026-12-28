@@ -1,3 +1,4 @@
+import { formatElapsed } from '../utils/date';
 import { Cloud, CloudOff, Cog, Grid2x2, Loader2, Plus, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -233,7 +234,6 @@ function FilamentAnalysisSpinner({
     /* keep raw on malformed encoding */
   }
 
-  // Elapsed-time tick.
   useEffect(() => {
     const startedAt = Date.now();
     const id = setInterval(() => setElapsed(Math.floor((Date.now() - startedAt) / 1000)), 1000);
@@ -317,17 +317,6 @@ function FilamentAnalysisSpinner({
       )}
     </div>
   );
-}
-
-function formatElapsed(seconds: number): string {
-  const s = Math.max(0, Math.floor(seconds));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  const remS = s % 60;
-  if (m < 60) return `${m}m ${remS}s`;
-  const h = Math.floor(m / 60);
-  const remM = m % 60;
-  return `${h}h ${remM}m`;
 }
 
 // The slicer's own default when nothing supplies a colour — Bambu green. Shown
@@ -1214,7 +1203,7 @@ export function SliceModal({ source, onClose, defaultAutoArrange = false }: Slic
       return api.sliceArchive(source.id, body);
     },
     onSuccess: (enqueue) => {
-      trackJob(enqueue.job_id, source.kind, source.filename);
+      trackJob(enqueue.job_id, source.filename);
       onClose();
     },
     onError: (err: unknown) => {
@@ -1332,7 +1321,6 @@ export function SliceModal({ source, onClose, defaultAutoArrange = false }: Slic
         className="w-full max-w-xl lg:max-w-5xl xl:max-w-7xl 2xl:max-w-[96rem] max-h-[85vh] flex flex-col rounded-lg bg-bambu-dark-secondary border border-bambu-dark-tertiary/60"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex-shrink-0 flex items-start justify-between gap-3 px-4 pt-4 pb-3 border-b border-bambu-dark-tertiary/40">
           <div className="min-w-0">
             <h3 className="text-white font-medium flex items-center gap-2">

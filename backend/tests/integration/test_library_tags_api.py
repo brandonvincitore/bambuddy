@@ -6,19 +6,12 @@ from httpx import AsyncClient
 
 @pytest.fixture
 async def folder_factory(db_session):
-    """Minimal folder factory shared across the tests in this module."""
-    _counter = [0]
-
-    async def _create_folder(**kwargs):
+    async def _create_folder(name):
         from backend.app.models.library import LibraryFolder
 
-        _counter[0] += 1
-        defaults = {"name": f"Folder {_counter[0]}"}
-        defaults.update(kwargs)
-        f = LibraryFolder(**defaults)
+        f = LibraryFolder(name=name)
         db_session.add(f)
         await db_session.commit()
-        await db_session.refresh(f)
         return f
 
     return _create_folder
@@ -26,7 +19,6 @@ async def folder_factory(db_session):
 
 @pytest.fixture
 async def file_factory(db_session):
-    """Minimal file factory shared across the tests in this module."""
     _counter = [0]
 
     async def _create_file(**kwargs):
@@ -43,16 +35,12 @@ async def file_factory(db_session):
         f = LibraryFile(**defaults)
         db_session.add(f)
         await db_session.commit()
-        await db_session.refresh(f)
         return f
 
     return _create_file
 
 
 class TestLibraryTagCRUD:
-    """Catalog CRUD: create / list / rename / delete."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_tag_and_list(self, async_client: AsyncClient):
         r = await async_client.post("/api/v1/library/tags", json={"name": "toy"})
@@ -66,14 +54,12 @@ class TestLibraryTagCRUD:
         names = [t["name"] for t in r.json()]
         assert "toy" in names
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_tag_strips_whitespace(self, async_client: AsyncClient):
         r = await async_client.post("/api/v1/library/tags", json={"name": "  kid-safe  "})
         assert r.status_code == 201
         assert r.json()["name"] == "kid-safe"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_duplicate_case_insensitive_409(self, async_client: AsyncClient):
         """'Toys' / 'toys' / 'TOYS  ' all collide on name_key."""
@@ -83,7 +69,6 @@ class TestLibraryTagCRUD:
             r = await async_client.post("/api/v1/library/tags", json={"name": dup})
             assert r.status_code == 409, dup
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rename_tag(self, async_client: AsyncClient):
         r = await async_client.post("/api/v1/library/tags", json={"name": "kidsafe"})
@@ -92,7 +77,6 @@ class TestLibraryTagCRUD:
         assert r.status_code == 200
         assert r.json()["name"] == "kid-safe"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rename_collision_409(self, async_client: AsyncClient):
         a = (await async_client.post("/api/v1/library/tags", json={"name": "a"})).json()
@@ -105,7 +89,6 @@ class TestLibraryTagCRUD:
         r = await async_client.patch(f"/api/v1/library/tags/{a['id']}", json={"name": "a"})
         assert r.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_tag_cascades_associations_keeps_file(self, async_client: AsyncClient, file_factory):
         f = await file_factory()
@@ -117,16 +100,12 @@ class TestLibraryTagCRUD:
         r = await async_client.delete(f"/api/v1/library/tags/{tag['id']}")
         assert r.status_code == 204
 
-        # Tag list no longer contains it.
         names = [t["name"] for t in (await async_client.get("/api/v1/library/tags")).json()]
         assert "x" not in names
         # File still listed (CASCADE only dropped the association row).
-        r = await async_client.get(
-            f"/api/v1/library/files?folder_id={f.folder_id}" if f.folder_id else "/api/v1/library/files"
-        )
+        r = await async_client.get("/api/v1/library/files")
         assert any(item["id"] == f.id for item in r.json())
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_unknown_tag_404(self, async_client: AsyncClient):
         r = await async_client.delete("/api/v1/library/tags/999999")
@@ -134,9 +113,6 @@ class TestLibraryTagCRUD:
 
 
 class TestLibraryTagBulkAssign:
-    """Bulk-assign: add / remove / replace + per-action assertions."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_is_idempotent(self, async_client: AsyncClient, file_factory):
         f = await file_factory()
@@ -149,11 +125,9 @@ class TestLibraryTagBulkAssign:
         # Second call adds 0 — pair already exists; route remains 200 not 409.
         assert r2.status_code == 200
         assert r2.json()["associations_added"] == 0
-        # And the file_count for the tag is still exactly 1.
         tags = (await async_client.get("/api/v1/library/tags")).json()
         assert next(x["file_count"] for x in tags if x["id"] == t["id"]) == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_remove_drops_only_listed_tags(self, async_client: AsyncClient, file_factory):
         f = await file_factory()
@@ -163,20 +137,17 @@ class TestLibraryTagBulkAssign:
             "/api/v1/library/tags/bulk-assign",
             json={"file_ids": [f.id], "tag_ids": [a["id"], b["id"]], "action": "add"},
         )
-        # Remove only `a`. `b` should still be on the file.
         r = await async_client.post(
             "/api/v1/library/tags/bulk-assign",
             json={"file_ids": [f.id], "tag_ids": [a["id"]], "action": "remove"},
         )
         assert r.status_code == 200
         assert r.json()["associations_removed"] == 1
-        # Tag-filter listing by `b` still returns the file.
         r = await async_client.get(f"/api/v1/library/files?tag_ids={b['id']}")
         assert {x["id"] for x in r.json()} == {f.id}
         r = await async_client.get(f"/api/v1/library/files?tag_ids={a['id']}")
         assert {x["id"] for x in r.json()} == set()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_replace_with_empty_tag_set_clears(self, async_client: AsyncClient, file_factory):
         f = await file_factory()
@@ -185,19 +156,16 @@ class TestLibraryTagBulkAssign:
             "/api/v1/library/tags/bulk-assign",
             json={"file_ids": [f.id], "tag_ids": [a["id"]], "action": "add"},
         )
-        # Replace with [] → file ends up with no tags.
         r = await async_client.post(
             "/api/v1/library/tags/bulk-assign",
             json={"file_ids": [f.id], "tag_ids": [], "action": "replace"},
         )
         assert r.status_code == 200
         assert r.json()["associations_removed"] == 1
-        # File listing shows empty tags array.
         r = await async_client.get("/api/v1/library/files?include_root=false")
         item = next(x for x in r.json() if x["id"] == f.id)
         assert item["tags"] == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unknown_file_ids_silently_skipped(self, async_client: AsyncClient, file_factory):
         """Unknown / inaccessible file ids must not 404 the whole call — the
@@ -214,7 +182,6 @@ class TestLibraryTagBulkAssign:
         assert body["files_updated"] == 1
         assert body["associations_added"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_invalid_action_422(self, async_client: AsyncClient, file_factory):
         f = await file_factory()
@@ -228,7 +195,6 @@ class TestLibraryTagBulkAssign:
 class TestLibraryTagFilter:
     """list_files?tag_ids=… — AND semantics + folder bypass."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_and_semantics(self, async_client: AsyncClient, file_factory):
         a_only = await file_factory(filename="a_only.3mf")
@@ -244,14 +210,11 @@ class TestLibraryTagFilter:
             "/api/v1/library/tags/bulk-assign",
             json={"file_ids": [b_only.id, ab.id], "tag_ids": [b["id"]], "action": "add"},
         )
-        # Filter by A alone → a_only + ab
         r = await async_client.get(f"/api/v1/library/files?tag_ids={a['id']}")
         assert {x["id"] for x in r.json()} == {a_only.id, ab.id}
-        # Filter by A AND B → only ab
         r = await async_client.get(f"/api/v1/library/files?tag_ids={a['id']}&tag_ids={b['id']}")
         assert {x["id"] for x in r.json()} == {ab.id}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tag_filter_ignores_folder_id(self, async_client: AsyncClient, folder_factory, file_factory):
         """Tag filter is cross-cutting — passing folder_id must NOT narrow the
@@ -274,7 +237,6 @@ class TestLibraryTagFilter:
         r = await async_client.get(f"/api/v1/library/files?folder_id={folder_a.id}&tag_ids={tag['id']}")
         assert {x["id"] for x in r.json()} == {in_a.id, in_b.id}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_file_listing_includes_tags_array(self, async_client: AsyncClient, file_factory):
         f = await file_factory()

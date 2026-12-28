@@ -13,20 +13,16 @@ def test_navigation_and_sidebar(page):
     """Test sidebar navigation and all main pages."""
     print("\n=== Testing Navigation & Sidebar ===")
 
-    # Go to home page
     page.goto(BASE_URL)
     page.wait_for_load_state("networkidle")
 
-    # Take initial screenshot
     page.screenshot(path="/tmp/bambuddy_home.png", full_page=True)
     print("✓ Home page loaded")
 
-    # Check sidebar is visible
     sidebar = page.locator("nav").first
     expect(sidebar).to_be_visible()
     print("✓ Sidebar is visible")
 
-    # Test navigation to each main page
     nav_items = [
         ("Printers", "/"),
         ("Archives", "/archives"),
@@ -71,7 +67,6 @@ def test_printers_page(page):
     if ams_elements:
         print(f"✓ Found {len(ams_elements)} AMS unit(s) displayed")
 
-    # Take screenshot
     page.screenshot(path="/tmp/bambuddy_printers.png", full_page=True)
     print("✓ Printers page screenshot saved")
 
@@ -100,7 +95,6 @@ def test_archives_page(page):
     if upload_btn.is_visible():
         print("✓ Upload button found")
 
-    # Take screenshot
     page.screenshot(path="/tmp/bambuddy_archives.png", full_page=True)
     print("✓ Archives page screenshot saved")
 
@@ -121,7 +115,6 @@ def test_queue_page(page):
     if "Queue" in page_content or "queue" in page_content.lower():
         print("✓ Queue page content detected")
 
-    # Take screenshot
     page.screenshot(path="/tmp/bambuddy_queue.png", full_page=True)
     print("✓ Queue page screenshot saved")
 
@@ -145,7 +138,6 @@ def test_statistics_page(page):
     if found_stats:
         print(f"✓ Statistics found: {', '.join(found_stats)}")
 
-    # Take screenshot
     page.screenshot(path="/tmp/bambuddy_statistics.png", full_page=True)
     print("✓ Statistics page screenshot saved")
 
@@ -173,7 +165,6 @@ def test_settings_page(page):
         if section in page_content:
             print(f"✓ Settings section found: {section}")
 
-    # Take screenshot
     page.screenshot(path="/tmp/bambuddy_settings.png", full_page=True)
     print("✓ Settings page screenshot saved")
 
@@ -274,7 +265,6 @@ def test_responsive_design(page):
         page.screenshot(path=f"/tmp/bambuddy_{name.lower()}.png", full_page=True)
         print(f"✓ {name} viewport ({width}x{height}) screenshot saved")
 
-    # Reset to desktop
     page.set_viewport_size({"width": 1920, "height": 1080})
 
     return True
@@ -343,7 +333,6 @@ def run_comprehensive_test():
         context = browser.new_context(viewport={"width": 1920, "height": 1080})
         page = context.new_page()
 
-        # Enable console logging
         page.on("console", lambda msg: print(f"  [Browser] {msg.text}") if msg.type == "error" else None)
 
         tests = [
@@ -370,7 +359,6 @@ def run_comprehensive_test():
 
         browser.close()
 
-    # Summary
     print("\n" + "=" * 60)
     print("TEST SUMMARY")
     print("=" * 60)

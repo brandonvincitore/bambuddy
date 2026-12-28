@@ -27,17 +27,10 @@ async def get_user_email_preferences(
 
     Returns defaults (all enabled) if no preferences are saved yet.
     """
-    if current_user is None:
-        # Auth is disabled; no user context available, return defaults
-        return UserEmailPreferenceResponse(
-            notify_print_start=True,
-            notify_print_complete=True,
-            notify_print_failed=True,
-            notify_print_stopped=True,
-        )
-
-    result = await db.execute(select(UserEmailPreference).where(UserEmailPreference.user_id == current_user.id))
-    pref = result.scalar_one_or_none()
+    pref = None
+    if current_user is not None:
+        result = await db.execute(select(UserEmailPreference).where(UserEmailPreference.user_id == current_user.id))
+        pref = result.scalar_one_or_none()
 
     if pref is None:
         # Return defaults
@@ -74,19 +67,12 @@ async def update_user_email_preferences(
     pref = result.scalar_one_or_none()
 
     if pref is None:
-        pref = UserEmailPreference(
-            user_id=current_user.id,
-            notify_print_start=data.notify_print_start,
-            notify_print_complete=data.notify_print_complete,
-            notify_print_failed=data.notify_print_failed,
-            notify_print_stopped=data.notify_print_stopped,
-        )
+        pref = UserEmailPreference(user_id=current_user.id)
         db.add(pref)
-    else:
-        pref.notify_print_start = data.notify_print_start
-        pref.notify_print_complete = data.notify_print_complete
-        pref.notify_print_failed = data.notify_print_failed
-        pref.notify_print_stopped = data.notify_print_stopped
+    pref.notify_print_start = data.notify_print_start
+    pref.notify_print_complete = data.notify_print_complete
+    pref.notify_print_failed = data.notify_print_failed
+    pref.notify_print_stopped = data.notify_print_stopped
 
     await db.commit()
     await db.refresh(pref)

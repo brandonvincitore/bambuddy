@@ -484,9 +484,7 @@ export function ForecastPanel({ spools, spoolmanMode = false }: { spools: Invent
   return (
     <div className="space-y-5">
 
-      {/* ── Toolbar ── */}
       <div className="flex flex-wrap items-center gap-3">
-        {/* Alert button */}
         {alerts.length > 0 && (
           <button
             onClick={() => setAlertsOpen((o) => !o)}
@@ -502,7 +500,6 @@ export function ForecastPanel({ spools, spoolmanMode = false }: { spools: Invent
           </button>
         )}
 
-        {/* Global lead time */}
         {canWrite && (
           <GlobalLeadTimeSetting
             value={globalLeadTime}
@@ -515,7 +512,6 @@ export function ForecastPanel({ spools, spoolmanMode = false }: { spools: Invent
           />
         )}
 
-        {/* Material filter */}
         <select
           value={materialFilter}
           onChange={(e) => setMaterialFilter(e.target.value)}
@@ -529,7 +525,6 @@ export function ForecastPanel({ spools, spoolmanMode = false }: { spools: Invent
           {uniqueMaterials.map((m) => <option key={m} value={m}>{m}</option>)}
         </select>
 
-        {/* Brand filter */}
         <select
           value={brandFilter}
           onChange={(e) => setBrandFilter(e.target.value)}
@@ -543,7 +538,6 @@ export function ForecastPanel({ spools, spoolmanMode = false }: { spools: Invent
           {uniqueBrands.map((b) => <option key={b} value={b}>{b}</option>)}
         </select>
 
-        {/* Shopping list toggle */}
         <button
           onClick={() => setListOpen((o) => !o)}
           className="relative flex items-center gap-2 px-3 py-1.5 rounded-lg border border-bambu-dark-tertiary text-bambu-gray hover:bg-bambu-dark-tertiary text-sm transition-colors ml-auto"
@@ -558,7 +552,6 @@ export function ForecastPanel({ spools, spoolmanMode = false }: { spools: Invent
         </button>
       </div>
 
-      {/* ── Collapsed alerts panel ── */}
       {alertsOpen && alerts.length > 0 && (
         <div className="space-y-2">
           {alerts.map((f) => (
@@ -567,7 +560,6 @@ export function ForecastPanel({ spools, spoolmanMode = false }: { spools: Invent
         </div>
       )}
 
-      {/* ── Shopping list panel ── */}
       {listOpen && (
         <ShoppingListPanel
           items={shoppingList}
@@ -599,10 +591,8 @@ export function ForecastPanel({ spools, spoolmanMode = false }: { spools: Invent
         />
       )}
 
-      {/* ── Usage + projection chart ── */}
       {top5.length > 0 && <UsageChart forecasts={top5} days={chartDays} onDaysChange={setChartDays} />}
 
-      {/* ── Table ── */}
       {forecasts.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16 text-bambu-gray">
           <TrendingDown className="w-10 h-10 mb-3 opacity-40" />
@@ -614,7 +604,6 @@ export function ForecastPanel({ spools, spoolmanMode = false }: { spools: Invent
             <table className="w-full">
               <thead>
                 <tr className="border-b border-bambu-dark-tertiary bg-bambu-dark-tertiary/30">
-                  {/* Color dot */}
                   <th className="w-8 px-4 py-3" />
                   <SortableTh col="material" active={sortKey} dir={sortDir} onSort={handleSort}>
                     {t('forecast.sku')}
@@ -637,7 +626,6 @@ export function ForecastPanel({ spools, spoolmanMode = false }: { spools: Invent
                   <th className="px-4 py-3 text-left text-xs font-medium text-bambu-gray uppercase tracking-wide">
                     {t('forecast.reorderBy')}
                   </th>
-                  {/* Actions */}
                   <th className="w-24 px-4 py-3" />
                 </tr>
               </thead>
@@ -657,7 +645,6 @@ export function ForecastPanel({ spools, spoolmanMode = false }: { spools: Invent
             </table>
           </div>
 
-          {/* Legend */}
           <div className="flex flex-wrap items-center gap-4 px-4 py-3 text-xs text-bambu-gray border-t border-bambu-dark-tertiary bg-bambu-dark-tertiary/20">
             <span className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-bambu-green inline-block" />
@@ -675,7 +662,6 @@ export function ForecastPanel({ spools, spoolmanMode = false }: { spools: Invent
         </div>
       )}
 
-      {/* ── Add to cart modal ── */}
       {cartModal && (
         <AddToCartModal
           forecast={cartModal}
@@ -990,11 +976,9 @@ function ForecastRow({
   const colorStyle = f.group.spools[0]?.rgba ? getSwatchStyle(f.group.spools[0].rgba) : { backgroundColor: '#4B5563' };
   const remainPct = f.totalLabelG > 0 ? Math.round((f.totalRemainingG / f.totalLabelG) * 100) : 0;
 
-  const daysColor = snoozed ? 'text-bambu-gray'
-    : f.daysRemaining === null ? 'text-bambu-gray'
+  const daysColor = snoozed || f.daysRemaining === null ? 'text-bambu-gray'
     : f.stockBreakAlert ? 'text-red-700 dark:text-red-400'
-    : f.reorderAlert ? 'text-yellow-700 dark:text-yellow-400'
-    : f.daysRemaining < 30 ? 'text-yellow-700 dark:text-yellow-400'
+    : f.reorderAlert || f.daysRemaining < 30 ? 'text-yellow-700 dark:text-yellow-400'
     : 'text-green-700 dark:text-green-400';
 
   function upsert(lead: number, marginVal: number, marginUnitArg: 'days' | 'g', alertsSnoozed = snoozed) {
@@ -1020,7 +1004,6 @@ function ForecastRow({
         className={`border-b border-bambu-dark-tertiary/50 cursor-pointer hover:bg-bambu-dark-tertiary/30 transition-colors ${rowAlertBorder} ${snoozed ? 'opacity-50' : ''}`}
         onClick={() => setExpanded((e) => !e)}
       >
-        {/* Color dot */}
         <td className="px-4 py-3">
           <span
             className="block w-5 h-5 rounded-full border border-black/20"
@@ -1028,17 +1011,14 @@ function ForecastRow({
           />
         </td>
 
-        {/* SKU */}
         <td className="px-4 py-3">
           <span className="text-sm text-white">{label}</span>
         </td>
 
-        {/* Spools */}
         <td className="px-4 py-3">
           <span className="text-sm text-bambu-gray">{f.totalSpools}</span>
         </td>
 
-        {/* Stock */}
         <td className="px-4 py-3 min-w-[140px]">
           <div className="flex items-center gap-2">
             <div className="flex-1 h-2 bg-bambu-dark-tertiary rounded-full overflow-hidden">
@@ -1051,7 +1031,6 @@ function ForecastRow({
           </div>
         </td>
 
-        {/* Rate */}
         <td className="px-4 py-3">
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-sm text-white">{f.dailyRateG !== null ? `${f.dailyRateG.toFixed(1)}g/d` : '—'}</span>
@@ -1059,28 +1038,24 @@ function ForecastRow({
           </div>
         </td>
 
-        {/* Days left */}
         <td className="px-4 py-3">
           <span className={`text-sm font-semibold ${daysColor}`}>
             {f.daysRemaining !== null ? `${f.daysRemaining}d` : <span className="text-bambu-gray font-normal">—</span>}
           </span>
         </td>
 
-        {/* Empty by */}
         <td className="px-4 py-3">
           <span className="text-sm text-bambu-gray">
             {f.projectedEmptyDate ? formatDate(f.projectedEmptyDate) : '—'}
           </span>
         </td>
 
-        {/* Reorder by */}
         <td className="px-4 py-3">
           <span className={`text-sm ${!snoozed && f.reorderAlert ? 'text-yellow-700 dark:text-yellow-400' : 'text-bambu-gray'}`}>
             {f.reorderTriggerDate ? formatDate(f.reorderTriggerDate) : '—'}
           </span>
         </td>
 
-        {/* Actions */}
         <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
           <div className="flex items-center justify-end gap-1">
             {canWrite && (
@@ -1118,7 +1093,6 @@ function ForecastRow({
         </td>
       </tr>
 
-      {/* ── Expanded detail row ── */}
       {expanded && (
         <tr className="bg-bambu-dark-tertiary/10">
           <td colSpan={9} className="px-6 py-4">
@@ -1326,7 +1300,6 @@ function SafetyMarginField({
             className="w-20 px-2 py-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded text-sm text-white focus:outline-none focus:border-bambu-green"
             autoFocus disabled={isPending}
           />
-          {/* Unit toggle */}
           <div className="flex bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded overflow-hidden text-xs">
             <button type="button" onClick={() => onUnitChange('days')} className={`px-2 py-1 transition-colors ${unit === 'days' ? 'bg-bambu-green text-white' : 'text-bambu-gray hover:text-white'}`}>{t('forecast.unitDays')}</button>
             <button type="button" onClick={() => onUnitChange('g')} className={`px-2 py-1 transition-colors ${unit === 'g' ? 'bg-bambu-green text-white' : 'text-bambu-gray hover:text-white'}`}>g</button>
@@ -1410,14 +1383,12 @@ function ShoppingListPanel({
     },
   });
 
-  // Build a forecast lookup keyed by (material||subtype||brand)
   const forecastMap = useMemo(() => {
     const m = new Map<string, SkuForecast>();
     for (const f of forecasts) m.set(f.group.key, f);
     return m;
   }, [forecasts]);
 
-  // Resolve a forecast for each cart item
   const cartForecasts = useMemo(() =>
     items.map((item) => ({
       item,
@@ -1426,7 +1397,6 @@ function ShoppingListPanel({
     [items, forecastMap]
   );
 
-  // Items where stock break before replenishment is detected
   const breakAlerts = useMemo(() =>
     cartForecasts.filter(({ forecast: f }) => {
       if (!f || f.dailyRateG === null) return false;
@@ -1469,13 +1439,11 @@ function ShoppingListPanel({
 
   return (
     <div className="bg-bambu-dark-secondary rounded-lg overflow-hidden border border-bambu-dark-tertiary">
-      {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-bambu-dark-tertiary bg-bambu-dark-tertiary/30">
         <div className="flex items-center gap-3">
           <ShoppingCart className="w-4 h-4 text-bambu-green" />
           <h3 className="text-sm font-semibold text-white">{t('forecast.shoppingList')}</h3>
           <span className="text-xs text-bambu-gray">{t('forecast.shoppingListItems', { count: items.length })}</span>
-          {/* View toggle */}
           {items.length > 0 && (
             <div className="flex bg-bambu-dark-tertiary rounded-md p-0.5 ml-1">
               <button
@@ -1553,11 +1521,9 @@ function ShoppingListPanel({
 
                 return (
                   <tr key={item.id} className={`hover:bg-bambu-dark-tertiary/30 transition-colors ${hasBreak && !isPurchased ? 'bg-red-500/5' : ''}`}>
-                    {/* Qty */}
                     <td className="px-4 py-2.5">
                       <span className="text-sm font-semibold text-bambu-green">{item.quantity_spools}×</span>
                     </td>
-                    {/* Material */}
                     <td className="px-4 py-2.5">
                       <div className="flex items-center gap-2">
                         <span className="text-sm text-white">{lbl}</span>
@@ -1566,17 +1532,14 @@ function ShoppingListPanel({
                         )}
                       </div>
                     </td>
-                    {/* Weight */}
                     <td className="px-4 py-2.5">
                       <span className="text-sm text-white">
                         {totalWeightG >= 1000 ? `${(totalWeightG / 1000).toFixed(1)}kg` : `${totalWeightG}g`}
                       </span>
                     </td>
-                    {/* Lead time */}
                     <td className="px-4 py-2.5">
                       <span className="text-sm text-bambu-gray">{lt > 0 ? `${lt}d` : '—'}</span>
                     </td>
-                    {/* Expected restock */}
                     <td className="px-4 py-2.5">
                       <span className="text-sm text-bambu-gray">
                         {restockDate ? formatDate(restockDate) : '—'}
@@ -1592,11 +1555,9 @@ function ShoppingListPanel({
                         {isReceived ? t('forecast.received') : isPurchased ? t('forecast.purchased') : t('forecast.pending')}
                       </span>
                     </td>
-                    {/* Note */}
                     <td className="px-4 py-2.5">
                       <span className="text-xs text-bambu-gray">{item.note || '—'}</span>
                     </td>
-                    {/* Actions */}
                     <td className="px-4 py-2.5">
                       <div className="flex items-center justify-end gap-1">
                         {canWrite && (
@@ -1623,7 +1584,6 @@ function ShoppingListPanel({
                             >
                               <PackageCheck className="w-4 h-4" />
                             </button>
-                            {/* Delete */}
                             <button
                               onClick={() => onRemove(item.id)}
                               className="p-1 text-bambu-gray hover:text-red-600 dark:hover:text-red-400 transition-colors"
@@ -1711,18 +1671,25 @@ function CartLogisticsRow({
   }, [f, item.quantity_spools]);
 
   // Determine break scenario: stock hits zero before arrival
-  const stockBreaksAt = useMemo(() => {
+  const stockBreak = useMemo(() => {
     if (!f || f.dailyRateG === null || f.dailyRateG <= 0) return null;
     const zeroDay = Math.floor(f.totalRemainingG / f.dailyRateG);
-    if (zeroDay < f.effectiveLeadTimeDays) return zeroDay;
-    return null;
+    if (!(zeroDay < f.effectiveLeadTimeDays)) return null;
+    return {
+      days: zeroDay,
+      leadTime: f.effectiveLeadTimeDays,
+      rate: f.dailyRateG,
+      moreSpools: Math.ceil(
+        (f.dailyRateG * f.effectiveLeadTimeDays - f.totalRemainingG) /
+        ((f.totalLabelG / (f.totalSpools || 1)) || 1000),
+      ),
+    };
   }, [f]);
 
-  const hasBreak = stockBreaksAt !== null;
+  const hasBreak = stockBreak !== null;
 
   return (
     <div className={`px-4 py-4 ${hasBreak ? 'bg-red-500/5' : ''}`}>
-      {/* Row header */}
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2 min-w-0">
           {hasBreak
@@ -1739,28 +1706,23 @@ function CartLogisticsRow({
         )}
       </div>
 
-      {/* Break alert */}
-      {hasBreak && (
+      {stockBreak && (
         <div className="mb-3 px-3 py-2 rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 text-xs text-red-700 dark:text-red-300">
-          <span className="font-medium">{t('forecast.stockBreakIn', { days: stockBreaksAt })}</span>
-          {' '}{t('forecast.stockRunsOutBefore', { lt: f!.effectiveLeadTimeDays })}
-          {f!.dailyRateG !== null && (
-            <span> {t('forecast.atRate', { rate: f!.dailyRateG.toFixed(1) })}{' '}
-              <span className="font-semibold">{t('forecast.moreSpools', { count: Math.ceil((f!.dailyRateG * f!.effectiveLeadTimeDays - f!.totalRemainingG) / ((f!.totalLabelG / (f!.totalSpools || 1)) || 1000)) })}</span>
-              {' '}{t('forecast.bridgeGap')}
-            </span>
-          )}
+          <span className="font-medium">{t('forecast.stockBreakIn', { days: stockBreak.days })}</span>
+          {' '}{t('forecast.stockRunsOutBefore', { lt: stockBreak.leadTime })}
+          <span> {t('forecast.atRate', { rate: stockBreak.rate.toFixed(1) })}{' '}
+            <span className="font-semibold">{t('forecast.moreSpools', { count: stockBreak.moreSpools })}</span>
+            {' '}{t('forecast.bridgeGap')}
+          </span>
         </div>
       )}
 
-      {/* No forecast data */}
       {(!f || f.dailyRateG === null) ? (
         <div className="py-4 text-center text-xs text-bambu-gray">
           {t('forecast.noUsageData')}
         </div>
       ) : chartData ? (
         <>
-          {/* Key stats row */}
           <div className="grid grid-cols-5 gap-2 mb-3">
             <div className="bg-bambu-dark-tertiary/40 rounded-lg px-2.5 py-2 text-center">
               <div className="text-xs text-bambu-gray mb-0.5">{t('forecast.stock')}</div>
@@ -1781,24 +1743,16 @@ function CartLogisticsRow({
                 {f.daysRemaining ?? '—'}d
               </div>
             </div>
-            {chartData && (
-              <div className="bg-bambu-green/15 rounded-lg px-2.5 py-2 text-center">
-                <div className="text-xs text-bambu-gray mb-0.5">{t('forecast.onArrival')}</div>
-                <div className="text-sm font-semibold text-bambu-green">{Math.round(chartData.arrivalG)}g</div>
-                <div className="text-[10px] text-bambu-gray/60">+{t('forecast.spoolCount', { count: item.quantity_spools })}</div>
-              </div>
-            )}
+            <div className="bg-bambu-green/15 rounded-lg px-2.5 py-2 text-center">
+              <div className="text-xs text-bambu-gray mb-0.5">{t('forecast.onArrival')}</div>
+              <div className="text-sm font-semibold text-bambu-green">{Math.round(chartData.arrivalG)}g</div>
+              <div className="text-[10px] text-bambu-gray/60">+{t('forecast.spoolCount', { count: item.quantity_spools })}</div>
+            </div>
           </div>
 
-          {/* Chart */}
           <ResponsiveContainer width="100%" height={180}>
             <AreaChart data={chartData.points} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
               <defs>
-                {/* Pre-arrival fill: red if break, amber if tight, green if ok */}
-                <linearGradient id={`cart-pre-${item.id}`} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor={hasBreak ? '#EF4444' : '#1DB954'} stopOpacity={0.25} />
-                  <stop offset="95%" stopColor={hasBreak ? '#EF4444' : '#1DB954'} stopOpacity={0.02} />
-                </linearGradient>
                 {/* Post-arrival fill: always green */}
                 <linearGradient id={`cart-post-${item.id}`} x1="0" y1="0" x2="0" y2="1">
                   <stop offset="5%" stopColor="#1DB954" stopOpacity={0.3} />
@@ -1842,7 +1796,6 @@ function CartLogisticsRow({
                 dot={false}
                 activeDot={{ r: 3 }}
               />
-              {/* Reorder point */}
               {f.reorderPointG > 0 && (
                 <ReferenceLine
                   y={f.reorderPointG}
@@ -1852,7 +1805,6 @@ function CartLogisticsRow({
                   label={{ value: t('forecast.chartReorderPoint'), position: 'insideTopRight', fill: '#F59E0B', fontSize: 9 }}
                 />
               )}
-              {/* Safety stock floor */}
               {f.safetyStockG > 0 && (
                 <ReferenceLine
                   y={f.safetyStockG}
@@ -1862,7 +1814,6 @@ function CartLogisticsRow({
                   label={{ value: t('forecast.chartSafetyStock'), position: 'insideTopRight', fill: '#6B7280', fontSize: 9 }}
                 />
               )}
-              {/* Arrival / lead-time-end vertical line */}
               <ReferenceLine
                 x={formatDateShort(addDays(new Date(), chartData.lt))}
                 stroke="#3B82F6"
@@ -1872,9 +1823,9 @@ function CartLogisticsRow({
                 label={{ value: t('forecast.chartArrives', { amount: chartData.arrivalG >= 1000 ? `${(chartData.arrivalG / 1000).toFixed(1)}kg` : `${Math.round(chartData.arrivalG)}g`, days: chartData.lt }), position: 'insideTopLeft', fill: '#3B82F6', fontSize: 9 }}
               />
               {/* Stock break — only shown when stock hits zero before arrival */}
-              {stockBreaksAt !== null && (
+              {stockBreak && (
                 <ReferenceLine
-                  x={formatDateShort(addDays(new Date(), stockBreaksAt))}
+                  x={formatDateShort(addDays(new Date(), stockBreak.days))}
                   stroke="#EF4444"
                   strokeWidth={1.5}
                   strokeOpacity={0.9}
@@ -1884,7 +1835,6 @@ function CartLogisticsRow({
             </AreaChart>
           </ResponsiveContainer>
 
-          {/* Legend */}
           <div className="flex flex-wrap items-center gap-3 mt-2 text-[10px] text-bambu-gray">
             <span className="flex items-center gap-1"><span className="inline-block w-4 border-t-2 border-yellow-400 border-dashed" /> {t('forecast.ropLabel')}</span>
             <span className="flex items-center gap-1"><span className="inline-block w-4 border-t border-bambu-gray border-dashed" /> {t('forecast.safetyStockLegend')}</span>
@@ -1916,9 +1866,7 @@ function AddToCartModal({
   const spoolsForDuration = useMemo(() => {
     if (!f.dailyRateG || f.dailyRateG <= 0) return null;
     const neededG = f.dailyRateG * Number(durationDays);
-    const avgSpoolG = f.group.spools.length > 0
-      ? f.group.spools.reduce((s, sp) => s + sp.label_weight, 0) / f.group.spools.length
-      : 1000;
+    const avgSpoolG = f.totalSpools > 0 ? f.totalLabelG / f.totalSpools : 1000;
     return Math.ceil(neededG / avgSpoolG);
   }, [f, durationDays]);
 

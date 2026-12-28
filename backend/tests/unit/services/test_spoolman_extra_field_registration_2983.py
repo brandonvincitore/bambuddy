@@ -22,8 +22,6 @@ answers the per-field path 405, as the real server does.
 import json
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-
 from backend.app.services.spoolman import SpoolmanClient
 
 BAMBU_FIELDS = ("tag", "bambu_slicer_filament", "bambu_slicer_filament_name", "bambu_color_name")
@@ -81,14 +79,12 @@ def _client_with(listing, post_status: int = 200) -> tuple[SpoolmanClient, Magic
 
 
 class TestTheExistenceCheck:
-    @pytest.mark.asyncio
     async def test_reads_the_listing_endpoint_not_the_per_field_one(self):
         client, http = _client_with([_field("tag")])
         await client.ensure_extra_field("tag")
         (url,), _ = http.get.call_args
         assert url == "http://spoolman.test/api/v1/field/spool"
 
-    @pytest.mark.asyncio
     async def test_an_existing_field_is_never_posted(self):
         """The whole point: POST is an upsert, so posting an existing field is
         what reset the user's customisation of it."""
@@ -96,7 +92,6 @@ class TestTheExistenceCheck:
         assert await client.ensure_extra_field("tag") is True
         http.post.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_matches_on_key_not_on_the_user_facing_name(self):
         """A renamed field is still the same field. Matching on `name` would
         make a rename look like a deletion and re-create it -- clobbering the
@@ -105,7 +100,6 @@ class TestTheExistenceCheck:
         assert await client.ensure_extra_field("bambu_color_name") is True
         http.post.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_missing_field_is_created(self):
         client, http = _client_with([_field("tag")])
         assert await client.ensure_extra_field("bambu_color_name") is True
@@ -118,7 +112,6 @@ class TestTheExistenceCheck:
             "default_value": None,
         }
 
-    @pytest.mark.asyncio
     async def test_creates_every_field_when_spoolman_has_none(self):
         """An empty listing is a real answer -- "no extra fields yet" -- and
         must be acted on, unlike an unreadable one."""
@@ -127,7 +120,6 @@ class TestTheExistenceCheck:
             assert await client.ensure_extra_field(name) is True
         assert http.post.await_count == len(BAMBU_FIELDS)
 
-    @pytest.mark.asyncio
     async def test_honours_a_non_default_field_type_when_creating(self):
         client, http = _client_with([])
         await client.ensure_extra_field("some_number", field_type="integer")
@@ -135,21 +127,18 @@ class TestTheExistenceCheck:
 
 
 class TestRequestCount:
-    @pytest.mark.asyncio
     async def test_registering_every_field_costs_one_listing_read(self):
         client, http = _client_with([_field(k) for k in BAMBU_FIELDS])
         await client._ensure_extra_fields(dict.fromkeys(BAMBU_FIELDS, "value"))
         assert http.get.await_count == 1
         http.post.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_creating_several_new_fields_still_reads_the_listing_once(self):
         client, http = _client_with([])
         await client._ensure_extra_fields(dict.fromkeys(BAMBU_FIELDS, "value"))
         assert http.get.await_count == 1
         assert http.post.await_count == len(BAMBU_FIELDS)
 
-    @pytest.mark.asyncio
     async def test_a_second_pass_on_the_same_client_makes_no_requests(self):
         client, http = _client_with([_field(k) for k in BAMBU_FIELDS])
         await client._ensure_extra_fields(dict.fromkeys(BAMBU_FIELDS, "value"))
@@ -164,32 +153,27 @@ class TestDegradingWhenTheListingCannotBeRead:
     registration is best-effort, and falling back to the blind POST is exactly
     what shipped before."""
 
-    @pytest.mark.asyncio
     async def test_a_non_200_listing_falls_back_to_posting(self):
         client, http = _client_with(_response(404, None, "Not Found"))
         assert await client.ensure_extra_field("tag") is True
         http.post.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_a_transport_error_on_the_listing_falls_back_to_posting(self):
         client, http = _client_with([])
         http.get = AsyncMock(side_effect=OSError("connection reset"))
         assert await client.ensure_extra_field("tag") is True
         http.post.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_a_listing_that_is_not_a_list_falls_back_to_posting(self):
         client, http = _client_with(_response(200, {"detail": "Method Not Allowed"}))
         assert await client.ensure_extra_field("tag") is True
         http.post.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_rows_without_a_usable_key_are_skipped_not_fatal(self):
         client, http = _client_with([{"name": "orphan"}, "junk", _field("tag")])
         assert await client.ensure_extra_field("tag") is True
         http.post.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_field_created_blind_is_not_looked_up_again(self):
         """The blind POST succeeded, so that field demonstrably exists now.
         Re-reading the listing to confirm it would be a wasted request."""
@@ -199,7 +183,6 @@ class TestDegradingWhenTheListingCannotBeRead:
         assert await client.ensure_extra_field("tag") is True
         assert http.get.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_a_later_field_still_gets_a_listing_read(self):
         """Only a *successful* read is banked. A client that could not reach the
         listing once must not spend the rest of its life posting blind -- the
@@ -217,18 +200,15 @@ class TestDegradingWhenTheListingCannotBeRead:
 
 
 class TestFailureReporting:
-    @pytest.mark.asyncio
     async def test_a_rejected_creation_returns_false(self):
         client, _ = _client_with([], post_status=400)
         assert await client.ensure_extra_field("tag") is False
 
-    @pytest.mark.asyncio
     async def test_a_rejected_creation_is_not_remembered_as_ensured(self):
         client, _ = _client_with([], post_status=400)
         await client.ensure_extra_field("tag")
         assert "tag" not in client._ensured_extra_fields
 
-    @pytest.mark.asyncio
     async def test_ensure_tag_extra_field_goes_through_the_same_path(self):
         client, http = _client_with([_field("tag", "Bambu RFID Tag")])
         assert await client.ensure_tag_extra_field() is True

@@ -21,6 +21,17 @@ import { AddPrinterModal } from '../../pages/PrintersPage';
 import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
 
+async function renderWithDetectedSubnet() {
+  render(
+    <AddPrinterModal
+      onClose={() => {}}
+      onAdd={() => {}}
+      existingSerials={[]}
+    />,
+  );
+  await screen.findByRole('option', { name: '192.168.1.0/24' });
+}
+
 describe('AddPrinterModal — custom subnet (#1564)', () => {
   let scanCalls: { subnet: string; timeout: number }[];
   let ssdpStarted: boolean;
@@ -65,21 +76,7 @@ describe('AddPrinterModal — custom subnet (#1564)', () => {
   });
 
   it('renders the subnet picker even on a native (non-Docker) install', async () => {
-    render(
-      <AddPrinterModal
-        onClose={() => {}}
-        onAdd={() => {}}
-        existingSerials={[]}
-      />,
-    );
-
-    // The picker is now ungated; the detected subnet shows in the
-    // dropdown alongside the "Custom..." sentinel.
-    await waitFor(() => {
-      expect(
-        screen.getByRole('option', { name: '192.168.1.0/24' }),
-      ).toBeInTheDocument();
-    });
+    await renderWithDetectedSubnet();
     expect(
       screen.getByRole('option', { name: /custom subnet/i }),
     ).toBeInTheDocument();
@@ -87,20 +84,7 @@ describe('AddPrinterModal — custom subnet (#1564)', () => {
 
   it('routes a custom CIDR through startSubnetScan, not SSDP', async () => {
     const user = userEvent.setup();
-    render(
-      <AddPrinterModal
-        onClose={() => {}}
-        onAdd={() => {}}
-        existingSerials={[]}
-      />,
-    );
-
-    // Wait for discoveryApi.getInfo() to populate the dropdown.
-    await waitFor(() => {
-      expect(
-        screen.getByRole('option', { name: '192.168.1.0/24' }),
-      ).toBeInTheDocument();
-    });
+    await renderWithDetectedSubnet();
 
     // Pick the "Custom..." sentinel. Scope by display value because the
     // modal also has a model <select>.
@@ -133,19 +117,7 @@ describe('AddPrinterModal — custom subnet (#1564)', () => {
 
   it('preserves the default SSDP path when the user keeps a detected subnet', async () => {
     const user = userEvent.setup();
-    render(
-      <AddPrinterModal
-        onClose={() => {}}
-        onAdd={() => {}}
-        existingSerials={[]}
-      />,
-    );
-
-    await waitFor(() => {
-      expect(
-        screen.getByRole('option', { name: '192.168.1.0/24' }),
-      ).toBeInTheDocument();
-    });
+    await renderWithDetectedSubnet();
 
     // Don't change the selection — default is the detected subnet.
     const scanButton = screen.getByRole('button', {

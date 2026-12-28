@@ -21,12 +21,32 @@ from backend.app.schemas.kprofile import (
     KProfileNoteResponse,
     KProfilesResponse,
 )
-from backend.app.services.bambu_mqtt import CALI_ACK_UNCONFIRMED, KProfileReadError, kprofile_nozzle_pos
+from backend.app.services.bambu_mqtt import (
+    CALI_ACK_UNCONFIRMED,
+    BambuMQTTClient,
+    KProfileReadError,
+    kprofile_nozzle_pos,
+)
 from backend.app.services.printer_manager import printer_manager
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/printers/{printer_id}/kprofiles", tags=["kprofiles"])
+
+
+async def _get_printer(db: AsyncSession, printer_id: int) -> Printer:
+    result = await db.execute(select(Printer).where(Printer.id == printer_id))
+    printer = result.scalar_one_or_none()
+    if not printer:
+        raise HTTPException(404, "Printer not found")
+    return printer
+
+
+def _get_connected_client(printer_id: int) -> BambuMQTTClient:
+    client = printer_manager.get_client(printer_id)
+    if not client or not client.state.connected:
+        raise HTTPException(400, "Printer not connected")
+    return client
 
 
 @router.get("/", response_model=KProfilesResponse)
@@ -42,16 +62,9 @@ async def get_kprofiles(
         printer_id: ID of the printer
         nozzle_diameter: Filter by nozzle diameter (default: "0.4")
     """
-    # Check printer exists
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer(db, printer_id)
 
-    # Get MQTT client for printer
-    client = printer_manager.get_client(printer_id)
-    if not client or not client.state.connected:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_connected_client(printer_id)
 
     # Request K-profiles from printer. No answer is an error, not an empty
     # table: that one means the printer has none for this nozzle (#3404).
@@ -60,26 +73,8 @@ async def get_kprofiles(
     except KProfileReadError as e:
         raise HTTPException(504, "The printer did not answer the K-profile request") from e
 
-    # Convert from MQTT dataclass to Pydantic schema
     return KProfilesResponse(
-        profiles=[
-            KProfile(
-                slot_id=p.slot_id,
-                extruder_id=p.extruder_id,
-                nozzle_id=p.nozzle_id,
-                nozzle_diameter=p.nozzle_diameter,
-                filament_id=p.filament_id,
-                name=p.name,
-                k_value=p.k_value,
-                n_coef=p.n_coef,
-                ams_id=p.ams_id,
-                tray_id=p.tray_id,
-                setting_id=p.setting_id,
-                nozzle_pos=p.nozzle_pos,
-                nozzle_sn=p.nozzle_sn,
-            )
-            for p in profiles
-        ],
+        profiles=[KProfile.model_validate(p, from_attributes=True) for p in profiles],
         nozzle_diameter=nozzle_diameter,
     )
 
@@ -109,16 +104,9 @@ async def set_kprofile(
         f"name={profile.name}, filament_id={profile.filament_id}, k_value={profile.k_value}"
     )
 
-    # Check printer exists
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    printer = await _get_printer(db, printer_id)
 
-    # Get MQTT client for printer
-    client = printer_manager.get_client(printer_id)
-    if not client or not client.state.connected:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_connected_client(printer_id)
 
     # Detect dual-nozzle for the in-place edit format. Runtime detection from
     # device.extruder.info beats serial-prefix heuristics — H2S shares prefix
@@ -130,22 +118,9 @@ async def set_kprofile(
     # Whether the printer answered the delete of a delete-and-add edit.
     delete_confirmed = True
 
-    if is_edit and is_dual_nozzle:
-        # Dual-nozzle in-place edit: use cali_idx with slot_id=0 and empty setting_id
+    in_place_edit = is_edit and is_dual_nozzle
+    if in_place_edit:
         logger.info("[API] Dual-nozzle in-place edit: cali_idx=%s", profile.slot_id)
-        success = client.set_kprofile(
-            filament_id=profile.filament_id,
-            name=profile.name,
-            k_value=profile.k_value,
-            nozzle_diameter=profile.nozzle_diameter,
-            nozzle_id=profile.nozzle_id,
-            extruder_id=profile.extruder_id,
-            nozzle_pos=profile.nozzle_pos,
-            nozzle_sn=profile.nozzle_sn,
-            setting_id=None,
-            slot_id=0,
-            cali_idx=profile.slot_id,  # Pass the original slot for in-place edit
-        )
     elif is_edit:
         # Single-nozzle edit: use delete + add approach
         logger.info("[API] Edit: deleting existing profile slot_id=%s", profile.slot_id)
@@ -170,32 +145,19 @@ async def set_kprofile(
         await asyncio.sleep(0.5)
         logger.info("[API] Edit: delete complete, now adding updated profile")
 
-        success = client.set_kprofile(
-            filament_id=profile.filament_id,
-            name=profile.name,
-            k_value=profile.k_value,
-            nozzle_diameter=profile.nozzle_diameter,
-            nozzle_id=profile.nozzle_id,
-            extruder_id=profile.extruder_id,
-            nozzle_pos=profile.nozzle_pos,
-            nozzle_sn=profile.nozzle_sn,
-            setting_id=None,  # Generate new setting_id for add
-            slot_id=0,  # Always 0 for add (new profile)
-        )
-    else:
-        # New profile: add with slot_id=0
-        success = client.set_kprofile(
-            filament_id=profile.filament_id,
-            name=profile.name,
-            k_value=profile.k_value,
-            nozzle_diameter=profile.nozzle_diameter,
-            nozzle_id=profile.nozzle_id,
-            extruder_id=profile.extruder_id,
-            nozzle_pos=profile.nozzle_pos,
-            nozzle_sn=profile.nozzle_sn,
-            setting_id=None,  # Generate new setting_id for add
-            slot_id=0,  # Always 0 for add (new profile)
-        )
+    success = client.set_kprofile(
+        filament_id=profile.filament_id,
+        name=profile.name,
+        k_value=profile.k_value,
+        nozzle_diameter=profile.nozzle_diameter,
+        nozzle_id=profile.nozzle_id,
+        extruder_id=profile.extruder_id,
+        nozzle_pos=profile.nozzle_pos,
+        nozzle_sn=profile.nozzle_sn,
+        setting_id=None,  # Generate new setting_id for add
+        slot_id=0,  # Always 0 for add (new profile)
+        cali_idx=profile.slot_id if in_place_edit else None,
+    )
 
     if not success:
         raise HTTPException(500, "Failed to send K-profile command")
@@ -276,18 +238,10 @@ async def set_kprofiles_batch(
     for p in profiles:
         logger.info("  - extruder_id=%s, name=%s, k_value=%s", p.extruder_id, p.name, p.k_value)
 
-    # Check printer exists
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer(db, printer_id)
 
-    # Get MQTT client for printer
-    client = printer_manager.get_client(printer_id)
-    if not client or not client.state.connected:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_connected_client(printer_id)
 
-    # Build list of profile dicts for batch command
     profile_dicts = [
         {
             "filament_id": p.filament_id,
@@ -335,18 +289,10 @@ async def delete_kprofile(
         printer_id: ID of the printer
         profile: K-profile identification data for deletion
     """
-    # Check printer exists
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer(db, printer_id)
 
-    # Get MQTT client for printer
-    client = printer_manager.get_client(printer_id)
-    if not client or not client.state.connected:
-        raise HTTPException(400, "Printer not connected")
+    client = _get_connected_client(printer_id)
 
-    # Send the delete command to printer
     logger.info(
         f"[API] delete_kprofile: printer={printer_id}, slot_id={profile.slot_id}, "
         f"setting_id={profile.setting_id}, filament_id={profile.filament_id}"
@@ -388,18 +334,22 @@ async def get_kprofile_notes(
     Args:
         printer_id: ID of the printer
     """
-    # Check printer exists
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer(db, printer_id)
 
-    # Get all notes for this printer
     result = await db.execute(select(KProfileNoteModel).where(KProfileNoteModel.printer_id == printer_id))
     notes = result.scalars().all()
 
-    # Return as a dictionary mapping setting_id -> note
     return KProfileNoteResponse(notes={note.setting_id: note.note for note in notes})
+
+
+async def _get_note(db: AsyncSession, printer_id: int, setting_id: str) -> KProfileNoteModel | None:
+    result = await db.execute(
+        select(KProfileNoteModel).where(
+            KProfileNoteModel.printer_id == printer_id,
+            KProfileNoteModel.setting_id == setting_id,
+        )
+    )
+    return result.scalar_one_or_none()
 
 
 @router.put("/notes", response_model=dict)
@@ -415,23 +365,12 @@ async def set_kprofile_note(
         printer_id: ID of the printer
         note_data: The note data (setting_id and note content)
     """
-    # Check printer exists
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer(db, printer_id)
 
     # Find existing note or create new one
-    result = await db.execute(
-        select(KProfileNoteModel).where(
-            KProfileNoteModel.printer_id == printer_id,
-            KProfileNoteModel.setting_id == note_data.setting_id,
-        )
-    )
-    existing_note = result.scalar_one_or_none()
+    existing_note = await _get_note(db, printer_id, note_data.setting_id)
 
     if note_data.note.strip():
-        # Save or update note
         if existing_note:
             existing_note.note = note_data.note
         else:
@@ -444,7 +383,6 @@ async def set_kprofile_note(
         await db.commit()
         return {"success": True, "message": "Note saved"}
     else:
-        # Delete note if empty
         if existing_note:
             await db.delete(existing_note)
             await db.commit()
@@ -464,20 +402,10 @@ async def delete_kprofile_note(
         printer_id: ID of the printer
         setting_id: The setting_id of the K-profile
     """
-    # Check printer exists
-    result = await db.execute(select(Printer).where(Printer.id == printer_id))
-    printer = result.scalar_one_or_none()
-    if not printer:
-        raise HTTPException(404, "Printer not found")
+    await _get_printer(db, printer_id)
 
     # Find and delete the note
-    result = await db.execute(
-        select(KProfileNoteModel).where(
-            KProfileNoteModel.printer_id == printer_id,
-            KProfileNoteModel.setting_id == setting_id,
-        )
-    )
-    existing_note = result.scalar_one_or_none()
+    existing_note = await _get_note(db, printer_id, setting_id)
 
     if existing_note:
         await db.delete(existing_note)

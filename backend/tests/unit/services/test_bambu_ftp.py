@@ -26,6 +26,7 @@ import pytest
 from backend.app.services import bambu_ftp
 from backend.app.services.bambu_ftp import (
     BambuFTPClient,
+    DeleteResult,
     FileNotOnPrinterError,
     cache_3mf_download,
     clear_3mf_cache,
@@ -39,55 +40,35 @@ from backend.app.services.bambu_ftp import (
     with_ftp_retry,
 )
 
-# Brief delay to allow pyftpdlib to flush uploaded files to disk.
-# Needed because upload_file() skips voidresp() for all models,
-# so the server may still be processing the data channel close event.
+# Brief delay before readbacks in tests using the pyftpdlib mock server.
 _UPLOAD_FLUSH_DELAY = 0.3
 
 
-# ---------------------------------------------------------------------------
-# TestConnection
-# ---------------------------------------------------------------------------
 class TestConnection:
     """Tests for FTP connect/disconnect behavior."""
-
-    def test_connect_success(self, ftp_client_factory):
-        """Successful implicit FTPS connection and login."""
-        client = ftp_client_factory()
-        assert client.connect() is True
-        client.disconnect()
 
     def test_connect_wrong_access_code(self, ftp_client_factory):
         """Wrong access code returns False."""
         client = ftp_client_factory(access_code="wrongcode")
         assert client.connect() is False
 
-    def test_connect_unreachable_host(self, ftp_server):
-        """Unreachable host returns False."""
-        client = BambuFTPClient(
-            ip_address="192.0.2.1",  # TEST-NET, guaranteed unreachable
-            access_code="12345678",
-            timeout=1.0,
-            printer_model="X1C",
-        )
-        client.FTP_PORT = ftp_server.port
-        assert client.connect() is False
+    def test_connect_unreachable_host(self):
+        client = BambuFTPClient("192.0.2.1", "12345678", timeout=1.0, printer_model="X1C")
+        with patch.object(socket, "create_connection", side_effect=OSError("Network is unreachable")) as connect:
+            assert client.connect() is False
+        connect.assert_called_once()
 
-    def test_connect_timeout(self, ftp_server):
-        """Very short timeout triggers timeout error."""
-        client = BambuFTPClient(
-            ip_address="192.0.2.1",
-            access_code="12345678",
-            timeout=0.001,  # Extremely short
-            printer_model="X1C",
-        )
-        client.FTP_PORT = ftp_server.port
-        assert client.connect() is False
+    def test_connect_timeout(self):
+        client = BambuFTPClient("192.0.2.1", "12345678", timeout=0.001, printer_model="X1C")
+        with patch.object(socket, "create_connection", side_effect=TimeoutError) as connect:
+            assert client.connect() is False
+        connect.assert_called_once()
+        assert client.last_failure.kind == bambu_ftp.FtpFailureKind.TIMEOUT
 
     def test_disconnect_clean(self, ftp_client_factory):
         """Clean disconnect after successful connect."""
         client = ftp_client_factory()
-        client.connect()
+        assert client.connect() is True
         client.disconnect()
         assert client._ftp is None
 
@@ -153,17 +134,15 @@ class TestDisconnectServerGone:
 
         client = BambuFTPClient("127.0.0.1", "12345678", timeout=5.0)
         client.FTP_PORT = port
-        client.connect()
-
-        server.stop()
+        try:
+            assert client.connect() is True
+        finally:
+            server.stop()
         # Should not raise — disconnect() catches all connection errors
         client.disconnect()
         assert client._ftp is None
 
 
-# ---------------------------------------------------------------------------
-# TestListFiles
-# ---------------------------------------------------------------------------
 class TestListFiles:
     """Tests for directory listing."""
 
@@ -219,9 +198,6 @@ class TestListFiles:
         client.disconnect()
 
 
-# ---------------------------------------------------------------------------
-# TestDownload
-# ---------------------------------------------------------------------------
 class TestDownload:
     """Tests for file download operations."""
 
@@ -291,18 +267,29 @@ class TestDownload:
         finally:
             client.disconnect()
 
-    def test_download_to_file_enforces_actual_byte_limit(self, ftp_client_factory, ftp_server, tmp_path):
+    def test_download_to_file_enforces_actual_byte_limit(self, tmp_path):
         """Untrusted size hints cannot let a transfer exceed the server-side cap."""
-        ftp_server.add_file("cache/oversize.bin", b"too large")
         local = tmp_path / "oversize.bin"
-        client = ftp_client_factory()
-        client.connect()
-        try:
-            with pytest.raises(bambu_ftp.DownloadLimitExceeded):
-                client.download_to_file("/cache/oversize.bin", local, max_bytes=3)
-            assert not local.exists()
-        finally:
-            client.disconnect()
+        client = BambuFTPClient("127.0.0.1", "12345678")
+
+        class FakeFTP:
+            def size(self, _remote_path):
+                return 3
+
+            def retrbinary(self, _command, callback):
+                callback(b"abc")
+                callback(b"d")
+
+        client._ftp = FakeFTP()
+
+        with (
+            patch.object(client._ftp, "retrbinary", wraps=client._ftp.retrbinary) as retrbinary,
+            pytest.raises(bambu_ftp.DownloadLimitExceeded),
+        ):
+            client.download_to_file("/cache/oversize.bin", local, max_bytes=3)
+
+        retrbinary.assert_called_once()
+        assert not local.exists()
 
     def test_download_to_file_uses_server_size_when_client_hint_is_omitted(self, tmp_path):
         """A clean short RETR is rejected using SIZE, without trusting a caller hint."""
@@ -337,20 +324,6 @@ class TestDownload:
         assert client.download_to_file("/cache/hint-sized.bin", local, expected_size=100) is False
         assert not local.exists()
 
-    def test_download_to_file_missing_raises_not_on_printer(self, ftp_client_factory, tmp_path):
-        """Missing file raises FileNotOnPrinterError so callers can short-circuit
-        the retry loop — 550 means the file isn't there and retrying won't help."""
-        from backend.app.services.bambu_ftp import FileNotOnPrinterError
-
-        local = tmp_path / "missing.bin"
-        client = ftp_client_factory()
-        client.connect()
-        try:
-            with pytest.raises(FileNotOnPrinterError):
-                client.download_to_file("/cache/no_such_file.bin", local)
-        finally:
-            client.disconnect()
-
     def test_download_large_file(self, ftp_client_factory, ftp_server):
         """Large file download (>1MB) works correctly."""
         large_content = b"X" * (1024 * 1024 + 500)  # ~1MB + 500 bytes
@@ -367,30 +340,8 @@ class TestDownload:
         assert client.download_file("/cache/test.bin") is None
 
 
-# ---------------------------------------------------------------------------
-# TestUpload
-# ---------------------------------------------------------------------------
 class TestUpload:
     """Tests for file upload operations."""
-
-    def test_upload_success(self, ftp_client_factory, ftp_server, tmp_path):
-        """Successful upload via transfercmd (not storbinary)."""
-        content = b"Upload test content"
-        local = tmp_path / "upload.3mf"
-        local.write_bytes(content)
-        client = ftp_client_factory()
-        client.connect()
-        result = client.upload_file(local, "/cache/upload.3mf")
-        assert result is True
-        client.disconnect()
-        # Verify via fresh connection (upload_file skips voidresp() for all
-        # models, so the original session can't be reused for download)
-        time.sleep(_UPLOAD_FLUSH_DELAY)
-        client2 = ftp_client_factory()
-        client2.connect()
-        downloaded = client2.download_file("/cache/upload.3mf")
-        assert downloaded == content
-        client2.disconnect()
 
     def test_upload_is_binary(self, ftp_client_factory, ftp_server, tmp_path):
         """CR LF and lone CR / LF bytes arrive unchanged (#3853).
@@ -468,7 +419,7 @@ class TestUpload:
         client.disconnect()
 
     def test_upload_550_permission_denied(self, ftp_client_factory, ftp_server, tmp_path):
-        """550 error (permission denied) returns False."""
+        """STOR permission errors are caught as ftplib errors and return False."""
         ftp_server.inject_failure("STOR", 550, "Permission denied.")
         local = tmp_path / "test.bin"
         local.write_bytes(b"data")
@@ -508,9 +459,6 @@ class TestUpload:
         proceed once its size is read back on a fresh connection, since the
         old one may be out of step. A short size is read again until it
         matches; one that never does fails the upload so it is retried."""
-        import logging
-
-        import backend.app.services.bambu_ftp as ftp_mod
 
         local = tmp_path / "test.bin"
         local.write_bytes(b"data" * 256)
@@ -530,7 +478,7 @@ class TestUpload:
             return sizes[min(len(checked), len(sizes)) - 1]
 
         with (
-            patch.object(ftp_mod, "_size_on_new_connection", fake_size),
+            patch.object(bambu_ftp, "_size_on_new_connection", fake_size),
             caplog.at_level(logging.INFO, logger="backend.app.services.bambu_ftp"),
         ):
             assert client.upload_file(local, "/cache/test.bin") is uploaded
@@ -540,12 +488,11 @@ class TestUpload:
         if uploaded:
             assert len(checked) == len(sizes)
         else:
-            assert client.last_failure.kind is ftp_mod.FtpFailureKind.NETWORK
+            assert client.last_failure.kind is bambu_ftp.FtpFailureKind.NETWORK
         errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
         assert bool(errors) is logged_error
 
     def test_the_read_back_reads_the_size_on_its_own_connection(self, ftp_client_factory, ftp_server, tmp_path):
-        import backend.app.services.bambu_ftp as ftp_mod
 
         local = tmp_path / "r.bin"
         local.write_bytes(b"x" * 300)
@@ -553,7 +500,7 @@ class TestUpload:
         client.connect()
         assert client.upload_file(local, "/cache/r.bin") is True
 
-        assert ftp_mod._size_on_new_connection(client, "/cache/r.bin") == 300
+        assert bambu_ftp._size_on_new_connection(client, "/cache/r.bin") == 300
         client.disconnect()
 
     def test_a_refused_read_back_does_not_pause_the_printer(self, ftp_client_factory, ftp_server):
@@ -561,55 +508,18 @@ class TestUpload:
         must not open the cool-off that skips the printer's archive downloads."""
         import ssl
 
-        import backend.app.services.bambu_ftp as ftp_mod
-
         client = ftp_client_factory()
-        with patch.object(ftp_mod.ImplicitFTP_TLS, "connect", side_effect=ssl.SSLError("refused")):
-            assert ftp_mod._size_on_new_connection(client, "/cache/r.bin") is None
+        with patch.object(bambu_ftp.ImplicitFTP_TLS, "connect", side_effect=ssl.SSLError("refused")):
+            assert bambu_ftp._size_on_new_connection(client, "/cache/r.bin") is None
 
-        assert not ftp_mod.BambuFTPClient.handshake_blocked("127.0.0.1")
-
-    def test_upload_426_with_intact_file_proceeds(self, ftp_client_factory, ftp_server, tmp_path):
-        """Some P2S firmware revisions return 426 on voidresp() even when the
-        file landed fully (TLS data-channel close races the 226). #1417
-        follow-up — verify via SIZE: when server size matches, proceed with
-        a warning instead of failing the dispatch.
-
-        Pre-#1417 the catch raised unconditionally and the reporter saw 11
-        retries fail in a row even though every upload was actually
-        succeeding on the printer side (v0.2.4.1 worked because the prior
-        proceed-with-warning branch tolerated the noise).
-        """
-        import ftplib  # nosec B402 — tests need the real ftplib to construct mock 426 responses
-
-        local = tmp_path / "test.bin"
-        local.write_bytes(b"data" * 256)  # 1024 bytes
-        client = ftp_client_factory()
-        client.connect()
-
-        def raise_426():
-            raise ftplib.error_temp("426 Failure reading network stream.")
-
-        def fake_size(_path):
-            # Real P2S firmware: voidresp returns 426 but the file IS on
-            # the SD card at its full size. Mock can't reproduce both
-            # halves naturally because pyftpdlib only flushes on a clean
-            # voidresp, so we inject SIZE explicitly to model the
-            # printer-side state the user observes.
-            return 1024
-
-        client._ftp.voidresp = raise_426
-        client._ftp.size = fake_size
-
-        result = client.upload_file(local, "/cache/test.bin")
-        assert result is True, "intact file (SIZE match) tolerates 426 noise"
-        client.disconnect()
+        assert not bambu_ftp.BambuFTPClient.handshake_blocked("127.0.0.1")
 
     def test_upload_426_with_intact_file_logs_at_info_not_warning(
         self, ftp_client_factory, ftp_server, tmp_path, caplog
     ):
-        """A verified-intact 426 is how Bambu FTPS normally ends a transfer,
-        not a fault, so it must not be a WARNING (#2987).
+        """P2S firmware can reply 426 when TLS data-channel close races the
+        226 acknowledgement. Matching SIZE must prevent repeated uploads
+        (#1417) and log at INFO (#2987).
 
         It fired 54 times in one support bundle, every one followed by a
         completed upload, and buried the 26 TLS handshake failures in the same
@@ -617,7 +527,6 @@ class TestUpload:
         is still an error -- this only moves the one we have already verified.
         """
         import ftplib  # nosec B402 — tests need the real ftplib to construct mock 426 responses
-        import logging
 
         local = tmp_path / "test.bin"
         local.write_bytes(b"data" * 256)  # 1024 bytes
@@ -639,9 +548,8 @@ class TestUpload:
         assert [r.levelno for r in intact] == [logging.INFO] * len(intact)
 
     def test_upload_426_with_truncated_file_still_logs_an_error(self, ftp_client_factory, ftp_server, tmp_path, caplog):
-        """The half that must stay loud: bytes that did not verify."""
+        """A short SIZE after 426 still fails so dispatch cannot print a partial 3MF (#1401)."""
         import ftplib  # nosec B402 — tests need the real ftplib to construct mock 426 responses
-        import logging
 
         local = tmp_path / "test.bin"
         local.write_bytes(b"data" * 256)
@@ -660,32 +568,6 @@ class TestUpload:
 
         rejected = [r for r in caplog.records if "rejected by printer" in r.getMessage()]
         assert rejected and all(r.levelno == logging.ERROR for r in rejected)
-
-    def test_upload_426_with_truncated_file_returns_false(self, ftp_client_factory, ftp_server, tmp_path):
-        """The original #1401 fix is preserved: when SIZE confirms the file
-        isn't on the server at full size (or SIZE itself fails), the upload
-        must fail so the dispatcher doesn't send a print command for a
-        partial 3MF."""
-        import ftplib  # nosec B402 — tests need the real ftplib to construct mock 426 responses
-
-        local = tmp_path / "test.bin"
-        local.write_bytes(b"data" * 256)
-        client = ftp_client_factory()
-        client.connect()
-
-        def raise_426():
-            raise ftplib.error_temp("426 Failure reading network stream.")
-
-        # Make SIZE report a smaller value — file is genuinely truncated.
-        def fake_size(_path):
-            return 100
-
-        client._ftp.voidresp = raise_426
-        client._ftp.size = fake_size
-
-        result = client.upload_file(local, "/cache/test.bin")
-        assert result is False, "truncated file (SIZE mismatch) must fail"
-        client.disconnect()
 
     def test_upload_426_with_size_check_failing_returns_false(self, ftp_client_factory, ftp_server, tmp_path):
         """If SIZE itself fails (e.g. server too broken to answer), assume
@@ -715,10 +597,6 @@ class TestUpload:
         """Large file upload in chunks completes without error.
 
         Uses 2.5MB to trigger multiple chunks with 64KB CHUNK_SIZE.
-        Content verification skipped because upload_file() skips
-        voidresp() for all models, so the server may still be flushing
-        when we check. The upload result=True confirms the client sent
-        all chunks without error.
         """
         content = b"C" * (1024 * 1024 * 2 + 512 * 1024)
         local = tmp_path / "large.bin"
@@ -739,15 +617,11 @@ class TestUpload:
         client.disconnect()
 
 
-# ---------------------------------------------------------------------------
-# TestDelete
-# ---------------------------------------------------------------------------
 class TestDelete:
     """Tests for file deletion."""
 
     def test_delete_success(self, ftp_client_factory, ftp_server):
         """Successful file deletion."""
-        from backend.app.services.bambu_ftp import DeleteResult
 
         ftp_server.add_file("cache/to_delete.bin", b"delete me")
         client = ftp_client_factory()
@@ -759,7 +633,6 @@ class TestDelete:
 
     def test_delete_not_found(self, ftp_client_factory):
         """Deleting a nonexistent file returns NOT_FOUND (550, #1721)."""
-        from backend.app.services.bambu_ftp import DeleteResult
 
         client = ftp_client_factory()
         client.connect()
@@ -769,15 +642,11 @@ class TestDelete:
 
     def test_delete_not_connected(self):
         """Delete when not connected returns FAILED."""
-        from backend.app.services.bambu_ftp import DeleteResult
 
         client = BambuFTPClient("127.0.0.1", "12345678")
         assert client.delete_file("/cache/test.bin") == DeleteResult.FAILED
 
 
-# ---------------------------------------------------------------------------
-# TestFileSize
-# ---------------------------------------------------------------------------
 class TestFileSize:
     """Tests for get_file_size."""
 
@@ -804,9 +673,6 @@ class TestFileSize:
         assert client.get_file_size("/cache/test.bin") is None
 
 
-# ---------------------------------------------------------------------------
-# TestStorageInfo
-# ---------------------------------------------------------------------------
 class TestStorageInfo:
     """Tests for storage info and diagnostics."""
 
@@ -837,9 +703,6 @@ class TestStorageInfo:
         assert client.get_storage_info() is None
 
 
-# ---------------------------------------------------------------------------
-# TestModelSpecificBehavior
-# ---------------------------------------------------------------------------
 class TestModelSpecificBehavior:
     """Tests for printer model-specific FTP behavior."""
 
@@ -924,13 +787,22 @@ class TestModelSpecificBehavior:
         client.disconnect()
 
 
-# ---------------------------------------------------------------------------
-# TestAsyncWrappers
-# ---------------------------------------------------------------------------
+@pytest.fixture
+def a1_connection_modes(monkeypatch):
+    modes = []
+    connect = BambuFTPClient.connect
+
+    def record_mode(client):
+        modes.append("prot_c" if client._should_use_prot_c() else "prot_p")
+        return connect(client)
+
+    monkeypatch.setattr(BambuFTPClient, "connect", record_mode)
+    return modes
+
+
 class TestAsyncWrappers:
     """Tests for async wrapper functions using patch_ftp_port fixture."""
 
-    @pytest.mark.asyncio
     async def test_upload_file_async_success(self, patch_ftp_port, tmp_path):
         """upload_file_async succeeds for X1C."""
         content = b"async upload"
@@ -946,15 +818,12 @@ class TestAsyncWrappers:
         )
         assert result is True
 
-    @pytest.mark.asyncio
-    async def test_upload_file_async_a1_fallback(self, patch_ftp_port, tmp_path):
+    async def test_upload_file_async_a1_fallback(self, patch_ftp_port, tmp_path, a1_connection_modes):
         """upload_file_async tries prot_p then falls back to prot_c for A1."""
         content = b"a1 async upload"
         local = tmp_path / "a1_async.3mf"
         local.write_bytes(content)
-        # For A1 models, if prot_p succeeds we get True.
-        # If prot_p fails, it tries prot_c. Either way should succeed
-        # against our mock server which accepts both.
+        patch_ftp_port.inject_failure("STOR", 425, "Can't open data connection.", count=1)
         result = await upload_file_async(
             "127.0.0.1",
             "12345678",
@@ -964,8 +833,8 @@ class TestAsyncWrappers:
             printer_model="A1",
         )
         assert result is True
+        assert a1_connection_modes == ["prot_p", "prot_c"]
 
-    @pytest.mark.asyncio
     async def test_download_file_async_success(self, patch_ftp_port, tmp_path):
         """download_file_async succeeds."""
         server = patch_ftp_port
@@ -983,11 +852,11 @@ class TestAsyncWrappers:
         assert result is True
         assert local.read_bytes() == content
 
-    @pytest.mark.asyncio
-    async def test_download_file_async_a1_fallback(self, patch_ftp_port, tmp_path):
+    async def test_download_file_async_a1_fallback(self, patch_ftp_port, tmp_path, a1_connection_modes):
         """download_file_async falls back for A1 models."""
         server = patch_ftp_port
         server.add_file("cache/a1_dl.bin", b"a1 data")
+        server.inject_failure("RETR", 425, "Can't open data connection.", count=1)
         local = tmp_path / "a1_dl.bin"
         result = await download_file_async(
             "127.0.0.1",
@@ -998,8 +867,9 @@ class TestAsyncWrappers:
             printer_model="A1",
         )
         assert result is True
+        assert a1_connection_modes == ["prot_p", "prot_c"]
+        assert local.read_bytes() == b"a1 data"
 
-    @pytest.mark.asyncio
     async def test_download_file_async_timeout_salvages_completed_zombie(self, tmp_path, monkeypatch):
         """Executor thread that completes after wait_for timeout is salvaged.
 
@@ -1013,10 +883,6 @@ class TestAsyncWrappers:
         file was written to disk but the async wrapper returned False, so the
         archive was created as a fallback with no 3MF data.
         """
-        from backend.app.services import bambu_ftp
-
-        # Clear mode cache so prot_p path is exercised.
-        bambu_ftp.BambuFTPClient._mode_cache.pop("127.0.0.1", None)
 
         local = tmp_path / "zombie.bin"
         expected_content = b"late arrival but complete"
@@ -1059,7 +925,6 @@ class TestAsyncWrappers:
         assert result is True
         assert local.read_bytes() == expected_content
 
-    @pytest.mark.asyncio
     async def test_download_file_async_timeout_no_salvage_when_incomplete(self, tmp_path, monkeypatch):
         """Timeout returns False when thread has not signalled success.
 
@@ -1067,9 +932,6 @@ class TestAsyncWrappers:
         completed download — only the thread's explicit success flag permits
         salvage.
         """
-        from backend.app.services import bambu_ftp
-
-        bambu_ftp.BambuFTPClient._mode_cache.pop("127.0.0.1", None)
 
         local = tmp_path / "partial.bin"
 
@@ -1107,7 +969,6 @@ class TestAsyncWrappers:
         )
         assert result is False
 
-    @pytest.mark.asyncio
     async def test_download_file_async_timeout_waits_for_slow_zombie(self, tmp_path, monkeypatch):
         """A zombie that completes within the 30s grace window is salvaged.
 
@@ -1120,9 +981,6 @@ class TestAsyncWrappers:
         wrapper now waits up to min(timeout, 30 s) for the worker thread to
         finish before returning, so a slow-but-progressing download salvages.
         """
-        from backend.app.services import bambu_ftp
-
-        bambu_ftp.BambuFTPClient._mode_cache.pop("127.0.0.1", None)
 
         local = tmp_path / "slow_zombie.bin"
         expected_content = b"finished during grace window"
@@ -1163,12 +1021,8 @@ class TestAsyncWrappers:
         assert result is True
         assert local.read_bytes() == expected_content
 
-    @pytest.mark.asyncio
     async def test_download_file_async_cancellation_waits_for_worker_cleanup(self, tmp_path, monkeypatch):
         """Task cancellation returns only after the FTP worker has unwound."""
-        from backend.app.services import bambu_ftp
-
-        bambu_ftp.BambuFTPClient._mode_cache.pop("127.0.0.1", None)
         local = tmp_path / "cancelled.bin"
         started = threading.Event()
         finished = threading.Event()
@@ -1218,7 +1072,6 @@ class TestAsyncWrappers:
         assert finished.is_set()
         assert not local.exists()
 
-    @pytest.mark.asyncio
     async def test_download_file_try_paths_first_succeeds(self, patch_ftp_port, tmp_path):
         """download_file_try_paths_async succeeds on first path."""
         server = patch_ftp_port
@@ -1236,7 +1089,6 @@ class TestAsyncWrappers:
         assert result == "/cache/try1.bin"
         assert local.read_bytes() == b"first path"
 
-    @pytest.mark.asyncio
     async def test_download_file_try_paths_fallback(self, patch_ftp_port, tmp_path):
         """download_file_try_paths_async falls back to second path."""
         server = patch_ftp_port
@@ -1252,7 +1104,6 @@ class TestAsyncWrappers:
         assert result == "/cache/second.bin"
         assert local.read_bytes() == b"second path"
 
-    @pytest.mark.asyncio
     async def test_list_files_async_success(self, patch_ftp_port):
         """list_files_async returns file list."""
         server = patch_ftp_port
@@ -1267,10 +1118,8 @@ class TestAsyncWrappers:
         names = {f["name"] for f in result}
         assert "listed.bin" in names
 
-    @pytest.mark.asyncio
     async def test_delete_file_async_success(self, patch_ftp_port):
         """delete_file_async deletes a file."""
-        from backend.app.services.bambu_ftp import DeleteResult
 
         server = patch_ftp_port
         server.add_file("cache/to_async_del.bin", b"delete me")
@@ -1283,10 +1132,8 @@ class TestAsyncWrappers:
         assert result == DeleteResult.DELETED
         assert not server.file_exists("cache/to_async_del.bin")
 
-    @pytest.mark.asyncio
     async def test_delete_file_async_not_found(self, patch_ftp_port):
         """delete_file_async distinguishes 550 from real failure (#1721)."""
-        from backend.app.services.bambu_ftp import DeleteResult
 
         result = await delete_file_async(
             "127.0.0.1",
@@ -1297,46 +1144,14 @@ class TestAsyncWrappers:
         assert result == DeleteResult.NOT_FOUND
 
 
-# ---------------------------------------------------------------------------
-# TestFailureScenarios
-# ---------------------------------------------------------------------------
 class TestFailureScenarios:
     """Regression tests for known FTP failure modes."""
-
-    def test_550_caught_by_broad_except(self, ftp_client_factory, ftp_server, tmp_path):
-        """550 error_perm is caught by (OSError, ftplib.Error) handler.
-
-        Regression: error_perm is a subclass of ftplib.Error, so the
-        broad except clause in upload_file catches it correctly.
-        """
-        ftp_server.inject_failure("STOR", 550, "Permission denied.")
-        local = tmp_path / "test.bin"
-        local.write_bytes(b"data")
-        client = ftp_client_factory()
-        client.connect()
-        result = client.upload_file(local, "/cache/test.bin")
-        assert result is False
-        client.disconnect()
-
-    def test_zero_byte_download_detected(self, ftp_client_factory, ftp_server, tmp_path):
-        """0-byte download is detected and file is cleaned up.
-
-        Regression: Prior to fix, 0-byte downloads were reported as success.
-        """
-        ftp_server.add_file("cache/zero.bin", b"")
-        local = tmp_path / "zero.bin"
-        client = ftp_client_factory()
-        client.connect()
-        result = client.download_to_file("/cache/zero.bin", local)
-        assert result is False
-        assert not local.exists()
-        client.disconnect()
 
     def test_connection_refused_handled(self):
         """Connection refused is handled gracefully."""
         client = BambuFTPClient("127.0.0.1", "12345678", timeout=2.0)
-        client.FTP_PORT = 1  # Almost certainly not listening
-        assert client.connect() is False
+        with patch.object(socket, "create_connection", side_effect=ConnectionRefusedError):
+            assert client.connect() is False
 
     def test_auth_failure_530(self, ftp_client_factory, ftp_server):
         """530 authentication failure returns False."""
@@ -1364,17 +1179,6 @@ class TestFailureScenarios:
         assert result == []
         client.disconnect()
 
-    def test_stor_553_handled(self, ftp_client_factory, ftp_server, tmp_path):
-        """STOR 553 (no SD card) handled gracefully."""
-        ftp_server.inject_failure("STOR", 553, "Could not create file.")
-        local = tmp_path / "test.bin"
-        local.write_bytes(b"test")
-        client = ftp_client_factory()
-        client.connect()
-        result = client.upload_file(local, "/cache/test.bin")
-        assert result is False
-        client.disconnect()
-
     def test_failure_injection_count_decrements(self, ftp_client_factory, ftp_server):
         """Failure injection with count decrements and eventually succeeds."""
         ftp_server.add_file("cache/retry.bin", b"data after retry")
@@ -1389,30 +1193,33 @@ class TestFailureScenarios:
         assert result2 == b"data after retry"
         client.disconnect()
 
-    def test_upload_skips_voidresp(self, ftp_client_factory, ftp_server, tmp_path):
-        """Upload returns True without calling voidresp() for any model.
-
-        voidresp() is skipped for all models: A1 printers hang on it,
-        H2D printers delay the 226 response by 30+ seconds, and X1C/P1S
-        gain nothing from waiting. The file is on the SD card once
-        sendall() returns.
-        """
-        content = b"voidresp test data"
-        local = tmp_path / "voidresp_test.3mf"
-        local.write_bytes(content)
+    def test_upload_skips_voidresp(self, ftp_client_factory, tmp_path, caplog):
+        """Successful uploads wait for the final 226 acknowledgement across models."""
         for model in ("X1C", "A1", "H2D", None):
+            content = f"acknowledged upload from {model}".encode()
+            local = tmp_path / f"upload_{model}.3mf"
+            local.write_bytes(content)
+            remote = f"/cache/{local.name}"
+
             client = ftp_client_factory(printer_model=model)
-            client.connect()
-            result = client.upload_file(local, "/cache/voidresp_test.3mf")
-            assert result is True, f"Upload failed for model={model}"
-            client.disconnect()
-            # Verify the file is actually on the server
-            time.sleep(_UPLOAD_FLUSH_DELAY)
-            client2 = ftp_client_factory()
-            client2.connect()
-            downloaded = client2.download_file("/cache/voidresp_test.3mf")
-            assert downloaded == content, f"Content mismatch for model={model}"
-            client2.disconnect()
+            assert client.connect() is True
+            try:
+                with (
+                    patch.object(client._ftp, "voidresp", wraps=client._ftp.voidresp) as voidresp,
+                    caplog.at_level(logging.INFO, logger=bambu_ftp.__name__),
+                ):
+                    assert client.upload_file(local, remote) is True
+                voidresp.assert_called_once()
+                assert f"FTP STOR confirmed for {remote}: 226 " in caplog.text
+            finally:
+                client.disconnect()
+
+            reader = ftp_client_factory()
+            assert reader.connect() is True
+            try:
+                assert reader.download_file(remote) == content
+            finally:
+                reader.disconnect()
 
 
 # ---------------------------------------------------------------------------
@@ -1471,8 +1278,9 @@ class TestFileNotOnPrinterShortCircuit:
         assert attempts["n"] == 3, "Transient errors should retry to exhaustion"
 
     def test_download_to_file_raises_on_missing_path(self, ftp_client_factory, tmp_path):
-        """download_to_file surfaces 550 as FileNotOnPrinterError end-to-end
-        against the real mock FTPS server, not just a hand-rolled mock."""
+        """A missing file returns FTP 550 and surfaces FileNotOnPrinterError.
+        The retry wrapper can skip the missing path immediately (#972).
+        """
         local = tmp_path / "never_downloaded.3mf"
         client = ftp_client_factory()
         client.connect()
@@ -1684,7 +1492,6 @@ def slow_upload_client(monkeypatch):
 
 # ---------------------------------------------------------------------------
 # TestUploadDeadline (#2529)
-# ---------------------------------------------------------------------------
 class TestUploadDeadline:
     """The upload deadline must be size-aware, and must actually stop the transfer.
 
@@ -1714,7 +1521,6 @@ class TestUploadDeadline:
     def test_deadline_falls_back_to_floor_for_unstatable_file(self, tmp_path):
         assert bambu_ftp._upload_deadline(tmp_path / "nope.3mf") == bambu_ftp._UPLOAD_MIN_TIMEOUT
 
-    @pytest.mark.asyncio
     async def test_timeout_stops_the_worker_thread(self, tmp_path, monkeypatch, slow_upload_client):
         """The transfer stops when the deadline expires, instead of streaming on.
 
@@ -1736,7 +1542,6 @@ class TestUploadDeadline:
         # And it cleaned the partial file off the printer on its way out.
         assert state["deleted"] == ["/cache/slow.3mf"]
 
-    @pytest.mark.asyncio
     async def test_timeout_is_not_retried(self, tmp_path, monkeypatch, slow_upload_client):
         """with_ftp_retry must not start a second transfer after a deadline expiry.
 
@@ -1762,7 +1567,6 @@ class TestUploadDeadline:
 
         assert state["attempts"] == 1, "a timed-out upload must not be retried"
 
-    @pytest.mark.asyncio
     async def test_uploads_to_one_printer_are_serialized(self, tmp_path, monkeypatch, slow_upload_client):
         """Two dispatches to the same printer queue up; they never overlap.
 

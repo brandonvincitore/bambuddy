@@ -206,7 +206,7 @@ class SmartPlugManager:
         self._snapshot_task: asyncio.Task | None = None
         self._power_alert_task: asyncio.Task | None = None
         self._relay_energy_task: asyncio.Task | None = None
-        self._last_schedule_check: dict[int, str] = {}  # plug_id -> "HH:MM" last executed
+        self._last_schedule_check: dict[int, tuple[str, datetime]] = {}  # plug_id -> last action and local minute
 
     async def get_service_for_plug(self, plug: "SmartPlug", db: AsyncSession | None = None):
         """Get the appropriate service for the plug type.
@@ -437,7 +437,9 @@ class SmartPlugManager:
         from backend.app.core.database import async_session
         from backend.app.models.smart_plug import SmartPlug
 
-        current_time = datetime.now().strftime("%H:%M")
+        now = datetime.now()
+        current_time = now.strftime("%H:%M")
+        current_minute = now.replace(second=0, microsecond=0)
 
         async with async_session() as db:
             result = await db.execute(
@@ -457,13 +459,13 @@ class SmartPlugManager:
                 # Check if we should turn on
                 if plug.schedule_on_time == current_time:
                     last_check = self._last_schedule_check.get(plug.id)
-                    if last_check != f"on:{current_time}":
+                    if last_check != ("on", current_minute):
                         logger.info("Schedule: Turning on plug '%s' at %s", plug.name, current_time)
                         success = await service.turn_on(plug)
                         if success:
                             plug.last_state = "ON"
                             plug.last_checked = utcnow_naive()
-                            self._last_schedule_check[plug.id] = f"on:{current_time}"
+                            self._last_schedule_check[plug.id] = ("on", current_minute)
                             await publish_plug_state(
                                 plug.id, plug.name, plug.printer_id, on=True, ha_entity_id=plug.ha_entity_id
                             )
@@ -472,13 +474,13 @@ class SmartPlugManager:
                 # Check if we should turn off
                 if plug.schedule_off_time == current_time:
                     last_check = self._last_schedule_check.get(plug.id)
-                    if last_check != f"off:{current_time}":
+                    if last_check != ("off", current_minute):
                         logger.info("Schedule: Turning off plug '%s' at %s", plug.name, current_time)
                         success = await service.turn_off(plug)
                         if success:
                             plug.last_state = "OFF"
                             plug.last_checked = utcnow_naive()
-                            self._last_schedule_check[plug.id] = f"off:{current_time}"
+                            self._last_schedule_check[plug.id] = ("off", current_minute)
                             await publish_plug_state(
                                 plug.id, plug.name, plug.printer_id, on=False, ha_entity_id=plug.ha_entity_id
                             )

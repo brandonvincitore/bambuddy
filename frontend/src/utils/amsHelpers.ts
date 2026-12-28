@@ -107,7 +107,7 @@ export function getAmsLabel(amsId: number | string, amsType?: number | null): st
   if (safeId === 6) return 'AMS Lite';
   if (isAms3hUnit({ id: safeId, ams_type: amsType })) return AMS3H_LABEL;
   if (isAms3pUnit({ id: safeId, ams_type: amsType })) return AMS3P_LABEL;
-  const isHt = isAmsHtUnit(safeId);
+  const isHt = isAmsHtId(safeId);
   const normalizedId = safeId >= 128 ? safeId - 128 : safeId;
   const letter = String.fromCharCode(65 + normalizedId);
   return isHt ? `HT-${letter}` : `AMS-${letter}`;
@@ -135,7 +135,7 @@ export function rackHasLoadedSlot(unit: { tray?: { in_hotend?: boolean | null }[
 
 /** How many slots a unit's card draws: a rack AMS's own (AMS 3H nine, AMS 3P seven), one for an AMS-HT, else four. */
 export function amsUnitSlotCount(unit: { id: number; ams_type?: number | null }): number {
-  if (isAmsHtUnit(unit.id)) return 1;
+  if (isAmsHtId(unit.id)) return 1;
   const kind = unitAmsType(unit.id, unit.ams_type);
   return isRackAms(kind) ? rackSlotCount(kind) : 4;
 }
@@ -216,7 +216,7 @@ export function formatAssignmentSlotLabel(a: { ams_id: number; tray_id: number; 
 /** SpoolBuddy's unit name: "AMS A", "AMS HT A", "AMS 3H", "AMS 3P". */
 export function spoolBuddyAmsName(amsId: number, amsType?: number | null): string {
   if (amsId <= 3) return `AMS ${String.fromCharCode(65 + amsId)}`;
-  if (isAmsHtUnit(amsId)) return `AMS HT ${String.fromCharCode(65 + amsId - 128)}`;
+  if (isAmsHtId(amsId)) return `AMS HT ${String.fromCharCode(65 + amsId - 128)}`;
   if (isAms3hUnit({ id: amsId, ams_type: amsType })) return AMS3H_LABEL;
   if (isAms3pUnit({ id: amsId, ams_type: amsType })) return AMS3P_LABEL;
   return `AMS ${amsId}`;
@@ -571,9 +571,7 @@ export function getGlobalTrayId(
  * AMS-HT units are ids 128-135, one tray each. The id decides, not the tray
  * count: a regular AMS can report fewer than four trays.
  */
-export function isAmsHtUnit(amsId: number): boolean {
-  return isAmsHtId(amsId);
-}
+export { isAmsHtId as isAmsHtUnit };
 
 /**
  * The tray reported for a slot of a regular AMS, by its tray id. An AMS can
@@ -959,8 +957,6 @@ export function computeBackupGroups(
   amsExtruderMap: Record<string, number> | undefined,
   isDualNozzle: boolean,
 ): BackupGroup[] {
-  if (!amsUnits || amsUnits.length === 0) return [];
-
   // Defensive dedup: ``status.ams`` is expected to be unique by `ams.id`, but
   // observed in the wild to occasionally contain duplicate entries (e.g. on
   // VP-aggregated switch printers or during MQTT partial-update merges). A
@@ -968,16 +964,11 @@ export function computeBackupGroups(
   // materials, which is impossible physically and visually broken. First
   // occurrence per `ams.id` wins.
   const seenIds = new Set<number>();
-  const uniqueAms: AmsUnitLike[] = [];
-  for (const ams of amsUnits) {
-    if (seenIds.has(ams.id)) continue;
-    seenIds.add(ams.id);
-    uniqueAms.push(ams);
-  }
-
   const byKey = new Map<string, BackupGroup>();
 
-  for (const ams of uniqueAms) {
+  for (const ams of amsUnits ?? []) {
+    if (seenIds.has(ams.id)) continue;
+    seenIds.add(ams.id);
     const extruder = isDualNozzle ? Number(amsExtruderMap?.[String(ams.id)] ?? 0) : 0;
     ams.tray.forEach((tray, slotIdx) => {
       if (!tray?.tray_type) return; // empty slot
@@ -988,9 +979,6 @@ export function computeBackupGroups(
       let key: string;
       let presetId: string | null;
       if (preset) {
-        // Same Bambu profile is necessary but NOT sufficient — different colours
-        // of the same PETG HF profile can't back each other up. Bake the colour
-        // into the identity key, normalised to strip alpha and case.
         const color = normalizeColorForId(tray.tray_color);
         key = `preset:${preset}|color:${color}#${extruder}`;
         presetId = preset;

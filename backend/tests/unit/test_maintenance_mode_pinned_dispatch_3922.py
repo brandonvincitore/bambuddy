@@ -11,7 +11,6 @@ Based on the reporter's tests.
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
 from sqlalchemy import select, update
 
 from backend.app.models.printer import Printer
@@ -34,7 +33,6 @@ async def _set_maintenance(ctx, printer_id, on=True):
 
 
 class TestPinnedJob:
-    @pytest.mark.asyncio
     async def test_the_printer_is_not_powered_on(self, queue_db):
         await _set_maintenance(queue_db, 1)
         await _add_plug(queue_db, 1)
@@ -46,7 +44,6 @@ class TestPinnedJob:
         item = await _get_item(queue_db, item_id)
         assert (item.status, item.waiting_reason) == ("pending", "Maintenance: X1C-1")
 
-    @pytest.mark.asyncio
     async def test_the_job_is_not_sent_to_a_connected_idle_printer(self, queue_db):
         """Also when the printer reads as connected and idle (a plug that woke it, say)."""
         await _set_maintenance(queue_db, 1)
@@ -61,7 +58,6 @@ class TestPinnedJob:
         item = await _get_item(queue_db, item_id)
         assert (item.status, item.waiting_reason) == ("pending", "Maintenance: X1C-1")
 
-    @pytest.mark.asyncio
     async def test_without_a_plug_it_says_maintenance_not_offline(self, queue_db):
         await _set_maintenance(queue_db, 1)
         item_id = await _add_item(queue_db, printer_id=1)
@@ -70,7 +66,6 @@ class TestPinnedJob:
 
         assert (await _get_item(queue_db, item_id)).waiting_reason == "Maintenance: X1C-1"
 
-    @pytest.mark.asyncio
     async def test_no_waiting_notification(self, queue_db):
         """Maintenance pauses the printer's notifications too."""
         await _set_maintenance(queue_db, 1)
@@ -82,7 +77,6 @@ class TestPinnedJob:
 
         notifications.on_queue_job_waiting.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_it_starts_once_maintenance_ends(self, queue_db):
         await _set_maintenance(queue_db, 1)
         item_id = await _add_item(queue_db, printer_id=1)
@@ -97,7 +91,6 @@ class TestPinnedJob:
         assert launched.called
         assert (await _get_item(queue_db, item_id)).waiting_reason is None
 
-    @pytest.mark.asyncio
     async def test_another_printer_is_not_affected(self, queue_db):
         await _set_maintenance(queue_db, 1)
         await _add_plug(queue_db, 2)
@@ -107,7 +100,6 @@ class TestPinnedJob:
 
         assert _woken_printer_ids(power_on) == [2]
 
-    @pytest.mark.asyncio
     async def test_a_model_job_still_skips_it(self, queue_db):
         """Control: the model-based branch already filtered on is_active."""
         await _set_maintenance(queue_db, 1)
@@ -148,7 +140,6 @@ class TestPowerOnAndWait:
                 result = await PrintScheduler()._power_on_and_wait(plug, 1, db)
         return result, service, connect
 
-    @pytest.mark.asyncio
     async def test_a_printer_in_maintenance_is_not_switched_on_or_connected(self, queue_db):
         await _set_maintenance(queue_db, 1)
         plug_id = await _add_plug(queue_db, 1)
@@ -159,7 +150,6 @@ class TestPowerOnAndWait:
         service.turn_on.assert_not_awaited()
         connect.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_maintenance_started_during_the_boot_wait_stops_the_connect(self, queue_db):
         plug_id = await _add_plug(queue_db, 1)
 
@@ -169,7 +159,6 @@ class TestPowerOnAndWait:
         service.turn_on.assert_awaited_once()
         connect.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_an_active_printer_is_switched_on_and_connected(self, queue_db):
         """Control."""
         plug_id = await _add_plug(queue_db, 1)

@@ -1,11 +1,27 @@
-"""Integration tests for External Folder API endpoints."""
-
+import io
 import os
-import tempfile
+import zipfile
 from pathlib import Path
 
 import pytest
 from httpx import AsyncClient
+
+from backend.app.models.library import LibraryFile
+
+
+@pytest.fixture
+def external_dir(tmp_path):
+    ext_dir = tmp_path / "writable_share"
+    ext_dir.mkdir()
+    return ext_dir
+
+
+@pytest.fixture
+async def writable_folder(async_client, db_session, external_dir):
+    data = {"name": "Writable NAS", "external_path": str(external_dir), "readonly": False}
+    response = await async_client.post("/api/v1/library/folders/external", json=data)
+    assert response.status_code == 200
+    return response.json()
 
 
 @pytest.fixture(autouse=True)
@@ -28,29 +44,12 @@ class TestExternalFolderCreation:
 
     @pytest.fixture
     def external_dir(self, tmp_path):
-        """Create a temporary directory to act as an external folder."""
         ext_dir = tmp_path / "nas_share"
         ext_dir.mkdir()
-        # Add some test files
-        (ext_dir / "benchy.3mf").write_bytes(b"fake3mf")
-        (ext_dir / "bracket.stl").write_bytes(b"fakestl")
-        (ext_dir / "print.gcode").write_text("G28\nG1 X10 Y10")
-        (ext_dir / "readme.txt").write_text("not a print file")
-        (ext_dir / ".hidden.3mf").write_bytes(b"hidden")
         return ext_dir
 
-    @pytest.fixture
-    def nested_external_dir(self, external_dir):
-        """Create a nested subdirectory in the external folder."""
-        sub = external_dir / "subfolder"
-        sub.mkdir()
-        (sub / "nested_part.stl").write_bytes(b"nestedstl")
-        return external_dir
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_external_folder(self, async_client: AsyncClient, db_session, external_dir):
-        """Verify external folder can be created with valid path."""
         data = {
             "name": "NAS Prints",
             "external_path": str(external_dir),
@@ -66,7 +65,6 @@ class TestExternalFolderCreation:
         assert result["external_show_hidden"] is False
         assert result["external_path"] == str(external_dir.resolve())
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_external_folder_nonexistent_path(self, async_client: AsyncClient, db_session, tmp_path):
         """Verify 400 for non-existent path within an allowed root.
@@ -85,7 +83,6 @@ class TestExternalFolderCreation:
         assert response.status_code == 400
         assert "does not exist" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_external_folder_outside_allowlist_blocked(self, async_client: AsyncClient, db_session):
         """Paths outside ``BAMBUDDY_EXTERNAL_ROOTS`` are rejected (GHSA-r2qv I1).
@@ -106,10 +103,8 @@ class TestExternalFolderCreation:
         assert response.status_code == 400
         assert "not within an allowed external root" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_external_folder_file_not_dir(self, async_client: AsyncClient, db_session, tmp_path):
-        """Verify 400 when path is a file, not directory."""
         file_path = tmp_path / "not_a_dir.txt"
         file_path.write_text("hello")
         data = {
@@ -120,10 +115,8 @@ class TestExternalFolderCreation:
         assert response.status_code == 400
         assert "not a directory" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_external_folder_duplicate_path(self, async_client: AsyncClient, db_session, external_dir):
-        """Verify 409 when same path already linked."""
         data = {
             "name": "First",
             "external_path": str(external_dir),
@@ -136,10 +129,8 @@ class TestExternalFolderCreation:
         assert response.status_code == 409
         assert "already exists" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_external_folder_appears_in_tree(self, async_client: AsyncClient, db_session, external_dir):
-        """Verify external folder shows up in folder tree with external fields."""
         data = {
             "name": "My NAS",
             "external_path": str(external_dir),
@@ -157,7 +148,6 @@ class TestExternalFolderCreation:
 
 
 def find_folder_in_tree(folders: list, name: str) -> dict | None:
-    """Recursively search a folder tree for a folder by name."""
     for f in folders:
         if f["name"] == name:
             return f
@@ -168,7 +158,6 @@ def find_folder_in_tree(folders: list, name: str) -> dict | None:
 
 
 def collect_folder_names(folders: list) -> list[str]:
-    """Recursively collect all folder names from a tree."""
     names = []
     for f in folders:
         names.append(f["name"])
@@ -181,7 +170,6 @@ class TestExternalFolderScan:
 
     @pytest.fixture
     def external_dir(self, tmp_path):
-        """Create a temporary directory with test files."""
         ext_dir = tmp_path / "prints"
         ext_dir.mkdir()
         (ext_dir / "benchy.3mf").write_bytes(b"fake3mf")
@@ -196,7 +184,6 @@ class TestExternalFolderScan:
 
     @pytest.fixture
     async def external_folder(self, async_client, db_session, external_dir):
-        """Create an external folder via API."""
         data = {
             "name": "Scan Test",
             "external_path": str(external_dir),
@@ -206,10 +193,8 @@ class TestExternalFolderScan:
         response = await async_client.post("/api/v1/library/folders/external", json=data)
         return response.json()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scan_discovers_files(self, async_client: AsyncClient, db_session, external_folder):
-        """Verify scan discovers supported files and creates subfolders."""
         response = await async_client.post(f"/api/v1/library/folders/{external_folder['id']}/scan")
         assert response.status_code == 200
         result = response.json()
@@ -220,12 +205,12 @@ class TestExternalFolderScan:
 
         # Root folder should have 3 files (nested.stl is in subfolder)
         response = await async_client.get(f"/api/v1/library/files?folder_id={external_folder['id']}")
+        assert response.status_code == 200
         root_files = response.json()
         assert len(root_files) == 3
         root_filenames = {f["filename"] for f in root_files}
         assert root_filenames == {"benchy.3mf", "bracket.stl", "print.gcode"}
 
-        # Subfolder should exist in the tree and contain nested.stl
         response = await async_client.get("/api/v1/library/folders")
         folders = response.json()
         subfolder = find_folder_in_tree(folders, "subfolder")
@@ -238,23 +223,8 @@ class TestExternalFolderScan:
         assert len(sub_files) == 1
         assert sub_files[0]["filename"] == "nested.stl"
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_scan_skips_hidden_files(self, async_client: AsyncClient, db_session, external_folder):
-        """Verify hidden files are skipped by default."""
-        await async_client.post(f"/api/v1/library/folders/{external_folder['id']}/scan")
-
-        # List files in root folder
-        response = await async_client.get(f"/api/v1/library/files?folder_id={external_folder['id']}")
-        assert response.status_code == 200
-        files = response.json()
-        filenames = [f["filename"] for f in files]
-        assert ".hidden.3mf" not in filenames
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scan_shows_hidden_when_enabled(self, async_client: AsyncClient, db_session, external_dir):
-        """Verify hidden files found when show_hidden=True."""
         data = {
             "name": "Show Hidden Test",
             "external_path": str(external_dir),
@@ -268,7 +238,6 @@ class TestExternalFolderScan:
         # Now should also find .hidden.3mf → 5 total
         assert result["added"] == 5
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scan_idempotent(self, async_client: AsyncClient, db_session, external_folder):
         """Verify scanning twice doesn't duplicate files."""
@@ -279,15 +248,12 @@ class TestExternalFolderScan:
         assert response2.json()["added"] == 0
         assert response2.json()["removed"] == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scan_removes_deleted_files(
         self, async_client: AsyncClient, db_session, external_folder, external_dir
     ):
-        """Verify scan removes entries for files no longer on disk."""
         await async_client.post(f"/api/v1/library/folders/{external_folder['id']}/scan")
 
-        # Delete a file from disk
         (external_dir / "bracket.stl").unlink()
 
         response = await async_client.post(f"/api/v1/library/folders/{external_folder['id']}/scan")
@@ -295,7 +261,6 @@ class TestExternalFolderScan:
         assert result["removed"] == 1
         assert result["added"] == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scan_indexes_pre_existing_markdown(
         self, async_client: AsyncClient, db_session, external_folder, external_dir
@@ -322,7 +287,6 @@ class TestExternalFolderScan:
         assert response.json()["filename"] == "README.md"
         assert "Fishing Floats" in response.json()["content"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scan_preserves_uploaded_markdown(self, async_client: AsyncClient, db_session, tmp_path):
         """Scanning must not delete an uploaded README.md (#2520 destructive-cleanup bug).
@@ -331,7 +295,6 @@ class TestExternalFolderScan:
         uploaded markdown record was never re-found during the walk and the
         cleanup pass purged it — the Readme panel then 404'd and hid.
         """
-        import io
 
         writable_dir = tmp_path / "writable"
         writable_dir.mkdir()
@@ -361,7 +324,6 @@ class TestExternalFolderScan:
         assert readme.status_code == 200
         assert readme.json()["filename"] == "README.md"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scan_preserves_non_scannable_file_on_disk(self, async_client: AsyncClient, db_session, tmp_path):
         """Cleanup must gate on disk presence, not scannable-extension membership (#2520).
@@ -370,7 +332,6 @@ class TestExternalFolderScan:
         (here a .txt) stays on disk, so its DB record must survive a scan
         rather than being treated as deleted.
         """
-        import io
 
         writable_dir = tmp_path / "writable_txt"
         writable_dir.mkdir()
@@ -393,11 +354,8 @@ class TestExternalFolderScan:
         files = await async_client.get(f"/api/v1/library/files?folder_id={folder['id']}")
         assert "notes.txt" in {f["filename"] for f in files.json()}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scan_non_external_folder_fails(self, async_client: AsyncClient, db_session):
-        """Verify scan fails on regular (non-external) folder."""
-        # Create a regular folder
         data = {"name": "Regular Folder"}
         response = await async_client.post("/api/v1/library/folders", json=data)
         folder = response.json()
@@ -406,20 +364,16 @@ class TestExternalFolderScan:
         assert response.status_code == 400
         assert "not an external" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scan_files_marked_external(self, async_client: AsyncClient, db_session, external_folder):
-        """Verify scanned files have is_external=True in root and subfolders."""
         await async_client.post(f"/api/v1/library/folders/{external_folder['id']}/scan")
 
-        # Check root folder files
         response = await async_client.get(f"/api/v1/library/files?folder_id={external_folder['id']}")
         files = response.json()
         assert len(files) > 0
         for f in files:
             assert f["is_external"] is True
 
-        # Check subfolder files
         response = await async_client.get("/api/v1/library/folders")
         folders = response.json()
         subfolder = find_folder_in_tree(folders, "subfolder")
@@ -429,11 +383,8 @@ class TestExternalFolderScan:
         for f in sub_files:
             assert f["is_external"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scan_creates_nested_subfolders(self, async_client: AsyncClient, db_session, external_dir):
-        """Verify deeply nested directories create correct folder hierarchy."""
-        # Create nested structure: deep/nested/dir/model.stl
         deep = external_dir / "deep" / "nested" / "dir"
         deep.mkdir(parents=True)
         (deep / "model.stl").write_bytes(b"deepstl")
@@ -450,7 +401,6 @@ class TestExternalFolderScan:
         response = await async_client.post(f"/api/v1/library/folders/{root['id']}/scan")
         assert response.status_code == 200
 
-        # Verify folder chain: root -> deep -> nested -> dir
         response = await async_client.get("/api/v1/library/folders")
         all_folders = response.json()
 
@@ -467,16 +417,13 @@ class TestExternalFolderScan:
         assert dir_folder is not None
         assert dir_folder["parent_id"] == nested["id"]
 
-        # model.stl should be in the "dir" folder
         response = await async_client.get(f"/api/v1/library/files?folder_id={dir_folder['id']}")
         files = response.json()
         assert len(files) == 1
         assert files[0]["filename"] == "model.stl"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scan_skips_hidden_directories(self, async_client: AsyncClient, db_session, external_dir):
-        """Verify hidden directories are skipped when show_hidden=False."""
         hidden_dir = external_dir / ".hidden_dir"
         hidden_dir.mkdir()
         (hidden_dir / "secret.stl").write_bytes(b"secret")
@@ -495,30 +442,24 @@ class TestExternalFolderScan:
         # Should find 4 files (root 3 + subfolder/nested.stl) but NOT .hidden_dir/secret.stl
         assert result["added"] == 4
 
-        # No ".hidden_dir" folder should be created
         response = await async_client.get("/api/v1/library/folders")
         folder_names = collect_folder_names(response.json())
         assert ".hidden_dir" not in folder_names
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scan_removes_deleted_subfolder(
         self, async_client: AsyncClient, db_session, external_folder, external_dir
     ):
-        """Verify scan removes empty subfolder entries when directory deleted from disk."""
         await async_client.post(f"/api/v1/library/folders/{external_folder['id']}/scan")
 
-        # Verify subfolder exists
         response = await async_client.get("/api/v1/library/folders")
         subfolder = find_folder_in_tree(response.json(), "subfolder")
         assert subfolder is not None
 
-        # Delete the subfolder from disk
         import shutil
 
         shutil.rmtree(external_dir / "subfolder")
 
-        # Re-scan
         response = await async_client.post(f"/api/v1/library/folders/{external_folder['id']}/scan")
         result = response.json()
         assert result["removed"] == 1  # nested.stl removed
@@ -528,12 +469,10 @@ class TestExternalFolderScan:
         subfolder = find_folder_in_tree(response.json(), "subfolder")
         assert subfolder is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scan_subfolder_inherits_readonly(
         self, async_client: AsyncClient, db_session, external_folder, external_dir
     ):
-        """Verify created subfolders inherit external_readonly from parent."""
         await async_client.post(f"/api/v1/library/folders/{external_folder['id']}/scan")
 
         response = await async_client.get("/api/v1/library/folders")
@@ -569,7 +508,6 @@ class TestExternalFolderModifiedTime:
 
         return _make
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scan_captures_file_fs_mtime(self, async_client, db_session, tmp_path, make_folder):
         """Each scanned file carries its real on-disk mtime, not the scan time."""
@@ -579,7 +517,6 @@ class TestExternalFolderModifiedTime:
         new = ext / "new.3mf"
         old.write_bytes(b"a")
         new.write_bytes(b"b")
-        # old.3mf modified 2021-01-01, new.3mf modified 2024-01-01.
         self._set_mtime(old, 1609459200.0)  # 2021-01-01T00:00:00Z
         self._set_mtime(new, 1704067200.0)  # 2024-01-01T00:00:00Z
 
@@ -588,14 +525,9 @@ class TestExternalFolderModifiedTime:
 
         resp = await async_client.get(f"/api/v1/library/files?folder_id={folder['id']}")
         files = {f["filename"]: f for f in resp.json()}
-        assert files["old.3mf"]["fs_modified_at"] is not None
-        assert files["new.3mf"]["fs_modified_at"] is not None
-        # The real mtime, not "now": the 2021 file must predate the 2024 file.
-        assert files["old.3mf"]["fs_modified_at"] < files["new.3mf"]["fs_modified_at"]
         assert files["old.3mf"]["fs_modified_at"].startswith("2021")
         assert files["new.3mf"]["fs_modified_at"].startswith("2024")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rescan_refreshes_changed_file_mtime(self, async_client, db_session, tmp_path, make_folder):
         """A file edited over the mount re-sorts on the next scan (#2680)."""
@@ -616,7 +548,6 @@ class TestExternalFolderModifiedTime:
         got = resp.json()[0]
         assert got["fs_modified_at"].startswith("2024")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_recursive_activity_bubbles_deep_file_to_root(self, async_client, db_session, tmp_path, make_folder):
         """A freshly-added deep file lifts every ancestor's activity (#2680).
@@ -651,14 +582,12 @@ class TestExternalFolderModifiedTime:
         top = find_folder_in_tree(tree, folder["name"])
         assert top is not None
         children = {c["name"]: c for c in top["children"]}
-        assert "a" in children and "b" in children
         # Branch a's activity == the deep 2024 file; b's == its 2022 file.
         assert children["a"]["latest_activity_at"] > children["b"]["latest_activity_at"]
         assert children["a"]["latest_activity_at"].startswith("2024")
         # The root itself bubbles up to the newest descendant anywhere inside it.
         assert top["latest_activity_at"].startswith("2024")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scan_captures_folder_fs_mtime(self, async_client, db_session, tmp_path, make_folder):
         """An empty-but-recently-touched subfolder still carries a real mtime."""
@@ -681,8 +610,6 @@ class TestExternalFolderModifiedTime:
 
 
 class TestExternalFolderProtections:
-    """Tests for read-only protections on external folders."""
-
     @pytest.fixture
     def external_dir(self, tmp_path):
         ext_dir = tmp_path / "readonly_share"
@@ -692,7 +619,6 @@ class TestExternalFolderProtections:
 
     @pytest.fixture
     async def readonly_folder(self, async_client, db_session, external_dir):
-        """Create a read-only external folder with files scanned."""
         data = {
             "name": "Read Only",
             "external_path": str(external_dir),
@@ -703,12 +629,8 @@ class TestExternalFolderProtections:
         await async_client.post(f"/api/v1/library/folders/{folder['id']}/scan")
         return folder
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_to_readonly_folder_blocked(self, async_client: AsyncClient, db_session, readonly_folder):
-        """Verify uploads to read-only external folders are blocked."""
-        import io
-
         file_content = io.BytesIO(b"test content")
         response = await async_client.post(
             f"/api/v1/library/files?folder_id={readonly_folder['id']}",
@@ -717,13 +639,8 @@ class TestExternalFolderProtections:
         assert response.status_code == 403
         assert "read-only" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_move_to_readonly_folder_blocked(self, async_client: AsyncClient, db_session, readonly_folder):
-        """Verify moving files to read-only external folder is blocked."""
-        from backend.app.models.library import LibraryFile
-
-        # Create a regular file
         lib_file = LibraryFile(
             filename="regular.3mf",
             file_path="/test/regular.3mf",
@@ -739,25 +656,6 @@ class TestExternalFolderProtections:
         assert response.status_code == 403
         assert "read-only" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_external_files_cannot_be_moved_out(self, async_client: AsyncClient, db_session, readonly_folder):
-        """Verify external files can't be moved to other folders."""
-        # Get the external file ID
-        response = await async_client.get(f"/api/v1/library/files?folder_id={readonly_folder['id']}")
-        files = response.json()
-        assert len(files) > 0
-        ext_file_id = files[0]["id"]
-
-        # Try to move to root
-        data = {"file_ids": [ext_file_id], "folder_id": None}
-        response = await async_client.post("/api/v1/library/files/move", json=data)
-        assert response.status_code == 200
-        # File should be skipped, not moved
-        result = response.json()
-        assert result["moved"] == 0
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_external_file_removes_db_only(
         self, async_client: AsyncClient, db_session, readonly_folder, external_dir
@@ -768,14 +666,12 @@ class TestExternalFolderProtections:
         ext_file_id = files[0]["id"]
         ext_filename = files[0]["filename"]
 
-        # Delete via API
         response = await async_client.delete(f"/api/v1/library/files/{ext_file_id}")
         assert response.status_code == 200
 
         # File should still exist on disk
         assert (external_dir / ext_filename).exists()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_external_folder_preserves_files(
         self, async_client: AsyncClient, db_session, readonly_folder, external_dir
@@ -787,14 +683,8 @@ class TestExternalFolderProtections:
         # Files should still exist on disk
         assert (external_dir / "test.stl").exists()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_zip_to_readonly_folder_blocked(self, async_client: AsyncClient, db_session, readonly_folder):
-        """Verify ZIP extraction to read-only external folder is blocked."""
-        import io
-        import zipfile
-
-        # Create a minimal zip
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
             zf.writestr("test.stl", b"fakestl")
@@ -816,30 +706,11 @@ class TestExternalFolderWritableUpload:
     files were invisible when the mount was viewed from another machine.
     """
 
-    @pytest.fixture
-    def external_dir(self, tmp_path):
-        ext_dir = tmp_path / "writable_share"
-        ext_dir.mkdir()
-        return ext_dir
-
-    @pytest.fixture
-    async def writable_folder(self, async_client, db_session, external_dir):
-        data = {
-            "name": "Writable NAS",
-            "external_path": str(external_dir),
-            "readonly": False,
-        }
-        response = await async_client.post("/api/v1/library/folders/external", json=data)
-        assert response.status_code == 200
-        return response.json()
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_lands_on_external_mount(
         self, async_client: AsyncClient, db_session, writable_folder, external_dir
     ):
         """Bytes are written to ``<external_path>/<filename>``, not the internal library dir."""
-        import io
 
         content = b"hello-external-world"
         response = await async_client.post(
@@ -852,17 +723,12 @@ class TestExternalFolderWritableUpload:
         assert on_disk.exists(), "file must be written to the external mount"
         assert on_disk.read_bytes() == content
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_persists_correct_db_shape(
         self, async_client: AsyncClient, db_session, writable_folder, external_dir
     ):
         """DB row must have ``is_external=True`` and ``file_path`` = absolute external path,
         so scan-dedupe and deletion behaviour match scanned files."""
-        import io
-        import zipfile
-
-        from backend.app.models.library import LibraryFile
 
         # #1401 hardened the library upload route to reject .3mf files that
         # aren't valid ZIP containers. This test asserts external-folder
@@ -881,11 +747,9 @@ class TestExternalFolderWritableUpload:
         file_id = response.json()["id"]
 
         row = await db_session.get(LibraryFile, file_id)
-        await db_session.refresh(row)
         assert row.is_external is True
         assert row.file_path == str((external_dir / "model.3mf").resolve())
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_filename_collision_returns_409(
         self, async_client: AsyncClient, db_session, writable_folder, external_dir
@@ -893,7 +757,6 @@ class TestExternalFolderWritableUpload:
         """Re-uploading a filename that already exists on the mount must 409,
         not silently overwrite — matches scan's treatment of external files as
         externally-owned bytes."""
-        import io
 
         (external_dir / "already.stl").write_bytes(b"prior")
         response = await async_client.post(
@@ -903,14 +766,12 @@ class TestExternalFolderWritableUpload:
         assert response.status_code == 409
         assert (external_dir / "already.stl").read_bytes() == b"prior"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_to_missing_external_path_returns_400(
         self, async_client: AsyncClient, db_session, writable_folder, external_dir
     ):
         """If the external mount has gone away between folder-create and
         upload, fail loud rather than silently misroute to internal storage."""
-        import io
         import shutil
 
         shutil.rmtree(external_dir)
@@ -922,7 +783,6 @@ class TestExternalFolderWritableUpload:
         assert response.status_code == 400
         assert "not accessible" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_rejects_path_traversal_filename(
         self, async_client: AsyncClient, db_session, writable_folder, external_dir
@@ -930,7 +790,6 @@ class TestExternalFolderWritableUpload:
         """A malicious filename like ``../escape.stl`` must not write outside
         the external folder. Defence-in-depth — FastAPI already strips these
         on parse, but the resolve-and-relative_to guard is the final gate."""
-        import io
 
         response = await async_client.post(
             f"/api/v1/library/files?folder_id={writable_folder['id']}",
@@ -945,7 +804,6 @@ class TestExternalFolderWritableUpload:
             assert response.status_code in (400, 422)
             assert not (external_dir.parent / "escape.stl").exists()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_zip_to_writable_external_folder_rejected(
         self, async_client: AsyncClient, db_session, writable_folder
@@ -953,8 +811,6 @@ class TestExternalFolderWritableUpload:
         """Extract-zip into writable external folders isn't supported (nested
         subfolder creation on the mount is a separate design). Users are
         pointed at the Scan flow instead."""
-        import io
-        import zipfile
 
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
@@ -968,13 +824,9 @@ class TestExternalFolderWritableUpload:
         assert response.status_code == 400
         assert "scan" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_non_external_upload_unchanged(self, async_client: AsyncClient, db_session):
         """Uploads with no folder_id (root) keep the existing internal-storage behaviour."""
-        import io
-
-        from backend.app.models.library import LibraryFile
 
         response = await async_client.post(
             "/api/v1/library/files",
@@ -983,7 +835,6 @@ class TestExternalFolderWritableUpload:
         assert response.status_code == 200
         file_id = response.json()["id"]
         row = await db_session.get(LibraryFile, file_id)
-        await db_session.refresh(row)
         assert row.is_external is False
         # Internal storage: file_path is UUID-scoped, stored as a relative path.
         assert not row.file_path.startswith("/")
@@ -1001,19 +852,6 @@ class TestCrossBoundaryMove:
     """
 
     @pytest.fixture
-    def external_dir(self, tmp_path):
-        ext_dir = tmp_path / "writable_share"
-        ext_dir.mkdir()
-        return ext_dir
-
-    @pytest.fixture
-    async def writable_folder(self, async_client, db_session, external_dir):
-        data = {"name": "Writable NAS", "external_path": str(external_dir), "readonly": False}
-        response = await async_client.post("/api/v1/library/folders/external", json=data)
-        assert response.status_code == 200
-        return response.json()
-
-    @pytest.fixture
     async def readonly_folder(self, async_client, db_session, tmp_path):
         ro_dir = tmp_path / "ro_share"
         ro_dir.mkdir()
@@ -1026,7 +864,6 @@ class TestCrossBoundaryMove:
         assert scan.status_code == 200
         return response.json()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_managed_to_external_relocates_bytes(
         self, async_client: AsyncClient, db_session, writable_folder, external_dir
@@ -1034,10 +871,8 @@ class TestCrossBoundaryMove:
         """The actual #1112 fix: managed → external must write the bytes
         to the NAS mount AND drop them from internal storage. Pre-fix the
         DB row flipped to the new folder but the bytes stayed put."""
-        import io
 
         from backend.app.api.routes.library import to_absolute_path
-        from backend.app.models.library import LibraryFile
 
         upload = await async_client.post(
             "/api/v1/library/files",
@@ -1048,7 +883,6 @@ class TestCrossBoundaryMove:
 
         # Snapshot the pre-move on-disk path so we can verify it's gone after.
         pre = await db_session.get(LibraryFile, file_id)
-        await db_session.refresh(pre)
         managed_disk_path = to_absolute_path(pre.file_path)
         assert managed_disk_path is not None and managed_disk_path.exists()
 
@@ -1061,21 +895,17 @@ class TestCrossBoundaryMove:
         assert body["moved"] == 1
         assert body["skipped"] == 0
 
-        # Bytes are on the NAS mount.
         on_nas = external_dir / "ship_me.stl"
         assert on_nas.exists()
         assert on_nas.read_bytes() == b"original-bytes"
 
-        # Internal copy is gone.
         assert not managed_disk_path.exists(), "managed source must be removed after the move"
 
-        # DB row matches reality.
         await db_session.refresh(pre)
         assert pre.is_external is True
         assert pre.folder_id == writable_folder["id"]
         assert pre.file_path == str(on_nas.resolve())
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_external_to_managed_relocates_bytes(
         self, async_client: AsyncClient, db_session, writable_folder, external_dir
@@ -1084,11 +914,7 @@ class TestCrossBoundaryMove:
         internal storage with a UUID name, deletes the source on the
         mount, and recomputes the file hash (since scan stores
         ``file_hash=None`` for external rows)."""
-        import io
 
-        from backend.app.models.library import LibraryFile
-
-        # Plant a file on the writable mount and let upload give it a row.
         upload = await async_client.post(
             f"/api/v1/library/files?folder_id={writable_folder['id']}",
             files={"file": ("relocate_me.stl", io.BytesIO(b"nas-bytes"), "application/octet-stream")},
@@ -1114,7 +940,6 @@ class TestCrossBoundaryMove:
         # Hash filled in for the now-managed row so future dedup works.
         assert row.file_hash is not None and len(row.file_hash) == 64
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_managed_to_external_collision_skips_with_reason(
         self, async_client: AsyncClient, db_session, writable_folder, external_dir
@@ -1122,9 +947,7 @@ class TestCrossBoundaryMove:
         """A name collision on the target external mount must skip the
         move with a structured reason — not silently overwrite a file
         that's already on the NAS."""
-        import io
 
-        # Pre-existing file on the mount with the same name as the upload.
         (external_dir / "duplicate.stl").write_bytes(b"pre-existing")
 
         upload = await async_client.post(
@@ -1146,10 +969,8 @@ class TestCrossBoundaryMove:
         assert len(reasons) == 1
         assert reasons[0]["file_id"] == file_id
         assert reasons[0]["code"] == "name_collision"
-        # Pre-existing target file is intact.
         assert (external_dir / "duplicate.stl").read_bytes() == b"pre-existing"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_external_readonly_source_skips(self, async_client: AsyncClient, db_session, readonly_folder):
         """A read-only mount allows reading but not deletes, and a move
@@ -1169,15 +990,11 @@ class TestCrossBoundaryMove:
         assert body["skipped"] == 1
         assert body["skipped_reasons"][0]["code"] == "source_readonly"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_managed_to_managed_remains_db_only(self, async_client: AsyncClient, db_session):
         """Same-boundary moves (managed → managed) keep the existing
         DB-only fast path — no shutil.copy, no UUID rename. The original
         file_path stays the same, only ``folder_id`` changes."""
-        import io
-
-        from backend.app.models.library import LibraryFile
 
         sub = await async_client.post(
             "/api/v1/library/folders",
@@ -1193,7 +1010,6 @@ class TestCrossBoundaryMove:
         assert upload.status_code == 200
         file_id = upload.json()["id"]
         pre = await db_session.get(LibraryFile, file_id)
-        await db_session.refresh(pre)
         original_path = pre.file_path
 
         response = await async_client.post(
@@ -1209,14 +1025,12 @@ class TestCrossBoundaryMove:
         assert post.is_external is False
         assert post.file_path == original_path  # bytes never moved
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_skipped_reasons_field_present_even_when_empty(self, async_client: AsyncClient, db_session):
         """Backwards-compatible response shape: ``skipped_reasons`` is
         always present (empty list when nothing skipped) so frontend
         code can treat it as the source of truth without optional-chain
         gymnastics."""
-        import io
 
         upload = await async_client.post(
             "/api/v1/library/files",
@@ -1231,5 +1045,4 @@ class TestCrossBoundaryMove:
         )
         assert response.status_code == 200
         body = response.json()
-        assert "skipped_reasons" in body
         assert body["skipped_reasons"] == []

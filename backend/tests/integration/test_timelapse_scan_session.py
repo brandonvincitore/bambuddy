@@ -30,17 +30,10 @@ import pytest
 from httpx import AsyncClient
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_scan_timelapse_no_match_reads_detached_archive_scalars(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
 ):
-    """Two non-matching videos → 200 not_found, driving every match strategy.
-
-    Strategies 2-4 read archive.started_at/completed_at/created_at after the
-    read session closed; this fails with DetachedInstanceError if the refactor
-    left one of those as a lazy load.
-    """
     printer = await printer_factory()
     archive = await archive_factory(printer.id, filename="test_print.gcode.3mf")
 
@@ -73,7 +66,6 @@ async def test_scan_timelapse_no_match_reads_detached_archive_scalars(
     mock_download.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_scan_timelapse_attaches_and_persists_via_fresh_session(
     async_client: AsyncClient, archive_factory, printer_factory, db_session, tmp_path, monkeypatch
@@ -139,11 +131,9 @@ async def test_scan_timelapse_attaches_and_persists_via_fresh_session(
     await db_session.refresh(archive)
     assert archive.timelapse_path is not None
     assert archive.timelapse_path.endswith("test_print.gcode.mp4")
-    # And the bytes actually landed on disk under the staged archive dir.
     assert (archive_dir / "test_print.gcode.mp4").read_bytes() == video_bytes
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_scan_timelapse_reports_a_wedged_file_service_as_503(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -170,7 +160,6 @@ async def test_scan_timelapse_reports_a_wedged_file_service_as_503(
     mock_list.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_scan_timelapse_reports_a_missing_directory_as_404(
     async_client: AsyncClient, archive_factory, printer_factory, db_session

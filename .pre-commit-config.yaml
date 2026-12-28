@@ -2,19 +2,15 @@
 # Install with: pip install pre-commit && pre-commit install
 
 repos:
-  # Ruff - Fast Python linter and formatter
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.14.11
     hooks:
-      # Linter
       - id: ruff
         args: [--fix, --exit-non-zero-on-fix]
         types_or: [python, pyi]
-      # Formatter
       - id: ruff-format
         types_or: [python, pyi]
 
-  # Standard pre-commit hooks
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
     hooks:
@@ -53,7 +49,6 @@ repos:
       - id: debug-statements
       - id: detect-private-key
 
-  # Check for import shadowing (custom)
   - repo: local
     hooks:
       - id: check-import-shadowing

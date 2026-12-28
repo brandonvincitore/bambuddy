@@ -39,7 +39,6 @@ async def _scan(async_client: AsyncClient, **body) -> dict:
 
 
 class TestUnknownTagPrefill:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_blocks_become_the_spool_ams_sync_would_create(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -75,7 +74,6 @@ class TestUnknownTagPrefill:
             "drying_time": 8,
         }
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_blocks_means_no_tag_data(self, async_client: AsyncClient):
         """A non-Bambu tag, or an older daemon, keeps today's Quick Add."""
@@ -83,7 +81,6 @@ class TestUnknownTagPrefill:
         assert msg["type"] == "spoolbuddy_unknown_tag"
         assert msg["tag_data"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_undecodable_blocks_mean_no_tag_data(self, async_client: AsyncClient):
         """An incomplete read falls back to today's Quick Add instead of a half-filled spool."""
@@ -91,7 +88,6 @@ class TestUnknownTagPrefill:
         msg = await _scan(async_client, raw_blocks=incomplete)
         assert msg["tag_data"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_malformed_blocks_are_rejected(self, async_client: AsyncClient):
         with patch("backend.app.api.routes.spoolbuddy.ws_manager") as mock_ws:

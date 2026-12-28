@@ -1,7 +1,3 @@
-/**
- * Tests for the clipboard / file-download helpers.
- */
-
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { copyTextToClipboard, downloadTextFile } from '../../utils/clipboard';
 

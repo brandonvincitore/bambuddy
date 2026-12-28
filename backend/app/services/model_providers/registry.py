@@ -1,11 +1,4 @@
-"""Provider registry — maps ``source_type`` / URLs to model providers.
-
-The registry is the routing layer a future *shared* import API uses: a pasted
-URL goes through :meth:`ModelProviderRegistry.find_for_url`, which asks each
-registered provider ``supports_url`` and returns the one that owns it. Today
-the route layer still calls the MakerWorld provider directly (endpoints stay
-at ``/makerworld/*``), but registering providers here keeps the seam ready.
-"""
+"""Provider registry mapping source types and URLs to model providers."""
 
 from __future__ import annotations
 

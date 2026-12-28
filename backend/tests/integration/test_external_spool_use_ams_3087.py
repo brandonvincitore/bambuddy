@@ -28,13 +28,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-import backend.app.models  # noqa: F401 - populate Base.metadata
 import backend.app.services.print_scheduler as scheduler_module
 from backend.app.core.database import Base
 from backend.app.models.archive import PrintArchive
 from backend.app.models.print_queue import PrintQueueItem
 from backend.app.models.printer import Printer
-from backend.app.models.settings import Settings  # noqa: F401 - registers the table
 from backend.app.services.print_scheduler import PrintScheduler
 from backend.tests._fixtures.background_tasks import discarding_spawn_patch
 
@@ -286,12 +284,7 @@ class TestWhatMustNotChange:
 
     async def test_a_plate_the_file_does_not_describe_falls_back(self, dispatch_case):
         """The item says plate 4; the file only describes plate 1."""
-        ids = await dispatch_case.build([-1, -1, -1, -1, -1, -1, 254], plate_id=4)
-        # Rewrite the archive's 3MF so its only plate is index 1.
-        async with dispatch_case.session_maker() as db:
-            archive = (await db.get(PrintQueueItem, ids.item_id)).archive_id
-            path = dispatch_case.base_dir / (await db.get(PrintArchive, archive)).file_path
-        _write_3mf(path, plate_index=1)
+        ids = await dispatch_case.build([-1, -1, -1, -1, -1, -1, 254], plate_id=4, plate_index=1)
 
         call = await _dispatch(dispatch_case, ids)
         assert call.kwargs["use_ams"] is True

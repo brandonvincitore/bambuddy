@@ -197,10 +197,7 @@ function SettingRow({
               type="text"
               inputMode="decimal"
               value={current}
-              // An emptied field slices with the file's value when that is
-              // ticked, else the preset's; the placeholder says which.
               placeholder={fileOn && fileValue != null ? fileValue : t('slice.filamentSettings.presetPlaceholder')}
-              // Blank is empty: the placeholder then says what the slice uses.
               onChange={(e) => onType(e.target.value.trim() === '' ? '' : e.target.value)}
               disabled={disabled}
               aria-label={`${name}: ${slotLabel}`}

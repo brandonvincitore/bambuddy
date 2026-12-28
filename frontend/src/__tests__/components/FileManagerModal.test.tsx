@@ -49,6 +49,9 @@ const mockStorage = {
 describe('FileManagerModal', () => {
   const mockOnClose = vi.fn();
 
+  const renderManager = () =>
+    render(<FileManagerModal printerId={1} printerName="X1 Carbon" onClose={mockOnClose} />);
+
   beforeEach(() => {
     vi.clearAllMocks();
     server.use(
@@ -58,34 +61,19 @@ describe('FileManagerModal', () => {
       http.get('/api/v1/printers/:id/storage', () => {
         return HttpResponse.json(mockStorage);
       }),
-      http.delete('/api/v1/printers/:id/files', () => {
-        return HttpResponse.json({ success: true });
-      })
     );
   });
 
   describe('rendering', () => {
     it('renders the modal with header', async () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       expect(screen.getByText('File Manager')).toBeInTheDocument();
       expect(screen.getByText('X1 Carbon')).toBeInTheDocument();
     });
 
     it('renders storage info', async () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       await waitFor(() => {
         expect(screen.getByText(/Used:/)).toBeInTheDocument();
@@ -94,13 +82,7 @@ describe('FileManagerModal', () => {
     });
 
     it('renders quick navigation buttons', () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       expect(screen.getByText('Root')).toBeInTheDocument();
       expect(screen.getByText('Cache')).toBeInTheDocument();
@@ -109,13 +91,7 @@ describe('FileManagerModal', () => {
     });
 
     it('renders file list', async () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       await waitFor(() => {
         expect(screen.getByText('cache')).toBeInTheDocument();
@@ -126,16 +102,9 @@ describe('FileManagerModal', () => {
     });
 
     it('shows file sizes for files', async () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       await waitFor(() => {
-        // 1024000 bytes = 1024.0 KB
         expect(screen.getByText('1024.0 KB')).toBeInTheDocument();
       });
     });
@@ -158,13 +127,7 @@ describe('FileManagerModal', () => {
         })
       );
 
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       await waitFor(() => {
         expect(screen.getByText('cache')).toBeInTheDocument();
@@ -179,46 +142,13 @@ describe('FileManagerModal', () => {
     });
 
     it('shows current path', async () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       expect(screen.getByText('/')).toBeInTheDocument();
     });
   });
 
   describe('file selection', () => {
-    it('selects a file when checkbox is clicked', async () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
-
-      await waitFor(() => {
-        expect(screen.getByText('benchy.3mf')).toBeInTheDocument();
-      });
-
-      // Find and click a checkbox (files have checkboxes, directories don't)
-      const checkboxes = screen.getAllByRole('button').filter(btn =>
-        btn.querySelector('svg')?.classList.contains('lucide-square')
-      );
-
-      if (checkboxes.length > 0) {
-        fireEvent.click(checkboxes[0]);
-
-        await waitFor(() => {
-          expect(screen.getByText('1 selected')).toBeInTheDocument();
-        });
-      }
-    });
-
     it('selects the visible range between a click and a shift-click', async () => {
       server.use(
         http.get('/api/v1/printers/:id/files', () => HttpResponse.json({
@@ -232,13 +162,7 @@ describe('FileManagerModal', () => {
         })),
       );
 
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       fireEvent.click(await screen.findByRole('button', { name: 'Select alpha.gcode' }));
       fireEvent.click(screen.getByRole('button', { name: 'Select charlie.gcode' }), { shiftKey: true });
@@ -261,13 +185,7 @@ describe('FileManagerModal', () => {
         })),
       );
 
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       fireEvent.click(await screen.findByRole('button', { name: 'Select alpha.gcode' }));
       fireEvent.click(screen.getByRole('button', { name: 'Select charlie.gcode' }));
@@ -278,13 +196,7 @@ describe('FileManagerModal', () => {
     });
 
     it('enables download button when files are selected', async () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       await waitFor(() => {
         expect(screen.getByText('benchy.3mf')).toBeInTheDocument();
@@ -296,13 +208,7 @@ describe('FileManagerModal', () => {
     });
 
     it('shows Select All button when files exist', async () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       await waitFor(() => {
         expect(screen.getByText('Select All')).toBeInTheDocument();
@@ -332,13 +238,7 @@ describe('FileManagerModal', () => {
       );
       const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
 
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       await waitFor(() => expect(screen.getByText('Select All')).toBeInTheDocument());
       fireEvent.click(screen.getByText('Select All'));
@@ -364,25 +264,13 @@ describe('FileManagerModal', () => {
 
   describe('search and filter', () => {
     it('renders search input', () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       expect(screen.getByPlaceholderText('Filter files...')).toBeInTheDocument();
     });
 
     it('filters files based on search query', async () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       await waitFor(() => {
         expect(screen.getByText('benchy.3mf')).toBeInTheDocument();
@@ -398,13 +286,7 @@ describe('FileManagerModal', () => {
     });
 
     it('selects all files from the shared visible-file filter', async () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       await waitFor(() => expect(screen.getByText('benchy.3mf')).toBeInTheDocument());
       fireEvent.change(screen.getByPlaceholderText('Filter files...'), { target: { value: 'benchy' } });
@@ -415,9 +297,7 @@ describe('FileManagerModal', () => {
     });
 
     it('keeps the selection when a refresh cannot reach the printer', async () => {
-      render(
-        <FileManagerModal printerId={1} printerName="X1 Carbon" onClose={mockOnClose} />
-      );
+      renderManager();
 
       fireEvent.click(await screen.findByRole('button', { name: 'Select benchy.3mf' }));
       expect(screen.getByText('1 selected')).toBeInTheDocument();
@@ -439,9 +319,7 @@ describe('FileManagerModal', () => {
     });
 
     it('says a slow listing is slow, and keeps the selection (TO-C13)', async () => {
-      render(
-        <FileManagerModal printerId={1} printerName="X1 Carbon" onClose={mockOnClose} />
-      );
+      renderManager();
 
       fireEvent.click(await screen.findByRole('button', { name: 'Select benchy.3mf' }));
       expect(screen.getByText('1 selected')).toBeInTheDocument();
@@ -459,9 +337,7 @@ describe('FileManagerModal', () => {
     });
 
     it('drops hidden selections when the filter changes', async () => {
-      render(
-        <FileManagerModal printerId={1} printerName="X1 Carbon" onClose={mockOnClose} />
-      );
+      renderManager();
 
       fireEvent.click(await screen.findByRole('button', { name: 'Select benchy.3mf' }));
       expect(screen.getByText('1 selected')).toBeInTheDocument();
@@ -472,26 +348,8 @@ describe('FileManagerModal', () => {
   });
 
   describe('sorting', () => {
-    it('renders sort dropdown', () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
-
-      expect(screen.getByRole('combobox')).toBeInTheDocument();
-    });
-
     it('has sort options available', () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       const sortSelect = screen.getByRole('combobox');
       expect(sortSelect).toBeInTheDocument();
@@ -503,49 +361,23 @@ describe('FileManagerModal', () => {
 
   describe('close behavior', () => {
     it('calls onClose when X button is clicked', async () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
-      const closeButton = screen.getAllByRole('button').find(btn =>
-        btn.querySelector('.lucide-x')
-      );
-
-      if (closeButton) {
-        fireEvent.click(closeButton);
-        expect(mockOnClose).toHaveBeenCalled();
-      }
+      fireEvent.click(screen.getByRole('button', { name: 'Close file manager' }));
+      expect(mockOnClose).toHaveBeenCalled();
     });
 
     it('calls onClose when clicking outside the modal', () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
-      // Click on the backdrop
       const backdrop = document.querySelector('.fixed.inset-0');
-      if (backdrop) {
-        fireEvent.click(backdrop);
-        expect(mockOnClose).toHaveBeenCalled();
-      }
+      expect(backdrop).toBeInTheDocument();
+      fireEvent.click(backdrop!);
+      expect(mockOnClose).toHaveBeenCalled();
     });
 
     it('calls onClose when Escape key is pressed', () => {
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       fireEvent.keyDown(window, { key: 'Escape' });
       expect(mockOnClose).toHaveBeenCalled();
@@ -560,13 +392,7 @@ describe('FileManagerModal', () => {
         })
       );
 
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       await waitFor(() => {
           expect(screen.getByText('No files on printer')).toBeInTheDocument();
@@ -580,13 +406,7 @@ describe('FileManagerModal', () => {
         })
       );
 
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       expect(await screen.findByText(
         'The printer file service is unavailable. Try again when the printer is reachable.',
@@ -605,13 +425,7 @@ describe('FileManagerModal', () => {
         })
       );
 
-      render(
-        <FileManagerModal
-          printerId={1}
-          printerName="X1 Carbon"
-          onClose={mockOnClose}
-        />
-      );
+      renderManager();
 
       // The loader should be present initially
       const loader = document.querySelector('.animate-spin');

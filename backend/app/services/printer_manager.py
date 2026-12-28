@@ -199,14 +199,7 @@ CHAMBER_AIRDUCT_MODELS = frozenset(
 
 
 def supports_airduct(model: str | None) -> bool:
-    """Check if a printer model has a cooling / heating airduct mode toggle.
-
-    Mirrors the frontend PrintersPage `['P2S', 'X2D', 'H2D', 'H2C', 'H2S', 'H3C', 'P3C']`
-    + H2D Pro whitelist. Distinct from `supports_chamber_heater` — P2S has
-    the airduct toggle but no active heater, and X1E has the heater but no
-    airduct. The preheat stage cares about the intersection (heater AND
-    airduct) so it can flip the flap to heating before energising M141.
-    """
+    """Check if a printer model has a cooling / heating airduct mode toggle."""
     if not model:
         return False
     return _normalize_model(model) in CHAMBER_AIRDUCT_MODELS
@@ -360,7 +353,6 @@ def supports_drying(model: str | None, firmware: str | None) -> bool:
         return False
     if model_upper in _DRYING_MIN_FIRMWARE:
         return bool(firmware and firmware >= _DRYING_MIN_FIRMWARE[model_upper])
-    # For all other models: allow
     return True
 
 
@@ -532,8 +524,7 @@ class PrinterManager:
             if self._queue_preheat.get(printer_id) == info:
                 return
             self._queue_preheat[printer_id] = info
-        if self._loop and self._loop.is_running():
-            self._schedule_async(self._broadcast_status_change(printer_id))
+        self.schedule_status_broadcast(printer_id)
 
     def is_awaiting_plate_clear(self, printer_id: int) -> bool:
         """Return True when the printer finished/failed a print and is waiting for the
@@ -654,10 +645,9 @@ class PrinterManager:
     async def _broadcast_status_change(self, printer_id: int) -> None:
         """Emit a ``printer_status`` WebSocket update for this printer (#1128).
 
-        Used for state changes that don't come from MQTT — currently just the
-        ``awaiting_plate_clear`` flag, but any future Bambuddy-side flag added
-        to ``printer_state_to_dict`` should plumb through here too. The
-        existing MQTT-driven broadcast in ``main.on_printer_status_change``
+        Used for Bambuddy-side state changes such as awaiting plate clear,
+        queue preheat, and Panda Breath. The MQTT-driven broadcast in
+        ``main.on_printer_status_change``
         deduplicates on a status_key that intentionally excludes Bambuddy
         flags (so e.g. queue-state changes don't get echoed as printer
         events), which is precisely why those flags need their own emit.
@@ -858,9 +848,7 @@ class PrinterManager:
                     # This will re-raise any exception from the coroutine
                     f.result()
                 except Exception as e:
-                    import logging
-
-                    logging.getLogger(__name__).error(f"Exception in scheduled callback: {e}", exc_info=True)
+                    logger.error("Exception in scheduled callback: %s", e, exc_info=True)
 
             future.add_done_callback(handle_exception)
 
@@ -981,7 +969,6 @@ class PrinterManager:
         self._models[printer_id] = printer.model  # Cache model for feature detection
         self._printer_info[printer_id] = PrinterInfo(printer.name, printer.serial_number)
 
-        # Wait a moment for connection
         await asyncio.sleep(1)
         return client.state.connected
 
@@ -1090,15 +1077,10 @@ class PrinterManager:
         overwrites so the client can undo it as soon as the printer sends
         another report (#2629).
         """
-        import logging
-
-        logger = logging.getLogger(__name__)
-
         if printer_id in self._clients:
             client = self._clients[printer_id]
             if client.mark_power_off():
                 logger.info("Marking printer %s as offline (smart plug power off)", printer_id)
-                # Trigger the status change callback to broadcast via WebSocket
                 if self._on_status_change:
                     self._schedule_async(self._on_status_change(printer_id, client.state))
 
@@ -1313,7 +1295,6 @@ def get_derived_status_name(state: PrinterState, model: str | None = None) -> st
     if state.state != "RUNNING":
         return None
 
-    # Check if we're in an early phase where temperatures are heating
     temps = state.temperatures or {}
     progress = state.progress or 0
 
@@ -1326,11 +1307,9 @@ def get_derived_status_name(state: PrinterState, model: str | None = None) -> st
     bed_temp = temps.get("bed", 0)
     bed_target = temps.get("bed_target", 0)
 
-    # Check nozzle temperature
     nozzle_temp = temps.get("nozzle", 0)
     nozzle_target = temps.get("nozzle_target", 0)
 
-    # Temperature thresholds: consider "heating" if more than 10°C below target
     TEMP_THRESHOLD = 10
 
     # Determine what's heating (prioritize bed since it takes longer)
@@ -1553,6 +1532,26 @@ def _dryer_fields(ams_data: dict) -> dict:
     }
 
 
+def _base_tray_dict(tray: dict, tray_id: int, k_value: float | None, cali_idx: int | None) -> dict:
+    tag_uid = tray.get("tag_uid")
+    tray_uuid = tray.get("tray_uuid")
+    return {
+        "id": tray_id,
+        "tray_color": tray.get("tray_color"),
+        "tray_type": tray.get("tray_type"),
+        "tray_sub_brands": tray.get("tray_sub_brands"),
+        "tray_id_name": tray.get("tray_id_name"),
+        "tray_info_idx": tray.get("tray_info_idx"),
+        "remain": tray.get("remain", 0),
+        "k": k_value,
+        "cali_idx": cali_idx,
+        "tag_uid": None if tag_uid in ("", "0000000000000000") else tag_uid,
+        "tray_uuid": None if tray_uuid in ("", "00000000000000000000000000000000") else tray_uuid,
+        "nozzle_temp_min": tray.get("nozzle_temp_min"),
+        "nozzle_temp_max": tray.get("nozzle_temp_max"),
+    }
+
+
 def ams_units_to_dicts(
     ams_list: list,
     resolve_slot_k: Callable,
@@ -1569,25 +1568,17 @@ def ams_units_to_dicts(
     """
     ams_units: list[dict] = []
     for ams_data in ams_list:
-        # Skip if ams_data is not a dict (defensive check)
         if not isinstance(ams_data, dict):
             continue
         ams_id = int(ams_data.get("id", 0))
         unit_kind = unit_ams_type(ams_id, ams_data.get("info"))
         trays = []
         for tray in ams_data.get("tray", []):
-            tag_uid = tray.get("tag_uid")
-            if tag_uid in ("", "0000000000000000"):
-                tag_uid = None
-            tray_uuid = tray.get("tray_uuid")
-            if tray_uuid in ("", "00000000000000000000000000000000"):
-                tray_uuid = None
-
-            # Get K value: first try tray's k field, then lookup from K-profiles
+            tray_id = int(tray.get("id", 0))
             k_value = tray.get("k")
             cali_idx = tray.get("cali_idx")
             if k_value is None:
-                k_value = resolve_slot_k(cali_idx, ams_id, int(tray.get("id", 0)))
+                k_value = resolve_slot_k(cali_idx, ams_id, tray_id)
 
             # P1S / A1 Mini physically-empty-slot signal (#1322 follow-up by
             # @RosdasHH): for a truly empty slot the firmware sends only
@@ -1604,19 +1595,7 @@ def ams_units_to_dicts(
 
             trays.append(
                 {
-                    "id": int(tray.get("id", 0)),
-                    "tray_color": tray.get("tray_color"),
-                    "tray_type": tray.get("tray_type"),
-                    "tray_sub_brands": tray.get("tray_sub_brands"),
-                    "tray_id_name": tray.get("tray_id_name"),
-                    "tray_info_idx": tray.get("tray_info_idx"),
-                    "remain": tray.get("remain", 0),
-                    "k": k_value,
-                    "cali_idx": cali_idx,
-                    "tag_uid": tag_uid,
-                    "tray_uuid": tray_uuid,
-                    "nozzle_temp_min": tray.get("nozzle_temp_min"),
-                    "nozzle_temp_max": tray.get("nozzle_temp_max"),
+                    **_base_tray_dict(tray, tray_id, k_value, cali_idx),
                     "drying_temp": tray.get("drying_temp"),
                     "drying_time": tray.get("drying_time"),
                     "state": state_val,
@@ -1628,7 +1607,7 @@ def ams_units_to_dicts(
                     # A rack AMS slot whose filament is in its hotend; None on
                     # any other unit. The P3C reports the same tray state for
                     # every AMS 3P slot, so its hotends decide (#3737).
-                    "in_hotend": rack_slot_in_hotend(unit_kind, ams_id, int(tray.get("id", 0)), state_val, nozzle_rack),
+                    "in_hotend": rack_slot_in_hotend(unit_kind, ams_id, tray_id, state_val, nozzle_rack),
                 }
             )
         # Percentage only — the 1-5 index is inverted and must never stand
@@ -1647,8 +1626,7 @@ def ams_units_to_dicts(
         # never seeded), the loaded trays can still name the filament
         # if they agree — but never the temperature, which only the
         # cache knows. See uniform_tray_filament_hint.
-        ams_id_int = int(ams_data.get("id", 0))
-        target = (drying_targets or {}).get(ams_id_int)
+        target = (drying_targets or {}).get(ams_id)
         dry_target_temp: int | None = None
         dry_filament: str | None = None
         # The cycle's length as sent, for the popover's progress bar (#3892).
@@ -1674,7 +1652,7 @@ def ams_units_to_dicts(
 
         ams_units.append(
             {
-                "id": ams_id_int,
+                "id": ams_id,
                 "humidity": humidity_value,
                 # A number, as the REST schema has always coerced it: the
                 # firmware sends a string, and the card showed "24°C" after a
@@ -1724,42 +1702,15 @@ def vt_trays_to_dicts(raw: object, resolve_slot_k: Callable) -> list[dict]:
     elif not isinstance(vt_tray_raw, list):
         vt_tray_raw = []
     for vt_data in vt_tray_raw:
-        vt_tag_uid = vt_data.get("tag_uid")
-        if vt_tag_uid in ("", "0000000000000000"):
-            vt_tag_uid = None
-        vt_tray_uuid = vt_data.get("tray_uuid")
-        if vt_tray_uuid in ("", "00000000000000000000000000000000"):
-            vt_tray_uuid = None
-
-        # Get K value for vt_tray
-        vt_k_value = vt_data.get("k")
-        vt_cali_idx = vt_data.get("cali_idx")
-        if vt_k_value is None:
+        tray_id = int(vt_data.get("id", 254))
+        k_value = vt_data.get("k")
+        cali_idx = vt_data.get("cali_idx")
+        if k_value is None:
             # External holder: id 254 is Ext-L, 255 is Ext-R (an H3C's 247-253
             # its other hotends). The resolver takes the stored tray index.
-            vt_id = int(vt_data.get("id", 254))
-            vt_k_value = resolve_slot_k(
-                vt_cali_idx, 255, external_slot_index(vt_id) if is_external_tray(vt_id, rack=True) else vt_id
-            )
-
-        tray_id = int(vt_data.get("id", 254))
-        vt_tray.append(
-            {
-                "id": tray_id,
-                "tray_color": vt_data.get("tray_color"),
-                "tray_type": vt_data.get("tray_type"),
-                "tray_sub_brands": vt_data.get("tray_sub_brands"),
-                "tray_id_name": vt_data.get("tray_id_name"),
-                "tray_info_idx": vt_data.get("tray_info_idx"),
-                "remain": vt_data.get("remain", 0),
-                "k": vt_k_value,
-                "cali_idx": vt_cali_idx,
-                "tag_uid": vt_tag_uid,
-                "tray_uuid": vt_tray_uuid,
-                "nozzle_temp_min": vt_data.get("nozzle_temp_min"),
-                "nozzle_temp_max": vt_data.get("nozzle_temp_max"),
-            }
-        )
+            slot_index = external_slot_index(tray_id) if is_external_tray(tray_id, rack=True) else tray_id
+            k_value = resolve_slot_k(cali_idx, 255, slot_index)
+        vt_tray.append(_base_tray_dict(vt_data, tray_id, k_value, cali_idx))
     return vt_tray
 
 
@@ -1779,7 +1730,6 @@ def printer_state_to_dict(
             (``{ams_id: {"filament": str, "temp": int}}``) sourced from the
             BambuMQTTClient cache so the badge can display "PETG @ 65°C".
     """
-    # Parse AMS data from raw_data
     ams_units = []
     vt_tray = []
     raw_data = state.raw_data or {}
@@ -1798,7 +1748,6 @@ def printer_state_to_dict(
         vt_tray = vt_trays_to_dicts(raw_data["vt_tray"], resolve_slot_k)
     tray_layout = TrayLayout.from_units(ams_units, vt_tray)
 
-    # Get ams_extruder_map from raw_data (populated by MQTT handler from AMS info field)
     ams_extruder_map = raw_data.get("ams_extruder_map", {})
 
     # Filter out chamber temp for models that don't have a real sensor
@@ -1808,6 +1757,18 @@ def printer_state_to_dict(
         temperatures = {
             k: v for k, v in temperatures.items() if k not in ("chamber", "chamber_target", "chamber_heating")
         }
+
+    def resolve_paused_tray(raw_slot: int | None) -> int | None:
+        if state.state != "PAUSE":
+            return None
+        return resolve_expected_tray(
+            raw_slot,
+            [(u["id"], u.get("is_ams_ht", False)) for u in ams_units],
+            raw_data.get("mapping"),
+            active_extruder=state.active_extruder,
+            ams_extruder_map=nozzle_wiring(state),
+            tray_layout=tray_layout,
+        )
 
     result = {
         "connected": state.connected,
@@ -1849,30 +1810,8 @@ def printer_state_to_dict(
         # PAUSED — resolve the firmware's target/previous slot to a global tray ID
         # so the AMS graphic can highlight the slot the print now expects and name
         # the one that ran out. None when idle, not paused, or unresolvable.
-        "expected_tray": (
-            resolve_expected_tray(
-                state.tray_tar,
-                [(u["id"], u.get("is_ams_ht", False)) for u in ams_units],
-                raw_data.get("mapping"),
-                active_extruder=state.active_extruder,
-                ams_extruder_map=nozzle_wiring(state),
-                tray_layout=tray_layout,
-            )
-            if state.state == "PAUSE"
-            else None
-        ),
-        "previous_tray": (
-            resolve_expected_tray(
-                state.tray_pre,
-                [(u["id"], u.get("is_ams_ht", False)) for u in ams_units],
-                raw_data.get("mapping"),
-                active_extruder=state.active_extruder,
-                ams_extruder_map=nozzle_wiring(state),
-                tray_layout=tray_layout,
-            )
-            if state.state == "PAUSE"
-            else None
-        ),
+        "expected_tray": resolve_paused_tray(state.tray_tar),
+        "previous_tray": resolve_paused_tray(state.tray_pre),
         # Per-AMS extruder map: {ams_id: extruder_id} where 0=right, 1=left
         "ams_extruder_map": ams_extruder_map,
         # The running print's mapping, for the slot pills (#1762).
@@ -1931,7 +1870,6 @@ def printer_state_to_dict(
             }
             for ext_id, slot in state.extruder_slots.items()
         },
-        # WiFi signal strength
         "wifi_signal": state.wifi_signal,
         "wired_network": state.wired_network,
         "door_open": state.door_open,
@@ -1953,7 +1891,6 @@ def printer_state_to_dict(
         "heatbreak_fan_speed": state.heatbreak_fan_speed,
         "left_aux_fan_speed": state.left_aux_fan_speed,
         "exhaust_fan_present": state.exhaust_fan_present,
-        # Chamber light state
         "chamber_light": state.chamber_light,
         # Active extruder for dual-nozzle printers (0=right, 1=left)
         "active_extruder": state.active_extruder,
@@ -1985,7 +1922,6 @@ def printer_state_to_dict(
             }
             for n in (state.nozzle_rack or [])
         ],
-        # AMS drying support
         "supports_drying": supports_drying(model, state.firmware_version),
         "supports_drying_while_printing": supports_drying_while_printing(model, state.firmware_version),
         "drying_screen_only": drying_screen_only(model),
@@ -2024,7 +1960,6 @@ def printer_state_to_dict(
     return result
 
 
-# Global printer manager instance
 printer_manager = PrinterManager()
 
 

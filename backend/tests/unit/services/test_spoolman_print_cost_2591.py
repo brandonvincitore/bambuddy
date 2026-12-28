@@ -12,23 +12,13 @@ The reporter's install had an empty catalogue (``filaments_total: 0``), so every
 print was priced at the global default no matter what the spool cost.
 """
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from backend.app.services.spoolman_tracking import _PrintCost, _spool_cost_per_gram
-
-
-class _AsyncCtx:
-    def __init__(self, db):
-        self._db = db
-
-    async def __aenter__(self):
-        return self._db
-
-    async def __aexit__(self, *exc):
-        return False
 
 
 def _spool(spool_id, *, price=None, filament_price=None, weight=1000, color="888888", material="PLA"):
@@ -135,6 +125,18 @@ class TestPrintCostAccumulator:
 
 
 class TestReportUsagePricesTheArchive:
+    @staticmethod
+    def _tracking(grams):
+        return SimpleNamespace(
+            filament_usage=[{"slot_id": 1, "used_g": grams, "type": "PLA", "color": "#888888"}],
+            ams_trays={"0": {"tray_uuid": "TRAY0", "tag_uid": "", "tray_type": "PLA"}},
+            slot_to_tray=[0],
+            tray_remain_start=None,
+            layer_usage=None,
+            filament_properties=None,
+            tray_now_at_start=0,
+        )
+
     """End to end: the price has to reach PrintArchive.cost."""
 
     @staticmethod
@@ -170,7 +172,7 @@ class TestReportUsagePricesTheArchive:
             from backend.app.services.spoolman_tracking import report_usage
 
             with (
-                patch("backend.app.services.spoolman_tracking.async_session", lambda: _AsyncCtx(db)),
+                patch("backend.app.services.spoolman_tracking.async_session", lambda: nullcontext(db)),
                 patch("backend.app.api.routes.settings.get_setting", AsyncMock(side_effect=_get_setting)),
                 patch(
                     "backend.app.services.spoolman_tracking._get_spoolman_client_with_fallback",
@@ -200,19 +202,10 @@ class TestReportUsagePricesTheArchive:
             last_loaded_tray=-1,
         )
 
-    @pytest.mark.asyncio
     async def test_the_linked_spools_price_replaces_the_default(self):
         """The reported bug. 100 g off a spool that cost 40.00 for 1 kg is 4.00,
         not the 2.50 the global 25/kg default produced."""
-        tracking = SimpleNamespace(
-            filament_usage=[{"slot_id": 1, "used_g": 100.0, "type": "PLA", "color": "#888888"}],
-            ams_trays={"0": {"tray_uuid": "TRAY0", "tag_uid": "", "tray_type": "PLA"}},
-            slot_to_tray=[0],
-            tray_remain_start=None,
-            layer_usage=None,
-            filament_properties=None,
-            tray_now_at_start=0,
-        )
+        tracking = self._tracking(100.0)
         archive = SimpleNamespace(filament_color="#888888", filament_type="PLA", filament_used_grams=100.0, cost=2.5)
 
         run, client = self._run(tracking, self._state(), {"TRAY0": _spool(41, price=40.0, weight=1000)}, archive)
@@ -221,21 +214,12 @@ class TestReportUsagePricesTheArchive:
         client.use_spool.assert_awaited_once_with(41, 100.0)
         assert archive.cost == pytest.approx(4.0)
 
-    @pytest.mark.asyncio
     async def test_each_charge_is_recorded_in_the_usage_history(self):
         """Spoolman keeps per-spool totals only; Bambuddy now keeps the print's
         usage per spool, as the built-in inventory does (#3407)."""
         from backend.app.models.spool_usage_history import SpoolUsageHistory
 
-        tracking = SimpleNamespace(
-            filament_usage=[{"slot_id": 1, "used_g": 100.0, "type": "PLA", "color": "#888888"}],
-            ams_trays={"0": {"tray_uuid": "TRAY0", "tag_uid": "", "tray_type": "PLA"}},
-            slot_to_tray=[0],
-            tray_remain_start=None,
-            layer_usage=None,
-            filament_properties=None,
-            tray_now_at_start=0,
-        )
+        tracking = self._tracking(100.0)
         archive = SimpleNamespace(filament_color="#888888", filament_type="PLA", filament_used_grams=100.0, cost=2.5)
 
         run, client = self._run(tracking, self._state(), {"TRAY0": _spool(41, price=40.0, weight=1000)}, archive)
@@ -247,7 +231,6 @@ class TestReportUsagePricesTheArchive:
         ]
         assert rows[0].printer_id == 1 and rows[0].archive_id == 7
 
-    @pytest.mark.asyncio
     async def test_multi_material_bills_each_slot_at_its_own_price(self):
         """archive.py charged the whole print at the primary type's rate. Two
         slots, 100 g at 0.02/g and 50 g at 0.06/g, is 5.00 -- not 150 g at
@@ -284,21 +267,12 @@ class TestReportUsagePricesTheArchive:
 
         assert archive.cost == pytest.approx(5.0)
 
-    @pytest.mark.asyncio
     async def test_grams_no_spool_could_price_fall_back_to_the_default_rate(self):
         """One priced slot out of a heavier print must not report only its own
         share -- that is #1344 in the other inventory mode. 100 g priced at
         0.04/g plus 50 g the archive knows about but nothing priced, at the
         25/kg default, is 4.00 + 1.25."""
-        tracking = SimpleNamespace(
-            filament_usage=[{"slot_id": 1, "used_g": 100.0, "type": "PLA", "color": "#888888"}],
-            ams_trays={"0": {"tray_uuid": "TRAY0", "tag_uid": "", "tray_type": "PLA"}},
-            slot_to_tray=[0],
-            tray_remain_start=None,
-            layer_usage=None,
-            filament_properties=None,
-            tray_now_at_start=0,
-        )
+        tracking = self._tracking(100.0)
         archive = SimpleNamespace(filament_color="#888888", filament_type="PLA", filament_used_grams=150.0, cost=3.75)
 
         run, _client = self._run(tracking, self._state(), {"TRAY0": _spool(41, price=40.0, weight=1000)}, archive)
@@ -306,19 +280,10 @@ class TestReportUsagePricesTheArchive:
 
         assert archive.cost == pytest.approx(5.25)
 
-    @pytest.mark.asyncio
     async def test_a_spool_with_no_price_leaves_the_archive_alone(self):
         """Nothing better is known than what archive.py already recorded, so
         an install with prices in neither place stays exactly where it was."""
-        tracking = SimpleNamespace(
-            filament_usage=[{"slot_id": 1, "used_g": 100.0, "type": "PLA", "color": "#888888"}],
-            ams_trays={"0": {"tray_uuid": "TRAY0", "tag_uid": "", "tray_type": "PLA"}},
-            slot_to_tray=[0],
-            tray_remain_start=None,
-            layer_usage=None,
-            filament_properties=None,
-            tray_now_at_start=0,
-        )
+        tracking = self._tracking(100.0)
         archive = SimpleNamespace(filament_color="#888888", filament_type="PLA", filament_used_grams=100.0, cost=2.5)
 
         run, _client = self._run(tracking, self._state(), {"TRAY0": _spool(41, weight=1000)}, archive)
@@ -326,19 +291,10 @@ class TestReportUsagePricesTheArchive:
 
         assert archive.cost == pytest.approx(2.5)
 
-    @pytest.mark.asyncio
     async def test_a_reprint_does_not_overwrite_the_first_runs_cost(self):
         """Same guard the built-in writer carries (#1378): reprint actuals live
         in PrintLogEntry, and the archive card keeps the first run's figure."""
-        tracking = SimpleNamespace(
-            filament_usage=[{"slot_id": 1, "used_g": 10.0, "type": "PLA", "color": "#888888"}],
-            ams_trays={"0": {"tray_uuid": "TRAY0", "tag_uid": "", "tray_type": "PLA"}},
-            slot_to_tray=[0],
-            tray_remain_start=None,
-            layer_usage=None,
-            filament_properties=None,
-            tray_now_at_start=0,
-        )
+        tracking = self._tracking(10.0)
         archive = SimpleNamespace(filament_color="#888888", filament_type="PLA", filament_used_grams=100.0, cost=4.0)
 
         run, client = self._run(

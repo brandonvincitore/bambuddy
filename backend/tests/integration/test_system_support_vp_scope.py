@@ -22,7 +22,6 @@ PERMS = ["printers:read", "system:read", "settings:read", "settings:update"]
 def _no_vp_services():
     with (
         patch.object(virtual_printer_manager, "sync_from_db", AsyncMock()),
-        patch.object(virtual_printer_manager, "configure", AsyncMock()),
     ):
         yield
 

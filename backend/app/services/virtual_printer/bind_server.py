@@ -180,7 +180,6 @@ class BindServer:
             if not data:
                 return
 
-            # Parse the request
             request = self._parse_frame(data)
             if request is None:
                 logger.warning("Bind server: invalid frame from %s", client_id)
@@ -188,7 +187,6 @@ class BindServer:
 
             logger.info("Bind server: received from %s: %s", client_id, request)
 
-            # Check if this is a detect command
             login = request.get("login", {})
             if not isinstance(login, dict) or login.get("command") != "detect":
                 logger.warning("Bind server: unexpected command from %s: %s", client_id, request)
@@ -250,7 +248,6 @@ class BindServer:
         if total_len != len(data):
             logger.debug("Bind frame length mismatch: header says %d, got %d", total_len, len(data))
 
-        # JSON payload is between header and trailer
         json_bytes = data[HEADER_SIZE:-TRAILER_SIZE]
         try:
             return json.loads(json_bytes)

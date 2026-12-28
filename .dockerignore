@@ -53,7 +53,6 @@ static/
 # Documentation
 docs/
 *.md
-!requirements.txt
 
 # Docker
 Dockerfile

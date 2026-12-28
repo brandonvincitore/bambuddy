@@ -140,7 +140,6 @@ async def _wait_for(predicate, timeout: float = 5.0) -> bool:
 
 
 class TestTheHandlerIsHeldWhileItRuns:
-    @pytest.mark.asyncio
     async def test_an_open_connection_is_tracked(self, self_signed_cert):
         """The set is the strong reference asyncio does not keep."""
         upstream, upstream_port = await _printer(self_signed_cert)
@@ -157,7 +156,6 @@ class TestTheHandlerIsHeldWhileItRuns:
         finally:
             await _shutdown(upstream)
 
-    @pytest.mark.asyncio
     async def test_a_finished_handler_is_released(self, self_signed_cert):
         """Tracked for the connection's life, not the process's -- a long
         stream must not accumulate one entry per reconnect."""
@@ -178,7 +176,6 @@ class TestTheHandlerIsHeldWhileItRuns:
 
 
 class TestCloseDoesNotDependOnThePeer:
-    @pytest.mark.asyncio
     async def test_a_live_connection_does_not_stall_the_close(self, self_signed_cert):
         """``server.close()`` leaves established connections running, so the
         old close/wait pair finished only when the client happened to drop.
@@ -199,7 +196,6 @@ class TestCloseDoesNotDependOnThePeer:
         finally:
             await _shutdown(upstream)
 
-    @pytest.mark.asyncio
     async def test_no_handler_survives_the_close(self, self_signed_cert, caplog):
         """The actual complaint: nothing is left pending for the garbage
         collector to shout about afterwards."""
@@ -222,7 +218,6 @@ class TestCloseDoesNotDependOnThePeer:
         finally:
             await _shutdown(upstream)
 
-    @pytest.mark.asyncio
     async def test_closing_twice_is_harmless(self, self_signed_cert):
         """Both callers reach their finally block on the error paths too."""
         upstream, upstream_port = await _printer(self_signed_cert)
@@ -233,7 +228,6 @@ class TestCloseDoesNotDependOnThePeer:
         finally:
             await _shutdown(upstream)
 
-    @pytest.mark.asyncio
     async def test_it_works_on_a_server_it_did_not_create(self):
         """Degrades to the close/wait it replaces rather than raising."""
         plain = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
@@ -243,7 +237,6 @@ class TestCloseDoesNotDependOnThePeer:
         assert not plain.is_serving()
 
 
-@pytest.mark.asyncio
 async def test_the_proxy_still_forwards(self_signed_cert):
     """The teardown changes must not cost the proxy its job: plain TCP in one
     end, TLS to the printer out the other."""

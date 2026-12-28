@@ -7,11 +7,15 @@ were read, so an object on a mix fell back to the default green.
 """
 
 import io
-import json
 import zipfile
 
 import pytest
 from httpx import AsyncClient
+
+from backend.tests.integration.test_mixed_filaments_api_3919 import (
+    _archive,
+    base_dir as _base_dir,  # noqa: F401
+)
 
 SLICE_INFO = """<?xml version="1.0" encoding="UTF-8"?>
 <config>
@@ -25,31 +29,18 @@ SLICE_INFO = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
-def _sliced(*, slice_info: str = SLICE_INFO, project: dict | None = None) -> bytes:
+def _sliced(*, slice_info: str = SLICE_INFO) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("Metadata/plate_1.gcode", "G28\n")
         zf.writestr("Metadata/slice_info.config", slice_info)
-        if project is not None:
-            zf.writestr("Metadata/project_settings.config", json.dumps(project))
     return buf.getvalue()
 
 
-@pytest.fixture
-def _base_dir(monkeypatch, tmp_path):
-    from backend.app.core.config import settings
-
-    monkeypatch.setattr(settings, "base_dir", tmp_path)
-    return tmp_path
-
-
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestViewerColors:
     async def _colors(self, async_client, archive_factory, printer_factory, base_dir, data: bytes):
-        (base_dir / "mixed.3mf").write_bytes(data)
-        printer = await printer_factory()
-        archive = await archive_factory(printer.id, filename="mixed.3mf", file_path="mixed.3mf")
+        archive = await _archive(archive_factory, printer_factory, base_dir, data)
         response = await async_client.get(f"/api/v1/archives/{archive.id}/capabilities")
         assert response.status_code == 200
         return response.json()["filament_colors"]

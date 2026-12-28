@@ -14,7 +14,6 @@ from httpx import AsyncClient
 
 @pytest.fixture
 async def api_key_data(async_client: AsyncClient, db_session):
-    """Create an API key with control_printer permission."""
     from backend.app.core.auth import generate_api_key
     from backend.app.models.api_key import APIKey
 
@@ -35,7 +34,6 @@ async def api_key_data(async_client: AsyncClient, db_session):
 
 @pytest.fixture
 async def printer_with_queue(db_session):
-    """Create a printer and a pending queue item with manual_start=True."""
     from backend.app.models.print_queue import PrintQueueItem
     from backend.app.models.printer import Printer
 
@@ -58,8 +56,6 @@ async def printer_with_queue(db_session):
         bed_levelling="on",
         flow_cali="off",
         vibration_cali=True,
-        layer_inspect=False,
-        use_ams=True,
     )
     db_session.add(item)
     await db_session.commit()
@@ -67,19 +63,10 @@ async def printer_with_queue(db_session):
 
 
 class TestWebhookStartPrint:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_clears_manual_start_on_next_pending_item(
         self, async_client: AsyncClient, db_session, api_key_data, printer_with_queue
     ):
-        """The webhook flips manual_start to False so the scheduler picks it up.
-
-        Pre-fix the route called `printer_manager.start_print()` directly
-        with no options and `archive_id` (int) as the filename — 500'd on
-        every invocation. Now it mirrors the regular `/print-queue/{id}/start`
-        affordance: scheduler dispatch handles FTP upload and all print
-        options via the queue's stored fields.
-        """
         printer, item = printer_with_queue
 
         resp = await async_client.post(
@@ -97,7 +84,6 @@ class TestWebhookStartPrint:
         assert item.bed_levelling == "on"
         assert item.vibration_cali is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_404_when_no_pending_items(self, async_client: AsyncClient, db_session, api_key_data):
         from backend.app.models.printer import Printer
@@ -120,7 +106,6 @@ class TestWebhookStartPrint:
         assert resp.status_code == 404
         assert "No pending prints" in resp.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_404_when_printer_does_not_exist(self, async_client: AsyncClient, api_key_data):
         resp = await async_client.post(

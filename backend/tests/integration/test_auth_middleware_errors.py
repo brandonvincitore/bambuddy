@@ -48,7 +48,6 @@ async def client(async_client) -> AsyncIterator[AsyncClient]:
 
 
 class TestFailsClosedOnTheProbe:
-    @pytest.mark.asyncio
     async def test_a_failing_probe_answers_503_and_never_reaches_the_route(self, client):
         with patch("backend.app.core.auth.is_auth_enabled", AsyncMock(side_effect=OSError("too many open files"))):
             response = await client.get(PROBE_PATH)
@@ -59,7 +58,6 @@ class TestFailsClosedOnTheProbe:
 
 
 class TestRouteErrorsAreNotAuthErrors:
-    @pytest.mark.asyncio
     async def test_with_auth_off_a_route_error_is_a_500(self, client, caplog):
         with (
             patch("backend.app.core.auth.is_auth_enabled", AsyncMock(return_value=False)),
@@ -72,7 +70,6 @@ class TestRouteErrorsAreNotAuthErrors:
         assert "auth-probe" not in caplog.text
         assert client.calls["n"] == 1
 
-    @pytest.mark.asyncio
     async def test_with_auth_off_a_working_route_still_answers(self, client):
         with patch("backend.app.core.auth.is_auth_enabled", AsyncMock(return_value=False)):
             response = await client.get(PROBE_PATH)
@@ -80,7 +77,6 @@ class TestRouteErrorsAreNotAuthErrors:
         assert response.status_code == 200
         assert response.json() == {"ok": True}
 
-    @pytest.mark.asyncio
     async def test_with_auth_on_a_route_error_is_a_500(self, client):
         await client.post(
             "/api/v1/auth/setup",
@@ -169,7 +165,6 @@ class TestTokenCheckErrors:
         assert login.status_code == 200, login.text
         return {"Authorization": f"Bearer {login.json()['access_token']}"}
 
-    @pytest.mark.asyncio
     async def test_a_database_error_is_a_logged_503_not_a_401(self, client, caplog):
         headers = await self._login(client)
         with (
@@ -183,7 +178,6 @@ class TestTokenCheckErrors:
         assert client.calls["n"] == 0
         assert "pool timed out" in caplog.text
 
-    @pytest.mark.asyncio
     async def test_a_bad_token_is_still_a_401(self, client):
         await self._login(client)
 
@@ -193,7 +187,6 @@ class TestTokenCheckErrors:
         assert response.json() == {"detail": "Invalid token"}
         assert client.calls["n"] == 0
 
-    @pytest.mark.asyncio
     async def test_a_valid_token_still_reaches_the_route(self, client):
         headers = await self._login(client)
 

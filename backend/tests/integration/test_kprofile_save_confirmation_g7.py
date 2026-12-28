@@ -42,15 +42,7 @@ def _client(ack, table=None):
 
 
 def _stored(**overrides) -> KProfile:
-    fields = {
-        "slot_id": 4,
-        "extruder_id": 0,
-        "nozzle_id": "HS00-0.4",
-        "nozzle_diameter": "0.4",
-        "filament_id": "GFA00",
-        "name": "Bambu PLA Basic",
-        "k_value": "0.020000",
-    }
+    fields = {**PROFILE, "slot_id": 4}
     fields.update(overrides)
     return KProfile(**fields)
 
@@ -63,9 +55,7 @@ async def _post(async_client: AsyncClient, printer_factory, client, path="", bod
     ):
         pm.get_client.return_value = client
         url = f"/api/v1/printers/{printer.id}/kprofiles/{path}"
-        if method == "delete":
-            return await async_client.request("DELETE", url, json=body)
-        return await async_client.post(url, json=body)
+        return await async_client.request(method.upper(), url, json=body)
 
 
 async def test_a_confirmed_save_says_so(async_client, printer_factory):

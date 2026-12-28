@@ -32,7 +32,6 @@ pytestmark = pytest.mark.unit
 
 
 class TestTheScheduler:
-    @pytest.mark.asyncio
     async def test_a_reconnected_printer_gets_the_job_without_waiting(self, farm):
         item_id = await farm.add_item(printer_id=farm.ids.refusing)
         scheduler = PrintScheduler()
@@ -46,7 +45,6 @@ class TestTheScheduler:
             await scheduler.check_queue()
         assert (await _item(farm, item_id)).status == "printing"
 
-    @pytest.mark.asyncio
     async def test_a_printer_that_still_refuses_starts_at_the_first_wait_and_sends_no_second_notice(self, farm):
         """A restarted printer often refuses the first file while its storage
         mounts: counting on from before the restart gave that the full hour
@@ -120,13 +118,11 @@ class TestTheReconnect:
                 await main_module.on_printer_status_change(1, _state(connected=c))
         return scheduler
 
-    @pytest.mark.asyncio
     async def test_a_printer_back_from_a_dropped_connection_is_let_go(self):
         scheduler = await self._status(True, False, True)
 
         scheduler.printer_reconnected.assert_called_once_with(1, "10.0.0.8")
 
-    @pytest.mark.asyncio
     async def test_bambuddys_own_start_and_further_updates_are_no_reconnect(self):
         scheduler = await self._status(True, True, True)
 

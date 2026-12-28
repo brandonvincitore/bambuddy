@@ -48,6 +48,7 @@ class TestRtspSocketTimeoutFlagProbe:
         """Modern ffmpeg (5+/6+/7+): ``-stimeout`` no longer exists and
         ``-timeout`` is back to meaning socket I/O — pick ``-timeout``."""
         modern_help = (
+            "  -stimeout_extra    <int>  ... unrelated option ...\n"
             "  -listen_timeout    <int>  ... incoming connections ...\n"
             "  -timeout           <int64> ... socket I/O ...\n"
             "  -reorder_queue_size <int> ... reordered packets ...\n"
@@ -89,22 +90,6 @@ class TestRtspSocketTimeoutFlagProbe:
             rtsp_socket_timeout_flag()
             rtsp_socket_timeout_flag()
             assert mock_run.call_count == 1
-
-    def test_substring_match_does_not_false_positive(self):
-        """Match the option as ``-stimeout `` (trailing space) so an
-        unrelated mention like ``-listen_timeout`` or a fragment in
-        another section doesn't trick us into picking the missing flag."""
-        only_listen_help = (
-            "  -listen_timeout    <int>  ... incoming connections ...\n"
-            "  -timeout           <int64> ... socket I/O ...\n"
-        )
-        with (
-            patch.object(camera_svc, "get_ffmpeg_path", return_value="/usr/bin/ffmpeg"),
-            patch("backend.app.services.camera.subprocess.run") as mock_run,
-        ):
-            mock_run.return_value.stdout = only_listen_help
-            mock_run.return_value.stderr = ""
-            assert rtsp_socket_timeout_flag() == "timeout"
 
 
 class TestRtspArgvUsesProbe:

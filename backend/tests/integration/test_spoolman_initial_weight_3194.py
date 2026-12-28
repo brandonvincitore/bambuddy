@@ -56,13 +56,9 @@ def client():
     mock.create_spool = AsyncMock(return_value=QUARTER_SPOOL)
     mock.update_spool = AsyncMock(return_value=None)
     mock.update_spool_full = AsyncMock(return_value=QUARTER_SPOOL)
-    mock.merge_spool_extra = AsyncMock(return_value=QUARTER_SPOOL)
     mock.find_or_create_filament = AsyncMock(return_value=7)
-    mock.find_or_create_vendor = AsyncMock(return_value=3)
     mock.patch_filament = AsyncMock(return_value={"id": 7})
     mock.is_filament_shared = AsyncMock(return_value=True)
-    mock.ensure_extra_field = AsyncMock(return_value=True)
-    mock.get_distinct_locations = AsyncMock(return_value=[])
     with (
         patch("backend.app.api.routes.spoolman_inventory.get_spoolman_client", AsyncMock(return_value=mock)),
         patch("backend.app.api.routes.spoolman_inventory.init_spoolman_client", AsyncMock(return_value=mock)),
@@ -73,7 +69,6 @@ def client():
 
 
 class TestReadsUseTheSpoolsWeight:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_inventory_shows_the_spools_own_weight(self, async_client: AsyncClient, spoolman_settings, client):
         response = await async_client.get("/api/v1/spoolman/inventory/spools/42")
@@ -84,7 +79,6 @@ class TestReadsUseTheSpoolsWeight:
         # 6.25 for 250 g is 25 per kilo
         assert body["cost_per_kg"] == pytest.approx(25.0)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_weigh_reports_weight_used_against_the_spool(
         self, async_client: AsyncClient, spoolman_settings, client
@@ -95,7 +89,6 @@ class TestReadsUseTheSpoolsWeight:
         assert client.update_spool_full.call_args.kwargs["remaining_weight"] == pytest.approx(150.0)
         assert response.json()["weight_used"] == pytest.approx(100.0)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spoolbuddy_scale_reports_weight_used_against_the_spool(
         self, async_client: AsyncClient, spoolman_settings, client
@@ -107,7 +100,6 @@ class TestReadsUseTheSpoolsWeight:
         client.update_spool.assert_called_once_with(spool_id=42, remaining_weight=pytest.approx(150.0))
         assert response.json()["weight_used"] == pytest.approx(100.0)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_linked_spools_fill_reference_is_the_spools_weight(
         self, async_client: AsyncClient, spoolman_settings, client
@@ -118,7 +110,6 @@ class TestReadsUseTheSpoolsWeight:
 
 
 class TestCreateWritesTheSpoolsWeight:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_sends_initial_weight_and_the_price_of_the_spool(
         self, async_client: AsyncClient, spoolman_settings, client
@@ -126,43 +117,82 @@ class TestCreateWritesTheSpoolsWeight:
         """A 250 g spool picked from a 1000 g catalogue filament is a 250 g spool."""
         response = await async_client.post(
             "/api/v1/spoolman/inventory/spools",
-            json={"spoolman_filament_id": 7, "label_weight": 250, "cost_per_kg": 25.0},
+            json={"spoolman_filament_id": 7, "label_weight": 250, "weight_used": 50.0, "cost_per_kg": 25.0},
         )
         assert response.status_code == 200
         assert client.create_spool.call_args.kwargs["initial_weight"] == 250.0
-        assert client.create_spool.call_args.kwargs["remaining_weight"] == 250.0
+        assert client.create_spool.call_args.kwargs["remaining_weight"] == 200.0
         assert client.update_spool_full.call_args.kwargs["price"] == pytest.approx(6.25)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_create_sends_initial_weight(self, async_client: AsyncClient, spoolman_settings, client):
         response = await async_client.post(
             "/api/v1/spoolman/inventory/spools/bulk",
-            json={"spool": {"spoolman_filament_id": 7, "label_weight": 250}, "quantity": 2},
+            json={"spool": {"spoolman_filament_id": 7, "label_weight": 250, "weight_used": 50.0}, "quantity": 2},
         )
         assert response.status_code == 200
         assert client.create_spool.call_count == 2
         for call in client.create_spool.call_args_list:
             assert call.kwargs["initial_weight"] == 250.0
+            assert call.kwargs["remaining_weight"] == 200.0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
+    @pytest.mark.parametrize("bulk", [False, True], ids=["single", "bulk"])
+    @pytest.mark.parametrize(
+        ("size", "weight_used"),
+        [(250, None), (250, 50.0), (250, 250.0), (2000, 1250.0)],
+        ids=["full", "partial", "empty", "large"],
+    )
     async def test_create_without_label_weight_leaves_the_size_to_spoolman(
-        self, async_client: AsyncClient, spoolman_settings, client
+        self, async_client: AsyncClient, spoolman_settings, client, bulk, size, weight_used
     ):
-        """An API caller that gives no label weight gets the filament's, as
-        before: Spoolman fills initial_weight from the filament itself."""
-        response = await async_client.post(
-            "/api/v1/spoolman/inventory/spools", json={"spoolman_filament_id": 7, "cost_per_kg": 25.0}
-        )
+        """A spool with no label weight inherits its catalog size."""
+        filament = {**QUARTER_SPOOL["filament"], "weight": size}
+        remaining_weight = size - (weight_used or 0.0)
+        catalog_spool = {
+            **QUARTER_SPOOL,
+            "filament": filament,
+            "initial_weight": None,
+            "remaining_weight": remaining_weight,
+        }
+        client.get_filament = AsyncMock(return_value=filament)
+        client.create_spool.return_value = catalog_spool
+        client.update_spool_full.return_value = catalog_spool
+        spool = {"spoolman_filament_id": 7, "cost_per_kg": 25.0}
+        if weight_used is not None:
+            spool["weight_used"] = weight_used
+        if bulk:
+            response = await async_client.post(
+                "/api/v1/spoolman/inventory/spools/bulk", json={"spool": spool, "quantity": 2}
+            )
+        else:
+            response = await async_client.post("/api/v1/spoolman/inventory/spools", json=spool)
+
         assert response.status_code == 200
-        assert client.create_spool.call_args.kwargs["initial_weight"] is None
-        # priced at the size Spoolman gave the spool (QUARTER_SPOOL: 250 g)
-        assert client.update_spool_full.call_args.kwargs["price"] == pytest.approx(6.25)
+        assert client.create_spool.call_count == (2 if bulk else 1)
+        for call in client.create_spool.call_args_list:
+            assert call.kwargs["initial_weight"] is None
+            assert call.kwargs["remaining_weight"] == (None if weight_used is None else remaining_weight)
+        if weight_used is None:
+            client.get_filament.assert_not_awaited()
+        else:
+            client.get_filament.assert_awaited_once_with(7)
+        assert client.update_spool_full.call_args.kwargs["price"] == pytest.approx(25 * size / 1000)
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize("catalog_weight", [None, 250.0], ids=["unknown", "too-small"])
+    async def test_partial_create_requires_enough_catalog_weight(
+        self, async_client: AsyncClient, spoolman_settings, client, catalog_weight
+    ):
+        client.get_filament = AsyncMock(return_value={**QUARTER_SPOOL["filament"], "weight": catalog_weight})
+        response = await async_client.post(
+            "/api/v1/spoolman/inventory/spools", json={"spoolman_filament_id": 7, "weight_used": 251.0}
+        )
+        assert response.status_code == 422
+        client.create_spool.assert_not_awaited()
 
 
 class TestEditWritesTheSpoolNotTheFilament:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("shared", [True, False])
     async def test_label_weight_edit_goes_to_initial_weight(
@@ -183,7 +213,6 @@ class TestEditWritesTheSpoolNotTheFilament:
         assert kwargs["initial_weight"] == 500.0
         assert kwargs["remaining_weight"] == pytest.approx(400.0)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_untouched_edit_writes_neither_size_nor_price(
         self, async_client: AsyncClient, spoolman_settings, client
@@ -201,7 +230,6 @@ class TestEditWritesTheSpoolNotTheFilament:
         assert kwargs["price"] is None
         assert kwargs["remaining_weight"] == pytest.approx(200.0)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_fractional_size_survives_an_untouched_edit(
         self, async_client: AsyncClient, spoolman_settings, client
@@ -222,7 +250,6 @@ class TestEditWritesTheSpoolNotTheFilament:
         assert kwargs["initial_weight"] is None
         assert kwargs["price"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_price_is_converted_at_the_spools_weight(self, async_client: AsyncClient, spoolman_settings, client):
         response = await async_client.patch(
@@ -232,7 +259,6 @@ class TestEditWritesTheSpoolNotTheFilament:
         assert response.status_code == 200
         assert client.update_spool_full.call_args.kwargs["price"] == pytest.approx(7.5)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("payload", [{"label_weight": 500}, {"label_weight": 500, "cost_per_kg": 25.0}])
     async def test_resize_keeps_the_rate_per_kg(self, async_client: AsyncClient, spoolman_settings, client, payload):
@@ -244,7 +270,6 @@ class TestEditWritesTheSpoolNotTheFilament:
         assert kwargs["initial_weight"] == 500.0
         assert kwargs["price"] == pytest.approx(12.5)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_colour_change_on_shared_filament_relinks_without_resizing(
         self, async_client: AsyncClient, spoolman_settings, client
@@ -273,7 +298,6 @@ class TestSpoolWithoutAnySize:
 
     BARE = {**QUARTER_SPOOL, "initial_weight": None, "remaining_weight": None, "used_weight": 0.0, "price": None}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_edit_without_label_weight_sends_no_remaining(
         self, async_client: AsyncClient, spoolman_settings, client
@@ -287,7 +311,6 @@ class TestSpoolWithoutAnySize:
         assert kwargs["remaining_weight"] is None
         assert kwargs["initial_weight"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_form_label_weight_becomes_the_size(self, async_client: AsyncClient, spoolman_settings, client):
         """The form shows such a spool as 1000 g and sends that back."""
@@ -304,7 +327,6 @@ class TestSpoolWithoutAnySize:
 
 
 class TestAmsSyncUsesTheSpoolsWeight:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ams_percentage_is_of_the_spool(
         self, async_client: AsyncClient, spoolman_settings, client, db_session
@@ -315,7 +337,6 @@ class TestAmsSyncUsesTheSpoolsWeight:
         printer = Printer(name="P", serial_number="SN3194", ip_address="192.168.1.9", access_code="12345678")
         db_session.add(printer)
         await db_session.commit()
-        await db_session.refresh(printer)
         db_session.add(SpoolmanSlotAssignment(printer_id=printer.id, ams_id=0, tray_id=0, spoolman_spool_id=42))
         await db_session.commit()
 

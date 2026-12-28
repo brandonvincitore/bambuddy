@@ -43,7 +43,6 @@ async def _get_balance_after_for_transaction(
     """
     try:
         if cost_center_id is None:
-            # Personal transaction: use user wallet balance
             wallet = (await db.execute(select(UserWallet).where(UserWallet.user_id == user_id))).scalar_one_or_none()
             if wallet is None:
                 return float(amount)
@@ -84,7 +83,6 @@ def _calculate_partial_charge(
     """
     try:
         status = status or archive.status
-        # Only apply proportional calculation for non-completed prints
         if status == "completed":
             return round(float(base_cost), 2), ""
 
@@ -116,7 +114,6 @@ def _calculate_partial_charge(
         if filament_planned is None or filament_planned <= 0:
             return 0.0, f"[{status}: insufficient filament data]"
 
-        # Calculate proportional cost
         filament_ratio = min(1.0, max(0.0, filament_used / filament_planned))  # Clamp to [0, 1]
         charge = float(base_cost) * filament_ratio
 
@@ -723,7 +720,6 @@ async def apply_print_charge_for_archive(
                 logger.info("Print charge for run %s was voided by an administrator.", effective_run_id)
             return False
 
-        # Calculate charge (full for completed, partial for others)
         charge, reason_suffix = _calculate_partial_charge(
             archive,
             max(base_cost, 0.0),
@@ -761,8 +757,7 @@ async def apply_print_charge_for_archive(
         description = f"Print charge: {label}{' ' + reason_suffix if reason_suffix else ''}"
 
         balance_after = await _get_balance_after_for_transaction(db, actual_user_id, actual_cost_center_id, -charge)
-        if balance_after is not None:
-            balance_after = round(float(balance_after), 2)
+        balance_after = round(balance_after, 2)
 
         tx = WalletTransaction(
             user_id=actual_user_id,
@@ -782,7 +777,6 @@ async def apply_print_charge_for_archive(
         try:
             async with db.begin_nested():
                 db.add(tx)
-                # Flush inside the savepoint to detect unique/index conflicts.
                 await db.flush()
         except IntegrityError as e:
             # Distinguish a legitimate concurrent retry of this exact run from
@@ -810,7 +804,6 @@ async def apply_print_charge_for_archive(
         # center charge must not debit the user's personal wallet.
         new_wallet_balance = await sync_personal_wallet_balance(db, wallet) if wallet is not None else None
 
-        # Consume matching budget reservations after the transaction is persisted
         await _settle_reservation(db, "consumed", archive_id=archive.id, print_queue_id=print_queue_id)
         logger.info(f"Applied print charge for archive ID {archive_id}. New balance: {new_wallet_balance}.")
         return True

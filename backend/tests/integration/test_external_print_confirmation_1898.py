@@ -19,35 +19,13 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from backend.app.main import (
-    _active_prints,
-    _expected_print_creators,
-    _expected_print_registered_at,
-    _expected_prints,
-    _print_ams_mappings,
-)
+from backend.app.main import _active_prints
 from backend.app.models.archive import PrintArchive
 from backend.app.models.print_queue import PrintQueueItem
 from backend.app.models.settings import Settings
 
 DISPATCH = "/data/Metadata/plate_1.gcode"
 SUBTASK = "Bracket_plate_1"
-
-
-@pytest.fixture(autouse=True)
-def _clear_print_state():
-    dicts = (
-        _expected_prints,
-        _expected_print_registered_at,
-        _expected_print_creators,
-        _print_ams_mappings,
-        _active_prints,
-    )
-    for d in dicts:
-        d.clear()
-    yield
-    for d in dicts:
-        d.clear()
 
 
 class _StubArchiveService:
@@ -169,7 +147,6 @@ async def _created_archive(db_session, printer_id: int) -> PrintArchive:
 
 
 class TestExternalPrintGetsTheOutcomePrompt:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_3mf_fallback_asks_when_the_setting_is_on(self, test_engine, db_session, printer_factory):
         """The P1S/A1 case: the 3MF cannot be fetched, the archive is written
@@ -185,7 +162,6 @@ class TestExternalPrintGetsTheOutcomePrompt:
         # What the completion path gates the prompt on.
         assert archive.user_verdict is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_archive_reaches_the_rest_of_the_1898_machinery(self, test_engine, db_session, printer_factory):
         """An externally started print is now a pending confirmation like any
@@ -205,7 +181,6 @@ class TestExternalPrintGetsTheOutcomePrompt:
 
         assert await resolve_pending_confirmation_as_good(db_session, printer_id) == archive.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_downloaded_3mf_archive_asks_when_the_setting_is_on(self, test_engine, db_session, printer_factory):
         """The other creation branch: the 3MF arrived and ArchiveService wrote
@@ -220,7 +195,6 @@ class TestExternalPrintGetsTheOutcomePrompt:
         assert archive.file_path.endswith(".3mf")
         assert archive.confirm_requested is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_default_leaves_external_prints_alone(self, test_engine, db_session, printer_factory):
         """Default off: nothing about today's behaviour changes for an install
@@ -232,7 +206,6 @@ class TestExternalPrintGetsTheOutcomePrompt:
         archive = await _created_archive(db_session, printer.id)
         assert archive.confirm_requested is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_setting_off_does_not_ask(self, test_engine, db_session, printer_factory):
         printer = await printer_factory()
@@ -242,7 +215,6 @@ class TestExternalPrintGetsTheOutcomePrompt:
 
         assert (await _created_archive(db_session, printer.id)).confirm_requested is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_odd_stored_value_counts_as_off(self, test_engine, db_session, printer_factory):
         """Settings live in a VARCHAR column and every other reader treats
@@ -273,7 +245,6 @@ class TestAFailureHereCostsOnlyThePrompt:
         mocks["_capture_timelapse_baseline_at_start"].assert_awaited()
         assert mocks["_capture_timelapse_baseline_at_start"].await_args.kwargs["archive_id"] == archive_id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("download_ok", [True, False])
     async def test_a_failing_query_in_the_check(self, test_engine, db_session, printer_factory, download_ok):
@@ -304,7 +275,6 @@ class TestAFailureHereCostsOnlyThePrompt:
         assert archive.confirm_requested is False
         self._assert_print_start_finished(mocks, archive.id)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_failing_flag_write(self, test_engine, db_session, printer_factory):
         async def _yes_but_poison_the_commit(db, printer_id, observed_name=None):
@@ -329,7 +299,6 @@ class TestAFailureHereCostsOnlyThePrompt:
 
 
 class TestAQueuedPrintStillDecidesForItself:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_dispatched_job_is_not_overridden_by_the_setting(
         self, test_engine, db_session, printer_factory, archive_factory
@@ -360,7 +329,6 @@ class TestAQueuedPrintStillDecidesForItself:
         archive = await _created_archive(db_session, printer.id)
         assert archive.confirm_requested is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_queue_items_own_yes_survives_print_start(
         self, test_engine, db_session, printer_factory, archive_factory
@@ -396,13 +364,11 @@ class TestAQueuedPrintStillDecidesForItself:
         refreshed = await db_session.get(PrintArchive, archive_id)
         assert refreshed.status == "printing"
         assert refreshed.confirm_requested is True
-        # No second row for the same print.
         rows = (await db_session.scalars(select(PrintArchive).where(PrintArchive.printer_id == printer_id))).all()
         assert len(rows) == 1
 
 
 class TestSettingsRoundTrip:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_defaults_to_off_and_round_trips(self, async_client):
         response = await async_client.get("/api/v1/settings/")
@@ -419,7 +385,6 @@ class TestSettingsRoundTrip:
         assert response.status_code == 200
         assert (await async_client.get("/api/v1/settings/")).json()["confirm_outcome_external_prints"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_updating_it_leaves_the_per_job_default_alone(self, async_client):
         """Two different questions: one seeds the per-job toggle in the print
@@ -442,7 +407,6 @@ class TestAStrandedQueueRowDoesNotMuteTheSetting:
     between -- the exact symptom the setting exists to cure.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_row_left_open_for_another_file_still_asks(
         self, test_engine, db_session, printer_factory, archive_factory
@@ -475,7 +439,6 @@ class TestAReprintAsksAgain:
     ``user_verdict is None`` -- so without a reset the second run inherits the
     first run's answer and is never asked about."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_previous_runs_verdict_does_not_carry_over(
         self, test_engine, db_session, printer_factory, archive_factory
@@ -512,7 +475,6 @@ class TestAReprintAsksAgain:
         ws.send_print_confirm_request.assert_awaited_once()
         notif.on_print_confirm_request.assert_awaited_once()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_archive_that_was_never_asked_about_keeps_its_verdict(
         self, test_engine, db_session, printer_factory, archive_factory
@@ -569,7 +531,6 @@ class TestTheCompletionEmitsThePrompt:
     unless something pins it.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_external_print_gets_a_prompt_with_one_tap_links(self, test_engine, db_session, printer_factory):
         printer = await printer_factory()
@@ -601,7 +562,6 @@ class TestTheCompletionEmitsThePrompt:
         assert kwargs["reject_url"] == f"https://farm.example.com/api/v1/archives/confirm/{token}/reject"
         assert kwargs["confirm_url"] == f"https://farm.example.com/archives?confirm={archive_id}"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_links_stay_absolute_without_an_external_url(self, test_engine, db_session, printer_factory):
         """Telegram's inline keyboard and ntfy's action buttons are both dropped
@@ -625,7 +585,6 @@ class TestTheCompletionEmitsThePrompt:
         assert kwargs["reject_url"].startswith("http")
         assert kwargs["confirm_url"].startswith("http")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_failed_prompt_leaves_the_session_usable_for_the_email(self, db_session):
         """The completion task sends the per-user print email on the same
@@ -645,7 +604,6 @@ class TestTheCompletionEmitsThePrompt:
         # Without the rollback this raises PendingRollbackError.
         await db_session.execute(select(Settings).limit(1))
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_already_answered_archive_is_not_asked_again(self, db_session, printer_factory, archive_factory):
         printer = await printer_factory()
@@ -659,7 +617,6 @@ class TestTheCompletionEmitsThePrompt:
         ws.send_print_confirm_request.assert_not_awaited()
         notif.on_print_confirm_request.assert_not_awaited()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_archive_that_never_opted_in_is_not_asked(self, db_session, printer_factory, archive_factory):
         printer = await printer_factory()
@@ -671,7 +628,6 @@ class TestTheCompletionEmitsThePrompt:
         notif.on_print_confirm_request.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("auth_on", [True, False])
 async def test_an_owned_print_asks_its_owner_and_who_may_answer_for_everyone(

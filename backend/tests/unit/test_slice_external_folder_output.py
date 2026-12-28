@@ -181,7 +181,6 @@ class TestSliceAndPersistWritesToTheMount:
         file_row = await db_session.get(LibraryFile, response.library_file_id)
         return response, file_row
 
-    @pytest.mark.asyncio
     async def test_the_bytes_land_on_the_share(self, db_session, tmp_path):
         mount = tmp_path / "share"
         mount.mkdir()
@@ -196,7 +195,6 @@ class TestSliceAndPersistWritesToTheMount:
         assert file_row.file_path == str(mount / "Bidoof.gcode.3mf")
         assert file_row.filename == "Bidoof.gcode.3mf"
 
-    @pytest.mark.asyncio
     async def test_the_row_records_the_suffixed_name_on_a_collision(self, db_session, tmp_path):
         mount = tmp_path / "share"
         mount.mkdir()
@@ -208,7 +206,6 @@ class TestSliceAndPersistWritesToTheMount:
         assert file_row.file_path == str(mount / "Bidoof (2).gcode.3mf")
         assert (mount / "Bidoof.gcode.3mf").read_bytes() == b"an earlier slice"
 
-    @pytest.mark.asyncio
     async def test_the_file_can_be_someone_other_than_the_cloud_user(self, db_session, tmp_path):
         """A pipeline run a key started: nobody resolves cloud presets, the
         key's owner owns the result."""
@@ -224,7 +221,6 @@ class TestSliceAndPersistWritesToTheMount:
 
         assert file_row.created_by_id == owner.id
 
-    @pytest.mark.asyncio
     async def test_a_managed_folder_is_unaffected(self, db_session, tmp_path):
         folder = LibraryFolder(name="Models", parent_id=None, is_external=False)
 
@@ -235,7 +231,6 @@ class TestSliceAndPersistWritesToTheMount:
         # Managed rows stay relative to base_dir so the install stays portable.
         assert not Path(file_row.file_path).is_absolute()
 
-    @pytest.mark.asyncio
     async def test_a_read_only_mount_still_yields_a_usable_file_and_says_why(self, db_session, tmp_path):
         mount = tmp_path / "share"
         mount.mkdir()

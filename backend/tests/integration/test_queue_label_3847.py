@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from backend.app.models.print_log import PrintLogEntry
 from backend.app.models.print_queue import PrintQueueItem
+from backend.tests.integration.test_queue_duplicate_3441 import _item
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -24,14 +25,6 @@ async def _queued(async_client, printer, archive, **extra) -> dict:
     response = await async_client.post(f"{QUEUE}/", json={"printer_id": printer.id, "archive_id": archive.id, **extra})
     assert response.status_code == 200, response.text
     return response.json()
-
-
-async def _item(db_session, **fields) -> PrintQueueItem:
-    item = PrintQueueItem(**{"status": "pending", "position": 1, **fields})
-    db_session.add(item)
-    await db_session.commit()
-    await db_session.refresh(item)
-    return item
 
 
 async def test_a_job_is_queued_with_its_label(async_client, printer_factory, archive_factory):

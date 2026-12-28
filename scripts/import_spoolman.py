@@ -40,12 +40,9 @@ def map_spool(sm_spool: dict) -> dict:
     label_weight = int(filament.get("weight") or 1000)
     used_weight = float(sm_spool.get("used_weight") or 0)
 
-    # Filament name from Spoolman (e.g. "eSun PLA+ Black")
     filament_name = filament.get("name") or ""
-    # Vendor name (e.g. "eSun", "Bambu Lab")
     brand = vendor.get("name")
 
-    # Color name - prefer filament color name if present
     color_name = filament.get("color_hex_name") or None
 
     # Cost: Spoolman stores price per spool, we need cost per kg
@@ -54,15 +51,12 @@ def map_spool(sm_spool: dict) -> dict:
     if spool_price and label_weight > 0:
         cost_per_kg = round(float(spool_price) / (label_weight / 1000), 2)
 
-    # Temperature range from filament settings
     nozzle_temp_min = filament.get("settings", {}).get("nozzle_temperature_min") if filament.get("settings") else None
     nozzle_temp_max = filament.get("settings", {}).get("nozzle_temperature_max") if filament.get("settings") else None
 
-    # Extra fields
     extra = sm_spool.get("extra") or {}
     tag_uid = extra.get("tag") or None
 
-    # Build note with Spoolman reference
     note_parts = []
     if sm_spool.get("comment"):
         note_parts.append(sm_spool["comment"])

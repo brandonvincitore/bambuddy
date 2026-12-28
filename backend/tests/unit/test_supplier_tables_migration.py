@@ -11,45 +11,19 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from backend.app.core.database import run_migrations
+from backend.app.core.database import load_all_models, run_migrations
 
-
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    from backend.app.core import db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    from backend.app.core import database as database_module
-
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
-
-
-def _register_all_models():
-    import backend.app.models  # noqa: F401
-    from backend.app.models import (  # noqa: F401
-        external_link,
-        location,
-        print_log,
-        print_queue,
-        project_bom,
-        slot_preset,
-        spoolman_k_profile,
-        spoolman_slot_assignment,
-        virtual_printer,
-    )
+pytestmark = pytest.mark.usefixtures("force_sqlite_dialect")
 
 
 @pytest.fixture
 async def engine_without_supplier_tables():
     """create_all builds the current schema; dropping the tables reproduces a
     database from a Bambuddy version that predates #2988."""
-    from backend.app.core.database import Base
 
-    _register_all_models()
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(load_all_models().create_all)
         await conn.execute(text("DROP TABLE spoolman_spool_suppliers"))
         await conn.execute(text("DROP TABLE spool_suppliers"))
         await conn.execute(text("DROP TABLE suppliers"))
@@ -65,12 +39,10 @@ async def engine_with_pre_fix_suppliers():
     and nothing stopped two rows whose names differ only in case -- which is
     exactly the state a unique index cannot be built over.
     """
-    from backend.app.core.database import Base
 
-    _register_all_models()
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(load_all_models().create_all)
         await conn.execute(text("DROP TABLE suppliers"))
         await conn.execute(
             text(

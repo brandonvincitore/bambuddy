@@ -42,7 +42,6 @@ def _png_claiming(width: int, height: int) -> bytes:
 
 @pytest.fixture
 def isolated_storage(monkeypatch, tmp_path):
-    """Point thumbnail storage at a throwaway directory."""
     monkeypatch.setattr(app_settings, "base_dir", tmp_path)
     monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
     return tmp_path
@@ -50,7 +49,6 @@ def isolated_storage(monkeypatch, tmp_path):
 
 @pytest.fixture
 async def file_factory(db_session):
-    """Factory for LibraryFile rows of arbitrary file_type."""
     _counter = [0]
 
     async def _create_file(**kwargs):
@@ -66,24 +64,27 @@ async def file_factory(db_session):
         library_file = LibraryFile(**defaults)
         db_session.add(library_file)
         await db_session.commit()
-        await db_session.refresh(library_file)
         return library_file
 
     return _create_file
 
 
+async def _upload_preview(client, file_id, payload, *, token=None):
+    return await client.post(
+        f"/api/v1/library/files/{file_id}/preview-thumbnail",
+        headers={"Authorization": f"Bearer {token}"} if token is not None else None,
+        files={"thumbnail": ("preview.png", payload, "image/png")},
+    )
+
+
 class TestPreviewThumbnailUpload:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_sets_thumbnail_path(
         self, async_client: AsyncClient, db_session, file_factory, isolated_storage
     ):
         library_file = await file_factory(file_type="step")
 
-        response = await async_client.post(
-            f"/api/v1/library/files/{library_file.id}/preview-thumbnail",
-            files={"thumbnail": ("preview.png", _png_bytes(), "image/png")},
-        )
+        response = await _upload_preview(async_client, library_file.id, _png_bytes())
         assert response.status_code == 200
         assert response.json() == {"updated": True}
 
@@ -94,41 +95,32 @@ class TestPreviewThumbnailUpload:
         with Image.open(stored) as img:
             assert img.format == "PNG"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_downscales_oversized_image(
         self, async_client: AsyncClient, db_session, file_factory, isolated_storage
     ):
         library_file = await file_factory(file_type="pdf", filename="doc.pdf", file_path="library/files/doc.pdf")
 
-        response = await async_client.post(
-            f"/api/v1/library/files/{library_file.id}/preview-thumbnail",
-            files={"thumbnail": ("preview.png", _png_bytes(size=(1024, 1024)), "image/png")},
-        )
+        response = await _upload_preview(async_client, library_file.id, _png_bytes(size=(1024, 1024)))
         assert response.status_code == 200
 
         await db_session.refresh(library_file)
         with Image.open(isolated_storage / library_file.thumbnail_path) as img:
             assert max(img.size) <= 512
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_skips_when_thumbnail_exists(
         self, async_client: AsyncClient, db_session, file_factory, isolated_storage
     ):
         library_file = await file_factory(file_type="csv", thumbnail_path="archive/library/thumbnails/existing.png")
 
-        response = await async_client.post(
-            f"/api/v1/library/files/{library_file.id}/preview-thumbnail",
-            files={"thumbnail": ("preview.png", _png_bytes(), "image/png")},
-        )
+        response = await _upload_preview(async_client, library_file.id, _png_bytes())
         assert response.status_code == 200
         assert response.json() == {"updated": False}
 
         await db_session.refresh(library_file)
         assert library_file.thumbnail_path == "archive/library/thumbnails/existing.png"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_rejected_for_server_rendered_types(
         self, async_client: AsyncClient, file_factory, isolated_storage
@@ -137,58 +129,38 @@ class TestPreviewThumbnailUpload:
         # be able to overwrite them.
         library_file = await file_factory(file_type="stl", filename="part.stl")
 
-        response = await async_client.post(
-            f"/api/v1/library/files/{library_file.id}/preview-thumbnail",
-            files={"thumbnail": ("preview.png", _png_bytes(), "image/png")},
-        )
+        response = await _upload_preview(async_client, library_file.id, _png_bytes())
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_rejects_non_png(self, async_client: AsyncClient, file_factory, isolated_storage):
         library_file = await file_factory(file_type="step")
 
         buf = io.BytesIO()
         Image.new("RGB", (64, 64), "blue").save(buf, "JPEG")
-        response = await async_client.post(
-            f"/api/v1/library/files/{library_file.id}/preview-thumbnail",
-            files={"thumbnail": ("preview.png", buf.getvalue(), "image/png")},
-        )
+        response = await _upload_preview(async_client, library_file.id, buf.getvalue())
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_rejects_garbage_bytes(self, async_client: AsyncClient, file_factory, isolated_storage):
         library_file = await file_factory(file_type="xlsx")
 
-        response = await async_client.post(
-            f"/api/v1/library/files/{library_file.id}/preview-thumbnail",
-            files={"thumbnail": ("preview.png", b"not an image at all", "image/png")},
-        )
+        response = await _upload_preview(async_client, library_file.id, b"not an image at all")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_rejects_oversized_payload(self, async_client: AsyncClient, file_factory, isolated_storage):
         library_file = await file_factory(file_type="ods")
 
         oversized = b"\x89PNG\r\n\x1a\n" + b"\x00" * (2 * 1024 * 1024)
-        response = await async_client.post(
-            f"/api/v1/library/files/{library_file.id}/preview-thumbnail",
-            files={"thumbnail": ("preview.png", oversized, "image/png")},
-        )
+        response = await _upload_preview(async_client, library_file.id, oversized)
         assert response.status_code == 413
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_missing_file_returns_404(self, async_client: AsyncClient, isolated_storage):
-        response = await async_client.post(
-            "/api/v1/library/files/999999/preview-thumbnail",
-            files={"thumbnail": ("preview.png", _png_bytes(), "image/png")},
-        )
+        response = await _upload_preview(async_client, 999999, _png_bytes())
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_rejects_a_canvas_it_would_have_to_allocate(
         self, async_client: AsyncClient, db_session, file_factory, isolated_storage
@@ -200,16 +172,12 @@ class TestPreviewThumbnailUpload:
         """
         library_file = await file_factory(file_type="step")
 
-        response = await async_client.post(
-            f"/api/v1/library/files/{library_file.id}/preview-thumbnail",
-            files={"thumbnail": ("preview.png", _png_claiming(12000, 7000), "image/png")},
-        )
+        response = await _upload_preview(async_client, library_file.id, _png_claiming(12000, 7000))
 
         assert response.status_code == 400
         await db_session.refresh(library_file)
         assert library_file.thumbnail_path is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_rejects_a_decompression_bomb_header(
         self, async_client: AsyncClient, file_factory, isolated_storage
@@ -221,14 +189,10 @@ class TestPreviewThumbnailUpload:
         """
         library_file = await file_factory(file_type="pdf", filename="doc.pdf", file_path="library/files/doc.pdf")
 
-        response = await async_client.post(
-            f"/api/v1/library/files/{library_file.id}/preview-thumbnail",
-            files={"thumbnail": ("preview.png", _png_claiming(20000, 20000), "image/png")},
-        )
+        response = await _upload_preview(async_client, library_file.id, _png_claiming(20000, 20000))
 
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_storage_failure_is_not_reported_as_a_bad_image(
         self, async_client: AsyncClient, monkeypatch, file_factory, isolated_storage
@@ -243,10 +207,7 @@ class TestPreviewThumbnailUpload:
 
         monkeypatch.setattr(Image.Image, "save", _no_space)
 
-        response = await async_client.post(
-            f"/api/v1/library/files/{library_file.id}/preview-thumbnail",
-            files={"thumbnail": ("preview.png", payload, "image/png")},
-        )
+        response = await _upload_preview(async_client, library_file.id, payload)
 
         assert response.status_code == 500
         assert response.json()["detail"] != "Invalid thumbnail image"
@@ -259,41 +220,34 @@ class TestPreviewThumbnailOwnership(TestOwnershipPermissionsSetup):
     they are the group that can tell the two branches apart.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_upload_for_their_own_file(
         self, async_client: AsyncClient, db_session, auth_setup, file_factory, isolated_storage
     ):
         library_file = await file_factory(file_type="step", created_by_id=auth_setup["operator_user"]["id"])
 
-        response = await async_client.post(
-            f"/api/v1/library/files/{library_file.id}/preview-thumbnail",
-            headers={"Authorization": f"Bearer {auth_setup['operator_token']}"},
-            files={"thumbnail": ("preview.png", _png_bytes(), "image/png")},
+        response = await _upload_preview(
+            async_client, library_file.id, _png_bytes(), token=auth_setup["operator_token"]
         )
 
         assert response.status_code == 200
         await db_session.refresh(library_file)
         assert library_file.thumbnail_path
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_upload_for_someone_elses_file(
         self, async_client: AsyncClient, db_session, auth_setup, file_factory, isolated_storage
     ):
         library_file = await file_factory(file_type="step", created_by_id=auth_setup["operator2_user"]["id"])
 
-        response = await async_client.post(
-            f"/api/v1/library/files/{library_file.id}/preview-thumbnail",
-            headers={"Authorization": f"Bearer {auth_setup['operator_token']}"},
-            files={"thumbnail": ("preview.png", _png_bytes(), "image/png")},
+        response = await _upload_preview(
+            async_client, library_file.id, _png_bytes(), token=auth_setup["operator_token"]
         )
 
         assert response.status_code == 403
         await db_session.refresh(library_file)
         assert library_file.thumbnail_path is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_upload_for_an_ownerless_file(
         self, async_client: AsyncClient, auth_setup, file_factory, isolated_storage
@@ -301,25 +255,18 @@ class TestPreviewThumbnailOwnership(TestOwnershipPermissionsSetup):
         """created_by_id is NULL — an *_own permission owns nothing here."""
         library_file = await file_factory(file_type="step", created_by_id=None)
 
-        response = await async_client.post(
-            f"/api/v1/library/files/{library_file.id}/preview-thumbnail",
-            headers={"Authorization": f"Bearer {auth_setup['operator_token']}"},
-            files={"thumbnail": ("preview.png", _png_bytes(), "image/png")},
+        response = await _upload_preview(
+            async_client, library_file.id, _png_bytes(), token=auth_setup["operator_token"]
         )
 
         assert response.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_can_upload_for_an_ownerless_file(
         self, async_client: AsyncClient, auth_setup, file_factory, isolated_storage
     ):
         library_file = await file_factory(file_type="step", created_by_id=None)
 
-        response = await async_client.post(
-            f"/api/v1/library/files/{library_file.id}/preview-thumbnail",
-            headers={"Authorization": f"Bearer {auth_setup['admin_token']}"},
-            files={"thumbnail": ("preview.png", _png_bytes(), "image/png")},
-        )
+        response = await _upload_preview(async_client, library_file.id, _png_bytes(), token=auth_setup["admin_token"])
 
         assert response.status_code == 200

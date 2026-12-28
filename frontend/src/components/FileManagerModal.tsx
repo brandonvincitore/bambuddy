@@ -309,7 +309,6 @@ export function FileManagerModal({ printerId, printerName, onClose }: FileManage
   const selectionAnchorRef = useRef<string | null>(null);
   const downloadAbortRef = useRef<AbortController | null>(null);
 
-  // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -383,7 +382,6 @@ export function FileManagerModal({ printerId, printerName, onClose }: FileManage
 
   const deleteMutation = useMutation({
     mutationFn: async (paths: string[]) => {
-      // Delete files one by one
       for (const path of paths) {
         await api.deletePrinterFile(printerId, path);
       }
@@ -410,9 +408,7 @@ export function FileManagerModal({ printerId, printerName, onClose }: FileManage
     if (currentPath === '/') return;
     const parts = currentPath.split('/').filter(Boolean);
     parts.pop();
-    setCurrentPath(parts.length ? '/' + parts.join('/') : '/');
-    setSelectedFiles(new Set());
-    selectionAnchorRef.current = null;
+    navigateToFolder('/' + parts.join('/'));
   };
 
   const toggleFileSelection = (path: string, e: React.MouseEvent) => {
@@ -507,7 +503,6 @@ export function FileManagerModal({ printerId, printerName, onClose }: FileManage
     );
   };
 
-  // Quick navigation buttons for common directories
   const quickDirs = [
     { path: '/', label: t('fileManagerModal.dirs.root') },
     { path: '/cache', label: t('fileManagerModal.dirs.cache') },
@@ -524,7 +519,6 @@ export function FileManagerModal({ printerId, printerName, onClose }: FileManage
         className="w-full max-w-3xl max-h-[85vh] flex flex-col bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary flex-shrink-0">
             <div className="flex items-center gap-3">
               <HardDrive className="w-5 h-5 text-bambu-green" />
@@ -534,7 +528,6 @@ export function FileManagerModal({ printerId, printerName, onClose }: FileManage
               </div>
             </div>
             <div className="flex items-center gap-4">
-              {/* Storage info */}
               {storageData && (storageData.used_bytes != null || storageData.free_bytes != null) && (
                 <div className="text-sm text-bambu-gray flex items-center gap-2">
                   {storageData.used_bytes != null && (
@@ -559,7 +552,6 @@ export function FileManagerModal({ printerId, printerName, onClose }: FileManage
             </div>
           </div>
 
-        {/* Quick Navigation */}
         <div className="flex items-center gap-2 p-3 border-b border-bambu-dark-tertiary bg-bambu-dark/50 flex-shrink-0">
           {quickDirs.map((dir) => (
             <button
@@ -670,7 +662,6 @@ export function FileManagerModal({ printerId, printerName, onClose }: FileManage
                           }
                         }}
                       >
-                        {/* Checkbox for files only */}
                         {!file.is_directory ? (
                           <button
                             onClick={(e) => toggleFileSelection(file.path, e)}
@@ -733,7 +724,6 @@ export function FileManagerModal({ printerId, printerName, onClose }: FileManage
                   : `${data?.files?.length || 0} items`
               }
             </div>
-            {/* Select All / Deselect All */}
             {data?.files?.some(f => !f.is_directory) && (
               <div className="flex items-center gap-2">
                 {selectedFiles.size > 0 ? (
@@ -791,7 +781,6 @@ export function FileManagerModal({ printerId, printerName, onClose }: FileManage
         </div>
       </div>
 
-      {/* Delete Confirmation Modal */}
       {filesToDelete.length > 0 && (
         <ConfirmModal
           title={filesToDelete.length > 1 ? t('printerFiles.deleteFiles', { count: filesToDelete.length }) : t('fileManager.deleteFile')}

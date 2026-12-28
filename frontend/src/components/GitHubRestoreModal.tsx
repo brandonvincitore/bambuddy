@@ -282,7 +282,6 @@ export function GitHubRestoreModal({ onClose }: GitHubRestoreModalProps) {
       >
         <Card className="w-full max-w-lg" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
           <CardContent className="p-0">
-            {/* Header */}
             <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
               <div className="flex items-center gap-3">
                 <div className="p-2 rounded-full bg-bambu-green/20 text-bambu-green">
@@ -304,7 +303,6 @@ export function GitHubRestoreModal({ onClose }: GitHubRestoreModalProps) {
             </div>
 
             {result ? (
-              /* Result summary */
               <div className="p-4 space-y-3 max-h-[400px] overflow-y-auto">
                 {/* A partial restore reaches this panel too — categories commit
                     as they finish, so the tallies below are on disk even though
@@ -390,7 +388,6 @@ export function GitHubRestoreModal({ onClose }: GitHubRestoreModalProps) {
                   </div>
                 )}
 
-                {/* Commit picker */}
                 <div>
                   <label htmlFor="restore-commit" className="block text-sm font-medium text-white mb-1">
                     {t('backup.restoreFromGit.commitLabel')}
@@ -418,7 +415,6 @@ export function GitHubRestoreModal({ onClose }: GitHubRestoreModalProps) {
                   {commitsError && <p className="mt-1 text-xs text-red-500 dark:text-red-400">{commitsError}</p>}
                 </div>
 
-                {/* Category selection */}
                 <div>
                   <p className="text-sm font-medium text-white mb-2">{t('backup.restoreFromGit.categoriesLabel')}</p>
                   {previewQuery.isLoading ? (
@@ -480,7 +476,6 @@ export function GitHubRestoreModal({ onClose }: GitHubRestoreModalProps) {
                   )}
                 </div>
 
-                {/* Overwrite toggle */}
                 <div className="p-3 rounded-lg bg-bambu-dark border border-bambu-dark-tertiary">
                   <div className="flex items-center justify-between gap-3">
                     <div>
@@ -498,7 +493,6 @@ export function GitHubRestoreModal({ onClose }: GitHubRestoreModalProps) {
               </div>
             )}
 
-            {/* Footer */}
             <div className="flex items-center justify-between p-4 border-t border-bambu-dark-tertiary">
               {result ? (
                 <>

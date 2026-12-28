@@ -10,7 +10,6 @@ latch is stored in the settings table instead.
 import json
 from datetime import datetime, timedelta, timezone
 
-import pytest
 from sqlalchemy import select
 
 from backend.app.main import (
@@ -28,7 +27,6 @@ async def _stored_value(db_session) -> str | None:
     return setting.value if setting else None
 
 
-@pytest.mark.asyncio
 class TestAmsDryingLatchPersistence:
     async def test_round_trip_survives_a_reload(self, db_session):
         stamp = datetime.now(timezone.utc) - timedelta(minutes=10)

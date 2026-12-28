@@ -51,17 +51,6 @@ async def _name_for(conn, event_type: str) -> str:
     ).scalar_one()
 
 
-async def test_renames_the_default_named_row(engine):
-    async with engine.begin() as conn:
-        await _insert_template(conn, "ha_sensor_alert", "Home Assistant Sensor Alert")
-
-    async with engine.begin() as conn:
-        await _migrate_rename_ha_sensor_alert_template(conn)
-
-    async with engine.begin() as conn:
-        assert await _name_for(conn, "ha_sensor_alert") == "Printer Sensor Alert"
-
-
 async def test_preserves_a_user_edited_name(engine):
     async with engine.begin() as conn:
         await _insert_template(conn, "ha_sensor_alert", "My Enclosure Alerts")
@@ -85,17 +74,16 @@ async def test_does_not_touch_the_location_template(engine):
         assert await _name_for(conn, "location_ha_sensor_alert") == "Storage Location Sensor Alert"
 
 
-async def test_is_idempotent(engine):
+async def test_renames_the_default_named_row_idempotently(engine):
     async with engine.begin() as conn:
         await _insert_template(conn, "ha_sensor_alert", "Home Assistant Sensor Alert")
 
-    async with engine.begin() as conn:
-        await _migrate_rename_ha_sensor_alert_template(conn)
-    async with engine.begin() as conn:
-        await _migrate_rename_ha_sensor_alert_template(conn)
+    for _ in range(2):
+        async with engine.begin() as conn:
+            await _migrate_rename_ha_sensor_alert_template(conn)
 
-    async with engine.begin() as conn:
-        assert await _name_for(conn, "ha_sensor_alert") == "Printer Sensor Alert"
+        async with engine.begin() as conn:
+            assert await _name_for(conn, "ha_sensor_alert") == "Printer Sensor Alert"
 
 
 async def test_handles_empty_table(engine):

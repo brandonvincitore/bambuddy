@@ -148,11 +148,8 @@ class TestWhatCounts:
         assert not _hms_fault_counts(_fault("0500000000004038", 0, "Text", ["OK_BUTTON"]))
 
 
-class TestNotificationDeduplication:
-    """Faults were keyed by `attr` alone, which for an `hms[]` fault is only the
-    module and part, so two faults on one part shared a key."""
-
-    PRINTER = 9001
+class _CleanPrinterRegistries:
+    PRINTER: int
 
     @pytest.fixture(autouse=True)
     def _clean(self):
@@ -163,6 +160,13 @@ class TestNotificationDeduplication:
         main_module._notified_hms_errors.pop(self.PRINTER, None)
         main_module._hms_print_state.pop(self.PRINTER, None)
         main_module._hms_forget_when_gone.pop(self.PRINTER, None)
+
+
+class TestNotificationDeduplication(_CleanPrinterRegistries):
+    """Faults were keyed by `attr` alone, which for an `hms[]` fault is only the
+    module and part, so two faults on one part shared a key."""
+
+    PRINTER = 9001
 
     def test_two_faults_on_one_part_are_both_notified(self):
         """#1840's H2C held both of these at once; they share attr 05000600."""
@@ -196,7 +200,7 @@ class TestNotificationDeduplication:
         assert _hms_notify_key(a) != _hms_notify_key(b)
 
 
-class TestFlickeringFaults:
+class TestFlickeringFaults(_CleanPrinterRegistries):
     """#3226: an H2D held two lubrication notices for the whole print while the
     nozzle-camera-lens fault came and went (on 20-29 s, off 25-64 s). The
     notified set was replaced on every update, so each return was notified."""
@@ -204,16 +208,6 @@ class TestFlickeringFaults:
     PRINTER = 9002
     RODS = "0501040000030002"
     LENS = "0C00010000020017"
-
-    @pytest.fixture(autouse=True)
-    def _clean(self):
-        main_module._notified_hms_errors.pop(self.PRINTER, None)
-        main_module._hms_print_state.pop(self.PRINTER, None)
-        main_module._hms_forget_when_gone.pop(self.PRINTER, None)
-        yield
-        main_module._notified_hms_errors.pop(self.PRINTER, None)
-        main_module._hms_print_state.pop(self.PRINTER, None)
-        main_module._hms_forget_when_gone.pop(self.PRINTER, None)
 
     @pytest.fixture
     def clock(self, monkeypatch):

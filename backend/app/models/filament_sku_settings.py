@@ -11,7 +11,6 @@ class FilamentSkuSettings(Base):
 
     __tablename__ = "filament_sku_settings"
     __table_args__ = (
-        # sqlite_where ensures NULL columns participate in uniqueness (NULLS NOT DISTINCT).
         # On PostgreSQL the partial index is not needed — standard UNIQUE handles it.
         # color_name is part of the key so forecasts distinguish e.g. White vs Black
         # PLA Matte (#forecast-color-grouping).

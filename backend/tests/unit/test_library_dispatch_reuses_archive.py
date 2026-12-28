@@ -23,7 +23,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-import backend.app.models  # noqa: F401 - populate Base.metadata
 import backend.app.services.print_scheduler as scheduler_module
 from backend.app import main as main_module
 from backend.app.core.database import Base
@@ -36,15 +35,6 @@ from backend.tests._fixtures.background_tasks import discarding_spawn_patch
 
 CONTENT = b"two plates"
 HASH = hashlib.sha256(CONTENT).hexdigest()
-
-
-@pytest.fixture(autouse=True)
-def _clean_print_state():
-    main_module._active_prints.clear()
-    main_module._expected_prints.clear()
-    yield
-    main_module._active_prints.clear()
-    main_module._expected_prints.clear()
 
 
 @pytest.fixture
@@ -127,13 +117,6 @@ async def _claim(ctx, scheduler, item_id):
         return archive.id if archive is not None else None
 
 
-@pytest.mark.asyncio
-async def test_the_files_archive_is_reused(case):
-    existing = await case.archive()
-    assert await _claim(case, PrintScheduler(), await case.item()) == existing
-
-
-@pytest.mark.asyncio
 async def test_the_file_is_matched_as_it_is_on_disk(case):
     """The stored hash is not refreshed when the file changes in place (an
     external folder): a stale one neither finds the old content's archive
@@ -145,13 +128,11 @@ async def test_the_file_is_matched_as_it_is_on_disk(case):
     assert await _claim(case, PrintScheduler(), await case.item()) == existing
 
 
-@pytest.mark.asyncio
 async def test_an_archive_whose_library_file_was_deleted_is_reused(case):
     existing = await case.archive(library_file_id=None)
     assert await _claim(case, PrintScheduler(), await case.item()) == existing
 
 
-@pytest.mark.asyncio
 async def test_the_newest_archive_is_taken(case):
     await case.archive()
     newest = await case.archive(tags="newest")
@@ -171,27 +152,23 @@ async def test_the_newest_archive_is_taken(case):
         pytest.param({"on_disk": False}, {}, id="its-copy-is-gone"),
     ],
 )
-@pytest.mark.asyncio
 async def test_no_archive_that_is_not_this_files_or_not_usable(case, archive_overrides, item_overrides):
     await case.archive(**archive_overrides)
     assert await _claim(case, PrintScheduler(), await case.item(**item_overrides)) is None
 
 
-@pytest.mark.asyncio
 async def test_also_while_another_queue_item_prints_or_waits_on_it(case):
     existing = await case.archive()
     await case.item(archive_id=existing, library_file_id=None, status="pending")
     assert await _claim(case, PrintScheduler(), await case.item()) == existing
 
 
-@pytest.mark.asyncio
 async def test_also_while_one_of_its_prints_runs(case):
     existing = await case.archive(status="printing")
     main_module._active_prints[(case.printer_id, "planter.3mf")] = existing
     assert await _claim(case, PrintScheduler(), await case.item()) == existing
 
 
-@pytest.mark.asyncio
 async def test_a_name_left_from_an_earlier_dispatch_does_not_block_it(case):
     """A print start leaves the '<name>.gcode' variant of its registration
     behind for two hours; the plate printed next must still join."""
@@ -200,7 +177,6 @@ async def test_a_name_left_from_an_earlier_dispatch_does_not_block_it(case):
     assert await _claim(case, PrintScheduler(), await case.item()) == existing
 
 
-@pytest.mark.asyncio
 async def test_two_dispatches_in_flight_share_it(case):
     """The same file sent to two printers at once: one archive, two runs."""
     existing = await case.archive()
@@ -243,7 +219,6 @@ async def _start(case, item_id, archive_print):
         return item, (await db.get(PrintArchive, item.archive_id) if item.archive_id else None)
 
 
-@pytest.mark.asyncio
 async def test_the_dispatch_adds_its_run_to_the_files_archive(case):
     existing = await case.archive(cost_center_id=5)
     archive_print = AsyncMock()
@@ -257,7 +232,6 @@ async def test_the_dispatch_adds_its_run_to_the_files_archive(case):
     assert archive.cost_center_id is None
 
 
-@pytest.mark.asyncio
 async def test_a_file_never_archived_is_archived(case):
     created = {}
 
@@ -280,7 +254,6 @@ async def test_a_file_never_archived_is_archived(case):
     assert item.archive_id == created["id"]
 
 
-@pytest.mark.asyncio
 async def test_a_reprint_of_another_plate_shows_that_plate(case):
     """The archive shows its latest run's plate; the first one's stays on its
     print log entry."""
@@ -293,7 +266,6 @@ async def test_a_reprint_of_another_plate_shows_that_plate(case):
     assert archive.plate_id == 3
 
 
-@pytest.mark.asyncio
 async def test_the_file_sent_to_two_printers_at_once_has_one_archive(case):
     """The first copy is printing when the second is sent: both are the
     archive's, each printer's print its own run."""
@@ -317,7 +289,6 @@ async def test_the_file_sent_to_two_printers_at_once_has_one_archive(case):
     assert (first.archive_id, second.archive_id) == (existing, existing)
 
 
-@pytest.mark.asyncio
 async def test_while_it_prints_elsewhere_its_plate_and_cost_centre_stay_that_prints(case):
     """A print without a queue item falls back to the archive's plate and cost
     centre at its end; the new dispatch's run has its own."""
@@ -334,7 +305,6 @@ async def test_while_it_prints_elsewhere_its_plate_and_cost_centre_stay_that_pri
     assert (archive.plate_id, archive.cost_center_id) == (1, 5)
 
 
-@pytest.mark.asyncio
 async def test_not_an_archive_being_merged(case):
     """A merge is moving it into another archive (archive redesign P2)."""
     from backend.app.services import archive_work
@@ -344,7 +314,6 @@ async def test_not_an_archive_being_merged(case):
         assert await _claim(case, PrintScheduler(), await case.item()) is None
 
 
-@pytest.mark.asyncio
 async def test_the_chosen_archive_is_held_until_the_dispatch_ends(case):
     from backend.app.services import archive_work
 
@@ -359,7 +328,6 @@ async def test_the_chosen_archive_is_held_until_the_dispatch_ends(case):
 
 
 @pytest.mark.parametrize("fails", [False, True], ids=["sent", "failed"])
-@pytest.mark.asyncio
 async def test_the_dispatch_releases_its_archive_when_it_ends(fails):
     """Sent or failed, a merge may take the archive again; another dispatch's
     hold is left alone."""
@@ -390,7 +358,6 @@ async def test_the_dispatch_releases_its_archive_when_it_ends(fails):
     assert (archive_work.is_held(298), archive_work.is_held(300)) == (False, True)
 
 
-@pytest.mark.asyncio
 async def test_a_queued_print_of_a_merged_archive_prints_the_one_it_went_into(case):
     """Queued while the merge ran (archive redesign P2)."""
     from backend.app.models.archive_alias import ArchiveAlias
@@ -418,7 +385,6 @@ def test_the_completions_media_work_holds_the_archive():
     spawned[0].close()
 
 
-@pytest.mark.asyncio
 async def test_a_joined_archive_takes_the_slicer_pick_of_a_vp_upload(case):
     # A virtual printer's queue item keeps the slicer's AMS pick for the
     # archive its print makes (#2700); joining one, it goes there.

@@ -13,27 +13,15 @@ import { render } from '../utils';
 import { ConfigureAmsSlotModal } from '../../components/ConfigureAmsSlotModal';
 import { api } from '../../api/client';
 
-vi.mock('../../api/client', () => ({
-  api: {
-    getCloudSettings: vi.fn(),
-    getKProfiles: vi.fn(),
-    configureAmsSlot: vi.fn(),
-    getCloudSettingDetail: vi.fn(),
-    saveSlotPreset: vi.fn(),
-    getSettings: vi.fn().mockResolvedValue({}),
-    getSlicerPrinterModels: vi.fn().mockResolvedValue({}),
-    updateSettings: vi.fn().mockResolvedValue({}),
-    getLocalPresets: vi.fn(),
-    getBuiltinFilaments: vi.fn(),
-    orcaCloudListProfiles: vi.fn(),
-    orcaCloudGetProfile: vi.fn(),
-    searchColors: vi.fn(),
-    getColorCatalog: vi.fn(),
-    resetAmsSlot: vi.fn(),
-    getPrinterStatus: vi.fn(),
-    getSlotSpoolDefaults: vi.fn(),
-  },
-}));
+vi.mock('../../api/client', async () => {
+  const { createConfigureAmsSlotModalApiMock } = await import('./fixtures/configureAmsSlotModalMocks');
+  return {
+    api: {
+      ...createConfigureAmsSlotModalApiMock(),
+      getPrinterStatus: vi.fn(),
+    },
+  };
+});
 
 const rackNozzle = (id: number, diameter: string, type: string, addrId: number | null = null) => ({
   id, nozzle_diameter: diameter, nozzle_type: type, addr_id: addrId, wear: null, stat: null,
@@ -107,7 +95,6 @@ describe('ConfigureAmsSlotModal on a hotend rack printer', () => {
     (api.getBuiltinFilaments as ReturnType<typeof vi.fn>).mockResolvedValue([
       { filament_id: 'GFG99', name: 'Generic PETG', filament_type: 'PETG' },
     ]);
-    (api.searchColors as ReturnType<typeof vi.fn>).mockResolvedValue([]);
     (api.getColorCatalog as ReturnType<typeof vi.fn>).mockResolvedValue([]);
     (api.getSlotSpoolDefaults as ReturnType<typeof vi.fn>).mockResolvedValue(NO_STORED_PROFILE);
   });

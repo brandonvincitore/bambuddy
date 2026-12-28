@@ -15,7 +15,7 @@
  */
 
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { screen, fireEvent, cleanup } from '@testing-library/react';
+import { screen, fireEvent } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { render } from '../utils';
 import { server } from '../mocks/server';
@@ -52,7 +52,6 @@ describe('SlotPicker list on a narrow screen', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-    cleanup();
   });
 
   function openAt(triggerRect: DOMRect) {
@@ -169,8 +168,6 @@ describe('mapping row on a narrow screen', () => {
     );
   }
 
-  afterEach(() => cleanup());
-
   it('puts the picker on its own line, and keeps the wide layout from sm up', async () => {
     mount({});
     const picker = await screen.findByRole('combobox', { name: /printer slot for/i });
@@ -189,8 +186,6 @@ describe('mapping row on a narrow screen', () => {
 });
 
 describe('override row on a narrow screen', () => {
-  afterEach(() => cleanup());
-
   it('puts the picker on its own line, and keeps the wide layout from sm up', () => {
     render(
       <FilamentOverride
@@ -206,11 +201,10 @@ describe('override row on a narrow screen', () => {
   });
 });
 
-describe('custom slot mapping of one of several printers, on a narrow screen', () => {
-  afterEach(() => cleanup());
+const multiPrinter = (id: number) => ({ id, name: `H2C-${id}`, model: 'H2C', ip_address: `192.0.2.${id}`, is_active: true }) as unknown as Printer;
 
+describe('custom slot mapping of one of several printers, on a narrow screen', () => {
   it('puts the select on its own line, and keeps the wide layout from sm up', async () => {
-    const printer = (id: number) => ({ id, name: `H2C-${id}`, model: 'H2C', ip_address: `192.0.2.${id}`, is_active: true }) as unknown as Printer;
     const result = (id: number): PrinterMappingResult => ({
       printerId: id,
       printerName: `H2C-${id}`,
@@ -222,13 +216,12 @@ describe('custom slot mapping of one of several printers, on a narrow screen', (
       matchStatus: 'missing',
       exactMatches: 0,
       typeOnlyMatches: 0,
-      missingTypes: 1,
       totalSlots: 1,
       config: { useDefault: false, manualMappings: {}, autoConfigured: false },
     });
     render(
       <PrinterSelector
-        printers={[printer(1), printer(2)]}
+        printers={[multiPrinter(1), multiPrinter(2)]}
         selectedPrinterIds={[1, 2]}
         onMultiSelect={() => {}}
         allowMultiple
@@ -247,10 +240,7 @@ describe('custom slot mapping of one of several printers, on a narrow screen', (
 });
 
 describe('custom slot mapping of one of several printers, with filament rules (#3522)', () => {
-  afterEach(() => cleanup());
-
   it('lists a tray the group may not use as disabled', async () => {
-    const printer = (id: number) => ({ id, name: `H2C-${id}`, model: 'H2C', ip_address: `192.0.2.${id}`, is_active: true }) as unknown as Printer;
     const tray = (globalTrayId: number, trayInfoIdx: string, blocked?: boolean) => ({
       globalTrayId,
       type: 'PETG',
@@ -276,13 +266,12 @@ describe('custom slot mapping of one of several printers, with filament rules (#
       matchStatus: 'missing',
       exactMatches: 0,
       typeOnlyMatches: 0,
-      missingTypes: 1,
       totalSlots: 1,
       config: { useDefault: false, manualMappings: {}, autoConfigured: false },
     });
     render(
       <PrinterSelector
-        printers={[printer(1), printer(2)]}
+        printers={[multiPrinter(1), multiPrinter(2)]}
         selectedPrinterIds={[1, 2]}
         onMultiSelect={() => {}}
         allowMultiple
@@ -300,10 +289,7 @@ describe('custom slot mapping of one of several printers, with filament rules (#
 });
 
 describe('custom slot mapping of one of several printers, shown as sent (#3917)', () => {
-  afterEach(() => cleanup());
-
   it('shows the tray the mapping sends, not one matched for the slot alone', async () => {
-    const printer = (id: number) => ({ id, name: `H2C-${id}`, model: 'H2C', ip_address: `192.0.2.${id}`, is_active: true }) as unknown as Printer;
     const tray = (globalTrayId: number, color: string) => ({
       globalTrayId,
       type: 'PLA',
@@ -329,13 +315,12 @@ describe('custom slot mapping of one of several printers, shown as sent (#3917)'
       matchStatus: 'partial',
       exactMatches: 0,
       typeOnlyMatches: 1,
-      missingTypes: 0,
       totalSlots: 1,
       config: { useDefault: false, manualMappings: {}, autoConfigured: false },
     });
     render(
       <PrinterSelector
-        printers={[printer(1), printer(2)]}
+        printers={[multiPrinter(1), multiPrinter(2)]}
         selectedPrinterIds={[1, 2]}
         onMultiSelect={() => {}}
         allowMultiple

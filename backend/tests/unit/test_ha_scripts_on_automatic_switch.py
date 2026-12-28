@@ -44,7 +44,6 @@ def _script(name, **fields):
 
 
 class TestWhichScriptsRun:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(("state", "ran"), [("ON", ["lights_on"]), ("OFF", ["fan_off"])])
     async def test_by_the_direction_of_the_switch(self, state, ran):
         plugs = [_plug(), _script("lights_on", auto_on=True), _script("fan_off", auto_off=True)]
@@ -59,7 +58,6 @@ class TestWhichScriptsRun:
 
 
 class TestOnlyThePrintersPowerPlug:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("plug", "printer_id", "runs"),
         [
@@ -71,8 +69,6 @@ class TestOnlyThePrintersPowerPlug:
     )
     async def test_after_an_automatic_switch(self, plug, printer_id, runs):
         session = MagicMock()
-        session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
-        session.return_value.__aexit__ = AsyncMock(return_value=False)
         run = AsyncMock()
 
         with (
@@ -96,7 +92,6 @@ def _service():
 
 
 class TestEveryAutomaticOff:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("feeds_printer", [True, False])
     async def test_the_delayed_auto_off(self, scripts, feeds_printer):
         manager = SmartPlugManager()
@@ -114,7 +109,6 @@ class TestEveryAutomaticOff:
         printer_id, plug, state = scripts.await_args.args
         assert (printer_id, state, plug.controls_printer_power) == (7, "OFF", feeds_printer)
 
-    @pytest.mark.asyncio
     async def test_the_temperature_auto_off(self, scripts):
         manager = SmartPlugManager()
         with (
@@ -130,7 +124,6 @@ class TestEveryAutomaticOff:
 
         assert scripts.await_args.args[0] == 7 and scripts.await_args.args[2] == "OFF"
 
-    @pytest.mark.asyncio
     async def test_a_resumed_auto_off(self, scripts):
         manager = SmartPlugManager()
         plug = MagicMock(
@@ -140,7 +133,6 @@ class TestEveryAutomaticOff:
         db.execute = AsyncMock(return_value=MagicMock(scalars=lambda: MagicMock(all=lambda: [plug])))
         session = MagicMock()
         session.return_value.__aenter__ = AsyncMock(return_value=db)
-        session.return_value.__aexit__ = AsyncMock(return_value=False)
         with (
             patch("backend.app.core.database.async_session", session),
             patch.object(spm, "printer_manager") as pm,
@@ -158,7 +150,6 @@ class TestEveryAutomaticOff:
 
 
 class TestTheSchedule:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(("now", "state"), [("08:00", "ON"), ("22:00", "OFF")])
     async def test_a_scheduled_switch(self, scripts, now, state):
         manager = SmartPlugManager()
@@ -169,7 +160,6 @@ class TestTheSchedule:
         db.execute = AsyncMock(return_value=MagicMock(scalars=lambda: MagicMock(all=lambda: [plug])))
         session = MagicMock()
         session.return_value.__aenter__ = AsyncMock(return_value=db)
-        session.return_value.__aexit__ = AsyncMock(return_value=False)
         with (
             patch("backend.app.core.database.async_session", session),
             patch.object(spm, "datetime") as clock,
@@ -184,7 +174,6 @@ class TestTheSchedule:
 
 
 class TestFailureDetection:
-    @pytest.mark.asyncio
     async def test_scripts_run_once_and_are_not_turned_off(self, scripts):
         """Two plugs feed the printer; the linked script is run, not switched."""
         from backend.app.services import obico_actions
@@ -193,8 +182,6 @@ class TestFailureDetection:
         script = _script("fan_off", auto_off=True, id=3)
         service = _service()
         session = MagicMock()
-        session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
-        session.return_value.__aexit__ = AsyncMock(return_value=False)
         with (
             patch.object(obico_actions, "async_session", session),
             patch.object(spm.smart_plug_manager, "_get_plugs_for_printer", AsyncMock(return_value=[*mains, script])),
@@ -209,7 +196,6 @@ class TestFailureDetection:
 
 
 class TestReviewCases:
-    @pytest.mark.asyncio
     async def test_a_script_whose_automation_is_off_does_not_run(self):
         plugs = [_script("paused", auto_off=True, enabled=False), _script("live", auto_off=True)]
         db = MagicMock()
@@ -221,12 +207,9 @@ class TestReviewCases:
 
         assert [call.args[0].name for call in service.turn_on.await_args_list] == ["live"]
 
-    @pytest.mark.asyncio
     async def test_two_plugs_switching_the_printer_run_the_scripts_once(self):
         """Two plugs feed one printer and both auto-off after a print."""
         session = MagicMock()
-        session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
-        session.return_value.__aexit__ = AsyncMock(return_value=False)
         run = AsyncMock()
 
         with (
@@ -239,14 +222,11 @@ class TestReviewCases:
 
         assert [call.args[1] for call in run.await_args_list] == ["OFF", "ON"]
 
-    @pytest.mark.asyncio
     async def test_failure_detection_that_switched_no_power_plug_runs_nothing(self, scripts):
         from backend.app.services import obico_actions
 
         lamp = _plug(id=4, controls_printer_power=False)
         session = MagicMock()
-        session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
-        session.return_value.__aexit__ = AsyncMock(return_value=False)
         with (
             patch.object(obico_actions, "async_session", session),
             patch.object(spm.smart_plug_manager, "_get_plugs_for_printer", AsyncMock(return_value=[lamp])),

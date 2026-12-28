@@ -111,8 +111,6 @@ async def test_the_automatic_pass_still_writes_and_announces_what_it_changed(
     assert _slot_events(broadcast) == {(0, 0)}
 
 
-# ── The Sync buttons ─────────────────────────────────────────────────────────
-
 PATHS = ["/api/v1/spoolman/sync/{printer_id}", "/api/v1/spoolman/sync-all"]
 
 
@@ -137,7 +135,6 @@ async def _manual_sync(async_client, printer_id, path, synced: int, *, trays=Non
     client = MagicMock()
     client.health_check = AsyncMock(return_value=True)
     client.get_spools = AsyncMock(return_value=[])
-    # A tray without a type reads empty.
     client.parse_ams_tray = MagicMock(
         side_effect=lambda ams_id, tray: _parsed_tray(ams_id, tray) if tray.get("tray_type") else None
     )
@@ -152,7 +149,6 @@ async def _manual_sync(async_client, printer_id, path, synced: int, *, trays=Non
     ):
         ws.broadcast = AsyncMock()
         pm.get_status = MagicMock(return_value=state)
-        pm.get_all_statuses = MagicMock(return_value={printer_id: state})
         response = await async_client.post(path.format(printer_id=printer_id))
     assert response.status_code == 200, response.text
     return client, ws.broadcast, preset, forget

@@ -367,7 +367,6 @@ class TrayLayout:
             0 <= tray_id <= 15
             or AMS_LITE_MIXED_TRAY_BASE <= tray_id < AMS_LITE_MIXED_TRAY_BASE + 4
             or is_ams_ht_id(tray_id)
-            or tray_id == EXTERNAL_DEPUTY_ID
             or self.rack_slot(tray_id) is not None
             or (self.is_external(tray_id) and tray_id != NO_TRAY)
         )

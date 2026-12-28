@@ -94,7 +94,6 @@ def _ensure(item):
     return lambda sched: sched._ensure_ams_mapping(AsyncMock(), 1, item)
 
 
-@pytest.mark.asyncio
 class TestMappingSkipsBlockedTrays:
     @pytest.mark.parametrize(
         ("scope", "loaded", "mapping"),
@@ -108,7 +107,6 @@ class TestMappingSkipsBlockedTrays:
         assert await _run(_compute(), scope, loaded=loaded) == mapping
 
 
-@pytest.mark.asyncio
 class TestViolation:
     @pytest.mark.parametrize(
         ("scope", "requirements", "message"),
@@ -123,7 +121,6 @@ class TestViolation:
         assert await _run(_violation(), scope, requirements=requirements, loaded=loaded) == message
 
 
-@pytest.mark.asyncio
 class TestStoredMappingOnBlockedTray:
     @pytest.mark.parametrize("print_anyway", [False, True], ids=["checked", "print_anyway"])
     async def test_is_recomputed_onto_an_allowed_tray(self, print_anyway):
@@ -149,7 +146,6 @@ def _force_override(tray_info_idx: str) -> str:
     )
 
 
-@pytest.mark.asyncio
 class TestForcedOverridesWithoutFileRequirements:
     """A 3MF without slice info falls back to its force-colour overrides (#3280); so does the scope."""
 
@@ -173,7 +169,6 @@ PRINT_ANYWAY_LEAVES_PETG = (
 )
 
 
-@pytest.mark.asyncio
 class TestHoldNotFail:
     """A permission finding holds the job, it doesn't fail it (#3522)."""
 
@@ -253,7 +248,6 @@ class TestHoldNotFail:
         assert json.loads(item.ams_mapping) == [0]
 
 
-@pytest.mark.asyncio
 class TestScopeIsResolvedOncePerPass:
     async def test_two_candidate_printers_resolve_the_scope_once(self):
         async def two_printers(sched):
@@ -277,7 +271,6 @@ class TestScopeIsResolvedOncePerPass:
             assert resolve.await_count == 2
 
 
-@pytest.mark.asyncio
 class TestModelSelectionUnderPrintAnyway:
     async def _unmatched(self, scope):
         item = _item(printer_id=None, target_model="X1C", **PRINT_ANYWAY)
@@ -290,7 +283,6 @@ class TestModelSelectionUnderPrintAnyway:
         assert await self._unmatched(ALL_FILAMENTS) == []
 
 
-@pytest.mark.asyncio
 class TestWithoutTheAmsTheMappingDoesNotDecide:
     """With use_ams off and no tray mapped, a single-nozzle printer feeds its external spool (#3522)."""
 
@@ -323,7 +315,6 @@ ALLOW_ONLY_PETG_MATTE = FilamentScope(
 TWO_SLOTS = (REQ_WHITE_PETG, {**REQ_WHITE_PLA, "slot_id": 2})
 
 
-@pytest.mark.asyncio
 class TestTheFeedThePrinterIsSent:
     """The feed is judged as the printer receives it (#3522).
 
@@ -398,7 +389,6 @@ class TestTheFeedThePrinterIsSent:
         assert json.loads(item.ams_mapping) == [1]
 
 
-@pytest.mark.asyncio
 class TestOverriddenSlotsAndFilamentIdRules:
     """An overridden slot is left to the tray filter, not judged without its filament id (#3522)."""
 
@@ -446,7 +436,6 @@ class TestOverriddenSlotsAndFilamentIdRules:
         assert "PETG (GFG03)" in result.reason
 
 
-@pytest.mark.asyncio
 class TestPrintAnywayOnlyWhereABlockedTrayIsLoaded:
     """The unresolved-slot check needs a blocked tray on the printer (#3522)."""
 
@@ -484,7 +473,6 @@ class TestPrintAnywayOnlyWhereABlockedTrayIsLoaded:
 H2D_WITHOUT_AMS = {"ams": [], "vt_tray": [{"id": "254"}, {"id": "255"}]}
 
 
-@pytest.mark.asyncio
 class TestDualNozzleWithOnlyExternalSpools:
     """A blocked spool that would have matched holds the job, it doesn't fail it (#3522)."""
 
@@ -515,7 +503,6 @@ class TestDualNozzleWithOnlyExternalSpools:
         assert "PETG" not in result
 
 
-@pytest.mark.asyncio
 class TestModelSelectionUnderPrintAnywayWithNothingBlockedLoaded:
     async def test_print_anyway_is_honoured_where_no_blocked_tray_is_loaded(self):
         # Dispatch lets it through with nothing blocked loaded, so choosing a
@@ -530,7 +517,6 @@ class TestModelSelectionUnderPrintAnywayWithNothingBlockedLoaded:
         assert unmatched == []
 
 
-@pytest.mark.asyncio
 class TestAMappedTrayThePrinterDoesNotHave:
     """A tray id the printer doesn't report loaded settles nothing for a restricted creator (#3522).
 
@@ -562,7 +548,6 @@ class TestAMappedTrayThePrinterDoesNotHave:
 H3C_INPUTS = {"vt_tray": [{"id": "250"}, {"id": "251"}]}
 
 
-@pytest.mark.asyncio
 class TestARackPrintersExternalInputs:
     """On an H3C the mapping names the external input that feeds, so only that one is judged (#3522)."""
 
@@ -592,7 +577,6 @@ UNLISTED_NEXT_TO_PETG_MATTE = (
 )
 
 
-@pytest.mark.asyncio
 class TestAFileThatListsNoFilaments:
     """A file without readable slice info can't be judged from the file, so the printer is (#3522)."""
 
@@ -646,7 +630,6 @@ class TestAFileThatListsNoFilaments:
         assert result == FilamentScopeHold(UNLISTED_NEXT_TO_PETG_MATTE)
 
 
-@pytest.mark.asyncio
 class TestTheCheckOnceClaimed:
     async def test_reads_the_creators_rules_afresh(self):
         # A pass can wait minutes on a smart plug; a rule tightened meanwhile
@@ -658,7 +641,6 @@ class TestTheCheckOnceClaimed:
         assert await _run(stale_then_claimed, requirements=[REQ_PETG_MATTE], loaded=[]) == FILE_NEEDS_PETG_MATTE
 
 
-@pytest.mark.asyncio
 class TestStartingAStagedJob:
     async def test_reads_the_creators_rules_afresh(self):
         # Start is a request, not a pass: a rule lifted since the last pass

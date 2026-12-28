@@ -14,6 +14,8 @@ feature exists for.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from backend.app.services.slot_nozzle import (
     DEFAULT_NOZZLE_DIAMETER,
     SlotNozzle,
@@ -24,15 +26,9 @@ from backend.app.services.slot_nozzle import (
 )
 
 
-class _Nozzle:
-    def __init__(self, diameter: str):
-        self.nozzle_diameter = diameter
-        self.nozzle_type = ""
-
-
 class _State:
     def __init__(self, diameters, ams_extruder_map=None, ams_switch_inlet=None, types=()):
-        self.nozzles = [_Nozzle(d) for d in diameters]
+        self.nozzles = [SimpleNamespace(nozzle_diameter=d, nozzle_type="") for d in diameters]
         for nozzle, nozzle_type in zip(self.nozzles, types, strict=False):
             nozzle.nozzle_type = nozzle_type
         self.ams_extruder_map = ams_extruder_map

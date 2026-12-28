@@ -3,14 +3,15 @@
  * chosen slicer preset (#3769).
  *
  * The range is saved when the user typed it or a preset filled it in; one that
- * was only loaded with the spool is left out of an edit (#3768, covered by its
- * own test file).
+ * was only loaded with the spool is left out of an edit and carried into a
+ * copy (#3768).
  */
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor, fireEvent } from '@testing-library/react';
 import { render } from '../utils';
+import { genericAsaPreset, makeQuickAddedSpool, quickAddColors } from './fixtures/spoolFormSpools';
 import { SpoolFormModal } from '../../components/SpoolFormModal';
 import { nozzleTempsPayload, readNozzleTemps } from '../../components/spool-form/utils';
 import type { NozzleTemps } from '../../components/spool-form/types';
@@ -27,12 +28,9 @@ vi.mock('../../api/client', () => ({
     getSpoolCatalog: vi.fn().mockResolvedValue([]),
     getLocations: vi.fn().mockResolvedValue([]),
     getSuppliers: vi.fn().mockResolvedValue([]),
-    getColorCatalog: vi.fn().mockResolvedValue([]),
+    getColorCatalog: vi.fn(),
     getLocalPresets: vi.fn().mockResolvedValue({ filament: [] }),
-    getBuiltinFilaments: vi.fn().mockResolvedValue([
-      { filament_id: 'GFB01', name: 'Bambu ASA' },
-      { filament_id: 'GFL99', name: 'Generic PLA' },
-    ]),
+    getBuiltinFilaments: vi.fn(),
     getPrinters: vi.fn().mockResolvedValue([]),
     getPrinterStatus: vi.fn().mockResolvedValue(null),
     getSpoolUsageHistory: vi.fn().mockResolvedValue([]),
@@ -43,6 +41,8 @@ vi.mock('../../api/client', () => ({
     getSpoolFilamentPresets: vi.fn().mockResolvedValue([]),
     saveSpoolFilamentPresets: vi.fn().mockResolvedValue([]),
     resolveProfileDefault: vi.fn().mockResolvedValue(null),
+    setSpoolSuppliers: vi.fn().mockResolvedValue([]),
+    threedfpGetFilament: vi.fn(),
     getThreedfpSpoolLink: vi.fn().mockResolvedValue({ filament_id: null }),
     setThreedfpSpoolLink: vi.fn().mockResolvedValue({ filament_id: null }),
     threedfpStatus: vi.fn().mockResolvedValue({ connected: false, email: null }),
@@ -80,7 +80,10 @@ const KEY = 'bambuddy-last-spool';
 const PLA_RANGE: PresetNozzleRange = { nozzle_temp_min: 190, nozzle_temp_max: 240, source: 'system' };
 const NO_RANGE: PresetNozzleRange = { nozzle_temp_min: null, nozzle_temp_max: null, source: null };
 
-const spoolWith = (own: { min: number | null; max: number | null }): InventorySpool =>
+const spoolWith = (
+  own: { min: number | null; max: number | null },
+  overrides: Partial<InventorySpool> = { suppliers: [] },
+): InventorySpool =>
   ({
     id: 7,
     material: 'ASA',
@@ -96,14 +99,14 @@ const spoolWith = (own: { min: number | null; max: number | null }): InventorySp
     weight_used: 0,
     slicer_filament: 'GFB01',
     slicer_filament_name: 'Bambu ASA',
-    nozzle_temp_min: own.min,
-    nozzle_temp_max: own.max,
     note: null,
     tag_uid: null,
     tray_uuid: null,
     k_profiles: [],
-    suppliers: [],
-  }) as unknown as InventorySpool;
+    ...overrides,
+    nozzle_temp_min: own.min,
+    nozzle_temp_max: own.max,
+  }) as InventorySpool;
 
 const minInput = () => screen.getByLabelText('Min') as HTMLInputElement;
 const maxInput = () => screen.getByLabelText('Max') as HTMLInputElement;
@@ -140,8 +143,47 @@ describe('SpoolFormModal nozzle range from the preset (#3769)', () => {
     vi.mocked(localStorage.setItem).mockImplementation((k: string, v: string) => {
       store.set(k, v);
     });
+    mApi.getColorCatalog.mockResolvedValue([]);
+    mApi.getBuiltinFilaments.mockResolvedValue([
+      { filament_id: 'GFB01', name: 'Bambu ASA' },
+      { filament_id: 'GFL99', name: 'Generic PLA' },
+    ]);
     mApi.getPresetNozzleRange.mockResolvedValue(PLA_RANGE);
     store.set(KEY, JSON.stringify({ v: 1, brand: 'Polymaker', material: 'PLA', subtype: 'Basic', slicer_filament: 'GFL99' }));
+  });
+
+  describe('the stored range on a Generic ASA spool (#3768)', () => {
+    const taggedSpool = spoolWith({ min: 240, max: 270 }, {
+      ...makeQuickAddedSpool(),
+      slicer_filament: genericAsaPreset.filament_id,
+      slicer_filament_name: genericAsaPreset.name,
+    });
+
+    beforeEach(() => {
+      store.clear();
+      mApi.getColorCatalog.mockResolvedValue(quickAddColors);
+      mApi.getBuiltinFilaments.mockResolvedValue([genericAsaPreset]);
+    });
+
+    it('an edit leaves the range out, so the stored one is kept', async () => {
+      renderForm({ mode: 'edit', spool: taggedSpool });
+      fireEvent.click(await screen.findByRole('button', { name: /save/i }));
+
+      await waitFor(() => expect(api.updateSpool).toHaveBeenCalled());
+      const payload = vi.mocked(api.updateSpool).mock.calls[0][1] as Record<string, unknown>;
+      expect(payload).not.toHaveProperty('nozzle_temp_min');
+      expect(payload).not.toHaveProperty('nozzle_temp_max');
+    });
+
+    it('a copy takes the source spool\'s range', async () => {
+      renderForm({ mode: 'copy', spool: taggedSpool });
+      fireEvent.click(await screen.findByRole('button', { name: 'Copy Spool' }));
+
+      await waitFor(() => expect(api.createSpool).toHaveBeenCalled());
+      const payload = vi.mocked(api.createSpool).mock.calls[0][0] as Record<string, unknown>;
+      expect(payload.nozzle_temp_min).toBe(240);
+      expect(payload.nozzle_temp_max).toBe(270);
+    });
   });
 
   describe('a new spool', () => {
@@ -271,15 +313,6 @@ describe('SpoolFormModal nozzle range from the preset (#3769)', () => {
 
       expect(await screen.findByRole('alert')).toHaveTextContent('Enter whole degrees from 1 to 500');
       expect(mApi.createSpool).not.toHaveBeenCalled();
-    });
-
-    it('is not offered in Quick Add, which has no preset', async () => {
-      renderForm();
-      await waitFor(() => expect(minInput().value).toBe('190'));
-
-      fireEvent.click(screen.getByRole('switch', { name: /Quick Add/ }));
-
-      await waitFor(() => expect(screen.queryByLabelText('Min')).not.toBeInTheDocument());
     });
 
     it('neither checks nor sends the hidden range in Quick Add', async () => {

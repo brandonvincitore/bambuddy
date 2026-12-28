@@ -6,24 +6,21 @@ that were identified as common regression points.
 
 import asyncio
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
 from backend.app.services.smart_plug_manager import SmartPlugManager, _cooled_down
 
 
+@pytest.fixture
+def manager():
+    return SmartPlugManager()
+
+
 class TestSmartPlugManager:
-    """Tests for SmartPlugManager class."""
-
-    @pytest.fixture
-    def manager(self):
-        """Create a fresh SmartPlugManager instance."""
-        return SmartPlugManager()
-
     @pytest.fixture
     def mock_plug(self):
-        """Create a mock SmartPlug object."""
         plug = MagicMock()
         plug.id = 1
         plug.name = "Test Plug"
@@ -52,7 +49,6 @@ class TestSmartPlugManager:
 
     @pytest.fixture
     def mock_db(self):
-        """Create a mock database session."""
         db = AsyncMock()
         db.commit = AsyncMock()
         db.refresh = AsyncMock()
@@ -62,7 +58,6 @@ class TestSmartPlugManager:
     # Tests for on_print_start
     # ========================================================================
 
-    @pytest.mark.asyncio
     async def test_on_print_start_turns_on_plug(self, manager, mock_plug, mock_db):
         """Verify plug is turned ON when print starts with auto_on enabled."""
         with (
@@ -76,7 +71,6 @@ class TestSmartPlugManager:
 
             mock_tasmota.turn_on.assert_called_once_with(mock_plug)
 
-    @pytest.mark.asyncio
     async def test_on_print_start_skipped_when_auto_on_disabled(self, manager, mock_plug, mock_db):
         """Verify plug is NOT turned on when auto_on is disabled."""
         mock_plug.auto_on = False
@@ -92,7 +86,6 @@ class TestSmartPlugManager:
 
             mock_tasmota.turn_on.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_on_print_start_skipped_when_plug_disabled(self, manager, mock_plug, mock_db):
         """Verify plug is NOT turned on when plug.enabled is False."""
         mock_plug.enabled = False
@@ -108,7 +101,6 @@ class TestSmartPlugManager:
 
             mock_tasmota.turn_on.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_on_print_start_skipped_when_no_plug_found(self, manager, mock_db):
         """Verify graceful handling when no plug is linked to printer."""
         with (
@@ -123,7 +115,6 @@ class TestSmartPlugManager:
 
             mock_tasmota.turn_on.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_on_print_start_cancels_pending_off(self, manager, mock_plug, mock_db):
         """Verify starting a new print cancels any pending auto-off."""
         # Set up a pending task
@@ -143,7 +134,6 @@ class TestSmartPlugManager:
             mock_task.cancel.assert_called_once()
             assert mock_plug.id not in manager._pending_off
 
-    @pytest.mark.asyncio
     async def test_on_print_start_resets_auto_off_executed_flag(self, manager, mock_plug, mock_db):
         """Verify auto_off_executed flag is reset when turning on."""
         mock_plug.auto_off_executed = True
@@ -163,7 +153,6 @@ class TestSmartPlugManager:
     # Tests for on_print_complete
     # ========================================================================
 
-    @pytest.mark.asyncio
     async def test_on_print_complete_schedules_time_based_off(self, manager, mock_plug, mock_db):
         """Verify time-based auto-off is scheduled when print completes."""
         mock_plug.off_delay_mode = "time"
@@ -179,7 +168,6 @@ class TestSmartPlugManager:
 
             mock_schedule.assert_called_once_with(mock_plug, 1, 300)  # 5 min * 60 sec
 
-    @pytest.mark.asyncio
     async def test_on_print_complete_schedules_temp_based_off(self, manager, mock_plug, mock_db):
         """Verify temperature-based auto-off is scheduled when print completes."""
         mock_plug.off_delay_mode = "temperature"
@@ -195,7 +183,6 @@ class TestSmartPlugManager:
 
             mock_schedule.assert_called_once_with(mock_plug, 1, 70)
 
-    @pytest.mark.asyncio
     async def test_on_print_complete_skipped_when_auto_off_disabled(self, manager, mock_plug, mock_db):
         """CRITICAL: Verify auto-off does NOT trigger when auto_off is False.
 
@@ -215,7 +202,6 @@ class TestSmartPlugManager:
             mock_schedule.assert_not_called()
             mock_temp.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_on_print_complete_skipped_when_plug_disabled(self, manager, mock_plug, mock_db):
         """Verify auto-off does NOT trigger when plug is disabled."""
         mock_plug.enabled = False
@@ -230,7 +216,6 @@ class TestSmartPlugManager:
 
             mock_schedule.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_on_print_complete_skipped_on_failed_print(self, manager, mock_plug, mock_db):
         """Verify auto-off does NOT trigger on failed prints for investigation."""
         with (
@@ -243,7 +228,6 @@ class TestSmartPlugManager:
 
             mock_schedule.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_on_print_complete_skipped_on_aborted_print(self, manager, mock_plug, mock_db):
         """Verify auto-off does NOT trigger on aborted prints."""
         with (
@@ -260,7 +244,6 @@ class TestSmartPlugManager:
     # Tests for on_drying_complete (#1349)
     # ========================================================================
 
-    @pytest.mark.asyncio
     async def test_on_drying_complete_schedules_delayed_off_when_enabled(self, manager, mock_plug, mock_db):
         """Plug with ``auto_off_after_drying=True`` gets a delayed-off scheduled
         using its drying-specific delay (independent of print-finish delay)."""
@@ -277,7 +260,6 @@ class TestSmartPlugManager:
 
             mock_schedule.assert_called_once_with(mock_plug, 1, 15 * 60)
 
-    @pytest.mark.asyncio
     async def test_on_drying_complete_skipped_when_toggle_off(self, manager, mock_plug, mock_db):
         """Default state — toggle off → nothing scheduled. This is the regression
         guard for users who only enable the print-finish auto-off and don't
@@ -297,7 +279,6 @@ class TestSmartPlugManager:
 
             mock_schedule.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_on_drying_complete_skipped_when_plug_disabled(self, manager, mock_plug, mock_db):
         """Drying auto-off honours the master ``enabled`` flag."""
         mock_plug.auto_off_after_drying = True
@@ -313,7 +294,6 @@ class TestSmartPlugManager:
 
             mock_schedule.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_on_drying_complete_skipped_for_ha_script_entity(self, manager, mock_plug, mock_db):
         """HA script entities can be triggered but not turned off — same
         guard the print-finish path has."""
@@ -331,7 +311,6 @@ class TestSmartPlugManager:
 
             mock_schedule.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_on_drying_complete_no_op_when_no_plugs(self, manager, mock_db):
         """Printer without any linked plugs is a silent no-op (not an error)."""
         with (
@@ -348,7 +327,6 @@ class TestSmartPlugManager:
     # Tests for _cancel_pending_off
     # ========================================================================
 
-    @pytest.mark.asyncio
     async def test_cancel_pending_off_removes_task(self, manager, mock_plug):
         """Verify pending off tasks can be cancelled."""
         mock_task = MagicMock()
@@ -360,7 +338,6 @@ class TestSmartPlugManager:
         assert mock_plug.id not in manager._pending_off
         mock_task.cancel.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_cancel_pending_off_handles_missing_task(self, manager):
         """Verify no error when cancelling non-existent task."""
         # Should not raise any exception
@@ -462,11 +439,6 @@ class TestSmartPlugManager:
 class TestGetPlugsForPrinter:
     """Tests for _get_plugs_for_printer — returns all plugs for a printer (#903)."""
 
-    @pytest.fixture
-    def manager(self):
-        return SmartPlugManager()
-
-    @pytest.mark.asyncio
     async def test_returns_empty_list_when_no_plugs(self, manager):
         """Verify empty list is returned when no plugs are linked to printer."""
         mock_db = AsyncMock()
@@ -477,7 +449,6 @@ class TestGetPlugsForPrinter:
         result = await manager._get_plugs_for_printer(1, mock_db)
         assert result == []
 
-    @pytest.mark.asyncio
     async def test_returns_single_plug_as_list(self, manager):
         """Verify single plug is returned in a list."""
         plug = MagicMock()
@@ -491,7 +462,6 @@ class TestGetPlugsForPrinter:
         result = await manager._get_plugs_for_printer(1, mock_db)
         assert result == [plug]
 
-    @pytest.mark.asyncio
     async def test_returns_all_plugs(self, manager):
         """Verify all plugs are returned when multiple exist (#903)."""
         plug1 = MagicMock()
@@ -518,11 +488,6 @@ class TestAutoOffPersistent:
     execution instead of being disabled (one-shot default).
     """
 
-    @pytest.fixture
-    def manager(self):
-        return SmartPlugManager()
-
-    @pytest.mark.asyncio
     async def test_mark_auto_off_executed_one_shot_disables_auto_off(self, manager):
         """Default one-shot: auto_off should be set to False after execution."""
         mock_plug = MagicMock()
@@ -550,7 +515,6 @@ class TestAutoOffPersistent:
             assert mock_plug.auto_off_pending_since is None
             mock_db.commit.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_mark_auto_off_executed_persistent_keeps_auto_off_enabled(self, manager):
         """Persistent mode: auto_off should remain True after execution."""
         mock_plug = MagicMock()
@@ -578,7 +542,6 @@ class TestAutoOffPersistent:
             assert mock_plug.auto_off_pending_since is None
             mock_db.commit.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_persistent_auto_off_full_cycle(self, manager):
         """Verify persistent auto-off survives a full print cycle.
 
@@ -657,11 +620,47 @@ class TestAutoOffPersistent:
 class TestScheduleLoop:
     """Tests for the schedule-based plug control."""
 
-    @pytest.fixture
-    def manager(self):
-        return SmartPlugManager()
+    @pytest.mark.parametrize("scheduled_state", ["ON", "OFF"])
+    async def test_one_sided_schedule_runs_again_the_next_day(self, manager, scheduled_state):
+        plug = MagicMock(
+            id=1,
+            plug_type="tasmota",
+            printer_id=None,
+            ha_entity_id=None,
+            schedule_on_time="08:00" if scheduled_state == "ON" else None,
+            schedule_off_time="08:00" if scheduled_state == "OFF" else None,
+        )
+        mock_db = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.scalars.return_value.all.return_value = [plug]
+        mock_db.execute.return_value = mock_result
+        service = AsyncMock()
+        switch = getattr(service, f"turn_{scheduled_state.lower()}")
+        switch.side_effect = [False, True, True]
 
-    @pytest.mark.asyncio
+        with (
+            patch("backend.app.services.smart_plug_manager.datetime") as clock,
+            patch("backend.app.core.database.async_session") as session,
+            patch.object(manager, "get_service_for_plug", return_value=service),
+            patch("backend.app.services.smart_plug_manager.publish_plug_state", new_callable=AsyncMock),
+        ):
+            session.return_value.__aenter__.return_value = mock_db
+            clock.now.return_value = datetime(2026, 12, 27, 8, 0)
+            await manager._check_schedules()
+            clock.now.return_value = datetime(2026, 12, 27, 8, 0, 15)
+            await manager._check_schedules()
+            clock.now.return_value = datetime(2026, 12, 27, 8, 0, 30)
+            await manager._check_schedules()
+            assert switch.await_args_list == [call(plug), call(plug)]
+
+            # A manual switch later that day should be corrected at the next scheduled minute.
+            plug.last_state = "OFF" if scheduled_state == "ON" else "ON"
+            clock.now.return_value = datetime(2026, 12, 28, 8, 0)
+            await manager._check_schedules()
+
+        assert switch.await_args_list == [call(plug), call(plug), call(plug)]
+        assert plug.last_state == scheduled_state
+
     async def test_check_schedules_turns_on_at_scheduled_time(self, manager):
         """Verify scheduled on-time turns plug on."""
         mock_plug = MagicMock()
@@ -683,7 +682,6 @@ class TestScheduleLoop:
             mock_now = MagicMock()
             mock_now.strftime.return_value = "08:00"
             mock_datetime.now.return_value = mock_now
-            mock_datetime.utcnow.return_value = datetime.now(timezone.utc)
 
             # Set up async session mock
             mock_db = AsyncMock()
@@ -701,7 +699,6 @@ class TestScheduleLoop:
 
             mock_tasmota.turn_on.assert_called_once_with(mock_plug)
 
-    @pytest.mark.asyncio
     async def test_check_schedules_turns_off_at_scheduled_time(self, manager):
         """Verify scheduled off-time turns plug off."""
         mock_plug = MagicMock()
@@ -724,7 +721,6 @@ class TestScheduleLoop:
             mock_now = MagicMock()
             mock_now.strftime.return_value = "22:00"
             mock_datetime.now.return_value = mock_now
-            mock_datetime.utcnow.return_value = datetime.now(timezone.utc)
 
             # Set up async session mock
             mock_db = AsyncMock()
@@ -743,7 +739,6 @@ class TestScheduleLoop:
 
             mock_tasmota.turn_off.assert_called_once_with(mock_plug)
 
-    @pytest.mark.asyncio
     async def test_check_schedules_skipped_when_disabled(self, manager):
         """Verify schedule is skipped when schedule_enabled is False."""
         mock_plug = MagicMock()
@@ -780,11 +775,6 @@ class TestScheduleLoop:
 class TestPendingAutoOffPersistence:
     """Tests for auto-off pending state persistence (restart recovery)."""
 
-    @pytest.fixture
-    def manager(self):
-        return SmartPlugManager()
-
-    @pytest.mark.asyncio
     async def test_resume_pending_auto_offs_temperature_mode(self, manager):
         """Verify temperature-based pending auto-offs are resumed on startup."""
         mock_plug = MagicMock()
@@ -815,7 +805,6 @@ class TestPendingAutoOffPersistence:
 
             mock_schedule.assert_called_once_with(mock_plug, 1, 70)
 
-    @pytest.mark.asyncio
     async def test_resume_pending_auto_offs_time_mode_immediate_off(self, manager):
         """Verify time-based pending auto-offs turn off immediately on resume."""
         mock_plug = MagicMock()
@@ -855,7 +844,6 @@ class TestPendingAutoOffPersistence:
             mock_tasmota.turn_off.assert_called_once()
             mock_mark.assert_called_once_with(1)
 
-    @pytest.mark.asyncio
     async def test_resume_pending_auto_off_skipped_when_printing(self, manager):
         """#1890: on restart, a stale pending off must NOT power off a live print;
         the pending flag is cleared instead."""
@@ -900,10 +888,6 @@ class TestActivePrintGuard:
     """
 
     @pytest.fixture
-    def manager(self):
-        return SmartPlugManager()
-
-    @pytest.fixture
     def mock_plug(self):
         plug = MagicMock()
         plug.id = 1
@@ -924,7 +908,6 @@ class TestActivePrintGuard:
 
     # ---- _delayed_off (time mode) ----------------------------------------
 
-    @pytest.mark.asyncio
     async def test_delayed_off_skips_when_printer_printing_again(self, manager):
         """Time-delay fires after N min; if a reprint is running, skip the off."""
         with (
@@ -942,7 +925,6 @@ class TestActivePrintGuard:
             mock_mark_exec.assert_not_called()
             mock_mark_pending.assert_awaited_with(1, False)  # pending flag cleared
 
-    @pytest.mark.asyncio
     async def test_delayed_off_powers_off_when_idle(self, manager):
         """When the printer is genuinely idle, the delayed off still fires."""
         mock_service = AsyncMock()
@@ -961,7 +943,6 @@ class TestActivePrintGuard:
 
     # ---- _temp_based_off (temperature mode) ------------------------------
 
-    @pytest.mark.asyncio
     async def test_temp_based_off_defers_while_printing_even_if_cool(self, manager):
         """Nozzle can dip below threshold during a reprint's PREPARE/heat phase;
         the guard must defer rather than cut power on the loaded print."""
@@ -980,7 +961,6 @@ class TestActivePrintGuard:
 
             mock_get_svc.assert_not_called()  # never turned off despite temp < threshold
 
-    @pytest.mark.asyncio
     async def test_temp_based_off_powers_off_when_cool_and_idle(self, manager):
         """Cool nozzle + idle printer → turn off using the plug's threshold."""
         mock_service = AsyncMock()
@@ -1000,7 +980,6 @@ class TestActivePrintGuard:
 
     # ---- schedule_off_after_queue_job (uses plug settings, not hardcoded 50/600)
 
-    @pytest.mark.asyncio
     async def test_queue_off_uses_time_mode_regardless_of_global_auto_off(self, manager, mock_plug):
         """Queue 'auto off after this job' is a per-job override — it schedules
         even when the plug's global auto_off is disabled, and honours the plug's
@@ -1018,7 +997,6 @@ class TestActivePrintGuard:
             mock_delayed.assert_called_once_with(mock_plug, 1, 8 * 60)  # plug's minutes, not hardcoded
             mock_temp.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_queue_off_uses_configured_temp_threshold(self, manager, mock_plug):
         """Temperature mode passes the plug's off_temp_threshold, not a hardcoded 50."""
         mock_plug.off_delay_mode = "temperature"
@@ -1033,7 +1011,6 @@ class TestActivePrintGuard:
             mock_temp.assert_called_once_with(mock_plug, 1, 65)
             mock_delayed.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_queue_off_skips_disabled_and_ha_script_plugs(self, manager, mock_plug):
         """Disabled plugs and HA-script entities are never scheduled."""
         disabled = MagicMock(id=2, name="disabled", enabled=False, plug_type="tasmota", ha_entity_id=None)
@@ -1050,7 +1027,6 @@ class TestActivePrintGuard:
 
     # ---- on_print_start cancellation gap ---------------------------------
 
-    @pytest.mark.asyncio
     async def test_reprint_cancels_pending_off_even_when_auto_on_disabled(self, manager, mock_plug):
         """A reprint must abort a scheduled auto-off regardless of auto_on (#1890).
 
@@ -1083,10 +1059,6 @@ class TestAccessoryPlugDoesNotMarkPrinterOffline:
     """
 
     @pytest.fixture
-    def manager(self):
-        return SmartPlugManager()
-
-    @pytest.fixture
     def accessory_plug(self):
         plug = MagicMock()
         plug.id = 1
@@ -1105,7 +1077,6 @@ class TestAccessoryPlugDoesNotMarkPrinterOffline:
         plug.controls_printer_power = False
         return plug
 
-    @pytest.mark.asyncio
     async def test_delayed_off_skips_offline_mark_for_accessory(self, manager):
         mock_service = AsyncMock()
         mock_service.turn_off = AsyncMock(return_value=True)
@@ -1123,7 +1094,6 @@ class TestAccessoryPlugDoesNotMarkPrinterOffline:
             mock_service.turn_off.assert_awaited_once()  # the plug still switches off
             mock_pm.mark_printer_offline.assert_not_called()  # but the printer is untouched
 
-    @pytest.mark.asyncio
     async def test_temp_based_off_skips_offline_mark_for_accessory(self, manager):
         mock_service = AsyncMock()
         mock_service.turn_off = AsyncMock(return_value=True)
@@ -1151,7 +1121,6 @@ class TestAccessoryPlugDoesNotMarkPrinterOffline:
             mock_service.turn_off.assert_awaited_once()
             mock_pm.mark_printer_offline.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_schedulers_forward_the_flag(self, manager, accessory_plug):
         """The flag lives on the plug row; both schedulers must pass it into the
         detached task, which only receives primitives."""
@@ -1166,7 +1135,6 @@ class TestAccessoryPlugDoesNotMarkPrinterOffline:
             assert mock_delayed.call_args.kwargs["controls_printer_power"] is False
             assert mock_temp.call_args.kwargs["controls_printer_power"] is False
 
-    @pytest.mark.asyncio
     async def test_scheduled_off_skips_offline_mark_for_accessory(self, manager, accessory_plug):
         """The time-of-day schedule path has its own turn-off + offline mark."""
         accessory_plug.schedule_enabled = True
@@ -1197,7 +1165,6 @@ class TestAccessoryPlugDoesNotMarkPrinterOffline:
             mock_tasmota.turn_off.assert_awaited_once_with(accessory_plug)
             mock_pm.mark_printer_offline.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_scheduled_off_still_marks_offline_for_power_plug(self, manager, accessory_plug):
         """Default (a plug that really feeds the printer) keeps the old behaviour."""
         accessory_plug.controls_printer_power = True
@@ -1237,10 +1204,6 @@ class TestTemperatureSource:
     print off (and before the bed-cooled notification could fire).
     """
 
-    @pytest.fixture
-    def manager(self):
-        return SmartPlugManager()
-
     # ---- _cooled_down ------------------------------------------------------
 
     @pytest.mark.parametrize(
@@ -1278,7 +1241,6 @@ class TestTemperatureSource:
 
     # ---- _temp_based_off ---------------------------------------------------
 
-    @pytest.mark.asyncio
     async def test_bed_source_keeps_power_on_while_bed_is_hot(self, manager):
         """The issue's case: the nozzle is cold, the bed still above its threshold."""
         with (
@@ -1297,7 +1259,6 @@ class TestTemperatureSource:
 
             mock_get_svc.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_bed_source_powers_off_once_bed_is_cool(self, manager):
         mock_service = AsyncMock()
         mock_service.turn_off = AsyncMock(return_value=True)
@@ -1316,7 +1277,6 @@ class TestTemperatureSource:
 
             mock_service.turn_off.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_default_source_still_ignores_the_bed(self, manager):
         """Callers that don't pass a source keep the pre-#3464 nozzle-only behaviour."""
         mock_service = AsyncMock()
@@ -1336,7 +1296,6 @@ class TestTemperatureSource:
 
     # ---- _schedule_temp_based_off -----------------------------------------
 
-    @pytest.mark.asyncio
     async def test_scheduler_forwards_source_and_bed_threshold(self, manager):
         """The detached task only receives primitives, so the plug's choice must be passed in."""
         plug = MagicMock()

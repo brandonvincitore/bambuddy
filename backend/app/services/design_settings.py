@@ -70,10 +70,8 @@ class DesignOverride(NamedTuple):
 # list would rot on every slicer release.
 _PRINTER_COUPLED_EXACT: frozenset[str] = frozenset(
     {
-        "default_acceleration",
         "independent_support_layer_height",
         "precise_z_height",
-        "travel_acceleration",
         "enable_wrapping_detection",
     }
 )
@@ -91,7 +89,6 @@ _PRINTER_COUPLED_SUBSTRINGS: tuple[str, ...] = (
     "acceleration",
     "_accel",
     "jerk",
-    "fan_speed",
     "_temperature",
     "temperature_",
 )
@@ -144,14 +141,17 @@ def extract_design_process_overrides(zip_bytes: bytes) -> list[DesignOverride]:
     exports that predate the field. Callers treat empty as "nothing to offer",
     which is the pre-feature behaviour.
     """
+    return overrides_from_config(read_project_settings(zip_bytes))
+
+
+def read_project_settings(zip_bytes: bytes) -> Any:
     try:
         with zipfile.ZipFile(BytesIO(zip_bytes), "r") as zf:
             if _PROJECT_SETTINGS not in zf.namelist():
-                return []
-            config = json.loads(zf.read(_PROJECT_SETTINGS).decode("utf-8"))
+                return None
+            return json.loads(zf.read(_PROJECT_SETTINGS).decode("utf-8"))
     except (zipfile.BadZipFile, json.JSONDecodeError, UnicodeDecodeError, OSError, KeyError):
-        return []
-    return overrides_from_config(config)
+        return None
 
 
 def overrides_from_config(config: Any) -> list[DesignOverride]:

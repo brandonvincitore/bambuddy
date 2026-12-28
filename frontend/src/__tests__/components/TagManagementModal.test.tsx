@@ -112,7 +112,6 @@ describe('TagManagementModal', () => {
 
       await waitFor(() => {
         const tagElements = screen.getAllByText(/functional|calibration|test|art/);
-        // First should be functional (count 5)
         expect(tagElements[0]).toHaveTextContent('functional');
       });
     });
@@ -130,7 +129,6 @@ describe('TagManagementModal', () => {
 
       await waitFor(() => {
         const tagElements = screen.getAllByText(/functional|calibration|test|art/);
-        // First should be 'art' alphabetically
         expect(tagElements[0]).toHaveTextContent('art');
       });
     });
@@ -145,12 +143,10 @@ describe('TagManagementModal', () => {
         expect(screen.getByText('functional')).toBeInTheDocument();
       });
 
-      // Find the tag row and click its edit button
       const tagRow = screen.getByText('functional').closest('div');
       const editButton = within(tagRow!).getByTitle('Rename tag');
       await user.click(editButton);
 
-      // Should show input with current value
       await waitFor(() => {
         expect(screen.getByDisplayValue('functional')).toBeInTheDocument();
       });
@@ -236,7 +232,6 @@ describe('TagManagementModal', () => {
         expect(screen.getByText(/Delete "functional"/i)).toBeInTheDocument();
       });
 
-      // Find the confirmation row and click the cancel (X) button within it
       const confirmationText = screen.getByText(/Delete "functional"/i);
       const confirmationRow = confirmationText.closest('div');
       // The X button is the last button in the confirmation row
@@ -245,7 +240,6 @@ describe('TagManagementModal', () => {
       await user.click(cancelButton);
 
       await waitFor(() => {
-        // Should return to normal display - the tag name should be visible again
         expect(screen.getByText('functional')).toBeInTheDocument();
       });
     });

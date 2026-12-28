@@ -13,7 +13,6 @@ pairs, stored as JSON next to this module:
 Each file is ``{"project_settings": {...}, "model_settings": "<xml>"}``.
 """
 
-import copy
 import io
 import json
 import re
@@ -58,7 +57,7 @@ def load_config(name: str) -> dict:
 
     A fresh copy on every call, so tests may mutate it.
     """
-    return copy.deepcopy(_load(name)["project_settings"])
+    return _load(name)["project_settings"]
 
 
 def _model_settings(name: str, plates: int) -> str:

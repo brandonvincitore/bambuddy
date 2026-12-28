@@ -40,6 +40,7 @@ from backend.app.models.filament_profile_default import FilamentProfileDefault
 from backend.app.models.location import Location
 from backend.app.models.printer import Printer
 from backend.app.models.settings import Settings
+from backend.app.models.shopping_list import ShoppingListItem
 from backend.app.models.spool import Spool
 from backend.app.models.spool_assignment import SpoolAssignment
 from backend.app.models.spool_catalog import SpoolCatalogEntry
@@ -170,7 +171,6 @@ async def load_preset_lookup_user(db: AsyncSession, user_id: int | None) -> User
 # Content-Length can't stream past the cap into memory before we notice.
 _CSV_UPLOAD_CHUNK_BYTES = 64 * 1024
 
-# FilamentColors.xyz API
 FILAMENT_COLORS_API = "https://filamentcolors.xyz/api"
 
 
@@ -577,24 +577,8 @@ class ColorEntryCreate(BaseModel):
         return normalize_effect_type(v)
 
 
-class ColorEntryUpdate(IgnoresNullForRequiredColumns):
+class ColorEntryUpdate(IgnoresNullForRequiredColumns, ColorEntryCreate):
     __orm_table__ = "color_catalog"
-    manufacturer: str
-    color_name: str
-    hex_color: str = Field(..., pattern=_HEX_COLOR_PATTERN)
-    material: str | None = None
-    extra_colors: str | None = None
-    effect_type: str | None = None
-
-    @field_validator("extra_colors")
-    @classmethod
-    def _validate_extra_colors(cls, v: str | None) -> str | None:
-        return normalize_extra_colors(v)
-
-    @field_validator("effect_type")
-    @classmethod
-    def _validate_effect_type(cls, v: str | None) -> str | None:
-        return normalize_effect_type(v)
 
 
 class ColorLookupResult(BaseModel):
@@ -669,6 +653,19 @@ async def delete_catalog_entry(
     return {"status": "deleted"}
 
 
+async def _bulk_delete_catalog_rows(
+    db: AsyncSession, model: type[SpoolCatalogEntry] | type[ColorCatalogEntry], ids: list[int]
+) -> dict[str, int]:
+    if not ids:
+        return {"deleted": 0}
+    result = await db.execute(select(model).where(model.id.in_(ids)))
+    rows = result.scalars().all()
+    for row in rows:
+        await db.delete(row)
+    await db.commit()
+    return {"deleted": len(rows)}
+
+
 @router.post("/catalog/bulk-delete")
 async def bulk_delete_catalog_entries(
     data: BulkDeleteIdsRequest,
@@ -676,14 +673,7 @@ async def bulk_delete_catalog_entries(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ):
     """Delete multiple spool catalog entries by ID."""
-    if not data.ids:
-        return {"deleted": 0}
-    result = await db.execute(select(SpoolCatalogEntry).where(SpoolCatalogEntry.id.in_(data.ids)))
-    rows = result.scalars().all()
-    for row in rows:
-        await db.delete(row)
-    await db.commit()
-    return {"deleted": len(rows)}
+    return await _bulk_delete_catalog_rows(db, SpoolCatalogEntry, data.ids)
 
 
 @router.post("/catalog/reset")
@@ -692,12 +682,9 @@ async def reset_spool_catalog(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ):
     """Reset spool catalog to defaults."""
-    await db.execute(select(SpoolCatalogEntry))  # ensure table loaded
-    # Delete all
     result = await db.execute(select(SpoolCatalogEntry))
     for row in result.scalars().all():
         await db.delete(row)
-    # Re-seed defaults
     for name, weight in DEFAULT_SPOOL_CATALOG:
         db.add(SpoolCatalogEntry(name=name, weight=weight, is_default=True))
     await db.commit()
@@ -1101,6 +1088,10 @@ async def get_color_catalog(
     return list(result.scalars().all())
 
 
+def _color_priority(normalized_brand: str, is_default: bool) -> int:
+    return (2 if normalized_brand == "bambu lab" else 0) + int(bool(is_default))
+
+
 @router.get("/colors/map")
 async def get_color_name_map(
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -1169,11 +1160,7 @@ async def get_color_name_map(
         brand = (manufacturer or "").strip().lower()
         if brand == "bambu lab":
             bambu.append({"hex": key, "name": color_name, "material": (material or "").strip()})
-        priority = 0
-        if brand == "bambu lab":
-            priority += 2
-        if is_default:
-            priority += 1
+        priority = _color_priority(brand, is_default)
         existing = mapping.get(key)
         if existing is None or priority > existing[1]:
             mapping[key] = (color_name, priority, brand)
@@ -1273,14 +1260,7 @@ async def bulk_delete_color_entries(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ):
     """Delete multiple color catalog entries by ID."""
-    if not data.ids:
-        return {"deleted": 0}
-    result = await db.execute(select(ColorCatalogEntry).where(ColorCatalogEntry.id.in_(data.ids)))
-    rows = result.scalars().all()
-    for row in rows:
-        await db.delete(row)
-    await db.commit()
-    return {"deleted": len(rows)}
+    return await _bulk_delete_catalog_rows(db, ColorCatalogEntry, data.ids)
 
 
 @router.post("/colors/reset")
@@ -1384,11 +1364,7 @@ async def get_color_by_material(
     best_name: str | None = None
     best_priority = -1
     for name, mfg, _mat, is_default in candidates:
-        priority = 0
-        if mfg and mfg.strip().lower() == "bambu lab":
-            priority += 2
-        if is_default:
-            priority += 1
+        priority = _color_priority((mfg or "").strip().lower(), is_default)
         if priority > best_priority:
             best_name = name
             best_priority = priority
@@ -1467,7 +1443,6 @@ async def sync_from_filamentcolors(
                             if not hex_color_val.startswith("#"):
                                 hex_color_val = f"#{hex_color_val}"
 
-                            # Check if entry already exists
                             existing = await db.execute(
                                 select(ColorCatalogEntry)
                                 .where(
@@ -1865,22 +1840,17 @@ async def bulk_create_spools(
     return list(result.scalars().all())
 
 
-@router.patch("/spools/{spool_id}", response_model=SpoolResponse)
-async def update_spool(
-    spool_id: int,
-    spool_data: SpoolUpdate,
-    db: AsyncSession = Depends(get_db, scope="function"),
-    _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
-):
-    """Update a spool."""
+async def _get_spool_or_404(db: AsyncSession, spool_id: int) -> Spool:
     result = await db.execute(select(Spool).where(Spool.id == spool_id))
     spool = result.scalar_one_or_none()
     if not spool:
         raise HTTPException(404, "Spool not found")
+    return spool
 
-    update_data = spool_data.model_dump(exclude_unset=True)
+
+async def _prepare_spool_update(db: AsyncSession, update_data: dict[str, Any], fields_set: set[str]) -> dict[str, Any]:
     try:
-        update_data = await prepare_internal_spool_payload(db, update_data, set(spool_data.model_fields_set))
+        update_data = await prepare_internal_spool_payload(db, update_data, fields_set)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     # Auto-lock weight when user explicitly sets weight_used
@@ -1891,6 +1861,21 @@ async def update_spool(
     if "last_dried_at" in update_data:
         update_data["last_dried_temp"] = None
         update_data["last_dried_hours"] = None
+    return update_data
+
+
+@router.patch("/spools/{spool_id}", response_model=SpoolResponse)
+async def update_spool(
+    spool_id: int,
+    spool_data: SpoolUpdate,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
+):
+    """Update a spool."""
+    spool = await _get_spool_or_404(db, spool_id)
+
+    update_data = spool_data.model_dump(exclude_unset=True)
+    update_data = await _prepare_spool_update(db, update_data, set(spool_data.model_fields_set))
 
     for field, value in update_data.items():
         setattr(spool, field, value)
@@ -1908,10 +1893,7 @@ async def delete_spool(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ):
     """Hard delete a spool."""
-    result = await db.execute(select(Spool).where(Spool.id == spool_id))
-    spool = result.scalar_one_or_none()
-    if not spool:
-        raise HTTPException(404, "Spool not found")
+    spool = await _get_spool_or_404(db, spool_id)
 
     freed = await _release_slots(db, [spool.id])
     await db.delete(spool)
@@ -1955,10 +1937,7 @@ async def archive_spool(
 ):
     """Soft-delete a spool by setting archived_at."""
 
-    result = await db.execute(select(Spool).where(Spool.id == spool_id))
-    spool = result.scalar_one_or_none()
-    if not spool:
-        raise HTTPException(404, "Spool not found")
+    spool = await _get_spool_or_404(db, spool_id)
 
     spool.archived_at = datetime.now(timezone.utc)
     freed = await _release_slots(db, [spool.id])
@@ -1976,10 +1955,7 @@ async def restore_spool(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ):
     """Restore an archived spool."""
-    result = await db.execute(select(Spool).where(Spool.id == spool_id))
-    spool = result.scalar_one_or_none()
-    if not spool:
-        raise HTTPException(404, "Spool not found")
+    spool = await _get_spool_or_404(db, spool_id)
 
     spool.archived_at = None
     await db.commit()
@@ -2008,10 +1984,7 @@ async def reset_spool_consumed_counter(
     the endpoint actually does — reset the "Total Consumed" counter
     widget, not the lifetime weight_used field.
     """
-    result = await db.execute(select(Spool).where(Spool.id == spool_id))
-    spool = result.scalar_one_or_none()
-    if not spool:
-        raise HTTPException(404, "Spool not found")
+    spool = await _get_spool_or_404(db, spool_id)
 
     spool.weight_used_baseline = spool.weight_used or 0
     await db.commit()
@@ -2074,19 +2047,7 @@ async def bulk_update_spools(
     fields_set = set(payload.update.model_fields_set)
     if not update_data:
         raise HTTPException(status_code=400, detail="update must include at least one field")
-    try:
-        prepared = await prepare_internal_spool_payload(db, update_data, fields_set)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    # Auto-lock weight when the user explicitly sets weight_used — mirrors the
-    # per-spool PATCH behaviour so bulk edits don't desync the lock state.
-    if "weight_used" in prepared and "weight_locked" not in prepared:
-        prepared["weight_locked"] = True
-    # Same rule as the per-spool PATCH: a hand-set drying date drops the
-    # temperature and hours of the AMS cycle it replaces (#2863).
-    if "last_dried_at" in prepared:
-        prepared["last_dried_temp"] = None
-        prepared["last_dried_hours"] = None
+    prepared = await _prepare_spool_update(db, update_data, fields_set)
 
     result = await db.execute(select(Spool).where(Spool.id.in_(payload.ids)))
     spools = {s.id: s for s in result.scalars().all()}
@@ -2206,18 +2167,13 @@ async def replace_k_profiles(
     profiles of printers it cannot see -- which its form never showed, a new
     spool's from its product's profile default (#1326) among them -- stay.
     """
-    # Verify spool exists
-    result = await db.execute(select(Spool).where(Spool.id == spool_id))
-    if not result.scalar_one_or_none():
-        raise HTTPException(404, "Spool not found")
+    await _get_spool_or_404(db, spool_id)
 
-    # Delete existing
     existing = await db.execute(select(SpoolKProfile).where(SpoolKProfile.spool_id == spool_id))
     for old in existing.scalars().all():
         if printer_scope.allows(old.printer_id):
             await db.delete(old)
 
-    # Create new
     new_profiles = []
     for p in profiles:
         if not printer_scope.allows(p.printer_id):
@@ -2230,6 +2186,19 @@ async def replace_k_profiles(
     for kp in new_profiles:
         await db.refresh(kp)
     return new_profiles
+
+
+async def _validate_spool_supplier_links(db: AsyncSession, links: list[SpoolSupplierLinkInput]) -> None:
+    supplier_ids = [link.supplier_id for link in links]
+    if len(set(supplier_ids)) != len(supplier_ids):
+        raise HTTPException(400, "Duplicate supplier in assignment list")
+    if sum(1 for link in links if link.is_purchase_source) > 1:
+        raise HTTPException(400, "Only one assignment can be the purchase source")
+    if supplier_ids:
+        found = await db.execute(select(Supplier.id).where(Supplier.id.in_(supplier_ids)))
+        missing = set(supplier_ids) - {row[0] for row in found.all()}
+        if missing:
+            raise HTTPException(404, f"Supplier(s) not found: {sorted(missing)}")
 
 
 @router.put("/spools/{spool_id}/suppliers", response_model=list[SpoolSupplierResponse])
@@ -2245,20 +2214,9 @@ async def replace_spool_suppliers(
     may be the purchase source — the record of where this concrete spool was
     actually bought; the rest read as alternative sources.
     """
-    result = await db.execute(select(Spool).where(Spool.id == spool_id))
-    if not result.scalar_one_or_none():
-        raise HTTPException(404, "Spool not found")
+    await _get_spool_or_404(db, spool_id)
 
-    supplier_ids = [link.supplier_id for link in links]
-    if len(set(supplier_ids)) != len(supplier_ids):
-        raise HTTPException(400, "Duplicate supplier in assignment list")
-    if sum(1 for link in links if link.is_purchase_source) > 1:
-        raise HTTPException(400, "Only one assignment can be the purchase source")
-    if supplier_ids:
-        found = await db.execute(select(Supplier.id).where(Supplier.id.in_(supplier_ids)))
-        missing = set(supplier_ids) - {row[0] for row in found.all()}
-        if missing:
-            raise HTTPException(404, f"Supplier(s) not found: {sorted(missing)}")
+    await _validate_spool_supplier_links(db, links)
 
     existing = await db.execute(select(SpoolSupplier).where(SpoolSupplier.spool_id == spool_id))
     for old in existing.scalars().all():
@@ -2298,6 +2256,18 @@ async def list_filament_presets(
     return list(result.scalars().all())
 
 
+def _validate_unique_filament_presets(presets: list[SpoolFilamentPresetBase]) -> None:
+    seen: set[tuple[str, str]] = set()
+    for p in presets:
+        key = (p.printer_model, p.nozzle_diameter)
+        if key in seen:
+            raise HTTPException(
+                422,
+                f"Duplicate override for model {p.printer_model!r} nozzle {p.nozzle_diameter or 'any'!r}",
+            )
+        seen.add(key)
+
+
 @router.put("/spools/{spool_id}/filament-presets", response_model=list[SpoolFilamentPresetResponse])
 async def replace_filament_presets(
     spool_id: int,
@@ -2311,23 +2281,13 @@ async def replace_filament_presets(
     spool form always holds the complete set, and an empty list is how the
     user clears every override back to the spool's own preset.
     """
-    result = await db.execute(select(Spool).where(Spool.id == spool_id))
-    if not result.scalar_one_or_none():
-        raise HTTPException(404, "Spool not found")
+    await _get_spool_or_404(db, spool_id)
 
     # (model, diameter) is UNIQUE, so a payload that names one twice would
     # fail on flush with an IntegrityError the client cannot act on. Reject it
     # by name instead -- and reject it BEFORE deleting the existing rows, so a
     # bad request cannot wipe overrides it then fails to replace.
-    seen: set[tuple[str, str]] = set()
-    for p in presets:
-        key = (p.printer_model, p.nozzle_diameter)
-        if key in seen:
-            raise HTTPException(
-                422,
-                f"Duplicate override for model {p.printer_model!r} nozzle {p.nozzle_diameter or 'any'!r}",
-            )
-        seen.add(key)
+    _validate_unique_filament_presets(presets)
 
     existing = await db.execute(select(SpoolFilamentPreset).where(SpoolFilamentPreset.spool_id == spool_id))
     for old in existing.scalars().all():
@@ -2440,14 +2400,7 @@ async def save_profile_default(
     them are ignored.
     """
     # Duplicates rejected by name, before anything is written.
-    seen_presets: set[tuple[str, str]] = set()
-    for p in data.presets:
-        key = (p.printer_model, p.nozzle_diameter)
-        if key in seen_presets:
-            raise HTTPException(
-                422, f"Duplicate override for model {p.printer_model!r} nozzle {p.nozzle_diameter or 'any'!r}"
-            )
-        seen_presets.add(key)
+    _validate_unique_filament_presets(data.presets)
     seen_hotends: set[tuple[int, int, str]] = set()
     for k in data.k_profiles:
         key = profile_defaults.hotend_key(k.printer_id, k.extruder, k.nozzle_diameter)
@@ -2567,7 +2520,6 @@ async def list_assignments(
                     except (ValueError, TypeError):
                         continue
 
-    # Fetch all relevant AMS labels keyed by serial number
     all_serials = set(serial_map.values())
     # Also include the synthetic position keys: a label saved before the unit
     # reported its serial (the AMS Lite before #3348) is still under one, and
@@ -2581,7 +2533,6 @@ async def list_assignments(
         for lbl in lbl_result.scalars().all():
             label_by_serial[lbl.ams_serial_number] = lbl.label
 
-    # Build response objects, attaching ams_label where available
     responses: list[SpoolAssignmentResponse] = []
     for a in assignments:
         resp = SpoolAssignmentResponse.model_validate(a)
@@ -2993,10 +2944,7 @@ async def get_spool_usage_history(
     """Get usage history for a specific spool."""
     from backend.app.models.spool_usage_history import SpoolUsageHistory
 
-    # Verify spool exists
-    spool_result = await db.execute(select(Spool).where(Spool.id == spool_id))
-    if not spool_result.scalar_one_or_none():
-        raise HTTPException(404, "Spool not found")
+    await _get_spool_or_404(db, spool_id)
 
     result = await db.execute(
         select(SpoolUsageHistory)
@@ -3498,55 +3446,7 @@ class ShoppingListItemStatusUpdate(BaseModel):
     status: str  # pending | purchased | received
 
 
-@router.get("/shopping-list", response_model=list[ShoppingListItemResponse])
-async def get_shopping_list(
-    db: AsyncSession = Depends(get_db, scope="function"),
-    _: User | None = RequireAnyPermissionIfAuthEnabled(Permission.INVENTORY_READ, Permission.INVENTORY_FORECAST_READ),
-):
-    """Get the filament shopping list."""
-    from backend.app.models.shopping_list import ShoppingListItem
-
-    result = await db.execute(select(ShoppingListItem).order_by(ShoppingListItem.added_at.desc()))
-    items = result.scalars().all()
-    return [
-        ShoppingListItemResponse(
-            id=i.id,
-            material=i.material,
-            subtype=i.subtype,
-            brand=i.brand,
-            color_name=i.color_name,
-            quantity_spools=i.quantity_spools,
-            note=i.note,
-            status=i.status or "pending",
-            purchased_at=i.purchased_at.isoformat() if i.purchased_at else None,
-            added_at=i.added_at.isoformat() if i.added_at else "",
-        )
-        for i in items
-    ]
-
-
-@router.post("/shopping-list", response_model=ShoppingListItemResponse)
-async def add_to_shopping_list(
-    data: ShoppingListItemCreate,
-    db: AsyncSession = Depends(get_db, scope="function"),
-    _: User | None = RequireAnyPermissionIfAuthEnabled(
-        Permission.INVENTORY_FORECAST_WRITE, Permission.INVENTORY_UPDATE
-    ),
-):
-    """Add a filament SKU to the shopping list."""
-    from backend.app.models.shopping_list import ShoppingListItem
-
-    item = ShoppingListItem(
-        material=data.material,
-        subtype=data.subtype,
-        brand=data.brand,
-        color_name=data.color_name,
-        quantity_spools=data.quantity_spools,
-        note=data.note,
-    )
-    db.add(item)
-    await db.commit()
-    await db.refresh(item)
+def _shopping_list_response(item: ShoppingListItem) -> ShoppingListItemResponse:
     return ShoppingListItemResponse(
         id=item.id,
         material=item.material,
@@ -3561,6 +3461,40 @@ async def add_to_shopping_list(
     )
 
 
+@router.get("/shopping-list", response_model=list[ShoppingListItemResponse])
+async def get_shopping_list(
+    db: AsyncSession = Depends(get_db, scope="function"),
+    _: User | None = RequireAnyPermissionIfAuthEnabled(Permission.INVENTORY_READ, Permission.INVENTORY_FORECAST_READ),
+):
+    """Get the filament shopping list."""
+    result = await db.execute(select(ShoppingListItem).order_by(ShoppingListItem.added_at.desc()))
+    items = result.scalars().all()
+    return [_shopping_list_response(item) for item in items]
+
+
+@router.post("/shopping-list", response_model=ShoppingListItemResponse)
+async def add_to_shopping_list(
+    data: ShoppingListItemCreate,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    _: User | None = RequireAnyPermissionIfAuthEnabled(
+        Permission.INVENTORY_FORECAST_WRITE, Permission.INVENTORY_UPDATE
+    ),
+):
+    """Add a filament SKU to the shopping list."""
+    item = ShoppingListItem(
+        material=data.material,
+        subtype=data.subtype,
+        brand=data.brand,
+        color_name=data.color_name,
+        quantity_spools=data.quantity_spools,
+        note=data.note,
+    )
+    db.add(item)
+    await db.commit()
+    await db.refresh(item)
+    return _shopping_list_response(item)
+
+
 @router.patch("/shopping-list/{item_id}/status", response_model=ShoppingListItemResponse)
 async def update_shopping_list_status(
     item_id: int,
@@ -3571,8 +3505,6 @@ async def update_shopping_list_status(
     ),
 ):
     """Update the purchase status of a shopping list item."""
-
-    from backend.app.models.shopping_list import ShoppingListItem
 
     if data.status not in ("pending", "purchased", "received"):
         raise HTTPException(400, "Invalid status")
@@ -3590,18 +3522,7 @@ async def update_shopping_list_status(
 
     await db.commit()
     await db.refresh(item)
-    return ShoppingListItemResponse(
-        id=item.id,
-        material=item.material,
-        subtype=item.subtype,
-        brand=item.brand,
-        color_name=item.color_name,
-        quantity_spools=item.quantity_spools,
-        note=item.note,
-        status=item.status or "pending",
-        purchased_at=item.purchased_at.isoformat() if item.purchased_at else None,
-        added_at=item.added_at.isoformat() if item.added_at else "",
-    )
+    return _shopping_list_response(item)
 
 
 @router.delete("/shopping-list/{item_id}")
@@ -3613,8 +3534,6 @@ async def remove_from_shopping_list(
     ),
 ):
     """Remove a single item from the shopping list."""
-    from backend.app.models.shopping_list import ShoppingListItem
-
     result = await db.execute(select(ShoppingListItem).where(ShoppingListItem.id == item_id))
     item = result.scalar_one_or_none()
     if not item:
@@ -3632,8 +3551,6 @@ async def clear_shopping_list(
     ),
 ):
     """Clear all items from the shopping list."""
-    from backend.app.models.shopping_list import ShoppingListItem
-
     result = await db.execute(delete(ShoppingListItem).returning(ShoppingListItem.id))
     deleted = len(result.fetchall())
     await db.commit()

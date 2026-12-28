@@ -100,7 +100,6 @@ class TestUploadingContext:
             pass
 
 
-@pytest.mark.asyncio
 async def test_the_queue_marks_its_upload(dispatch_case):
     """The queue's upload runs inside the uploading window of its printer."""
     from backend.app.models.print_queue import PrintQueueItem
@@ -128,7 +127,6 @@ async def test_the_queue_marks_its_upload(dispatch_case):
     assert client._uploads_in_flight == 0
 
 
-@pytest.mark.asyncio
 async def test_the_firmware_upload_marks_its_upload():
     """The firmware update's upload is quiet for the printer the same way."""
     import inspect

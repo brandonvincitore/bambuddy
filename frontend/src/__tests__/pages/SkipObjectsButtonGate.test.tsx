@@ -9,7 +9,7 @@
  * exactly 1 is the real nothing-to-skip case.
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { render } from '../utils';
@@ -64,10 +64,6 @@ function serveStatus(status: Record<string, unknown>) {
 const skipButton = () => screen.findByRole('button', { name: /skip objects/i });
 
 describe('skip objects button gate', () => {
-  beforeEach(() => {
-    localStorage.removeItem('printerCardSize');
-  });
-
   it('stays enabled while printing when the object list is not loaded', async () => {
     serveStatus({ ...printing, printable_objects_count: 0 });
 

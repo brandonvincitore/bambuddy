@@ -13,7 +13,6 @@ import subprocess
 import sys
 import textwrap
 import threading
-from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -160,14 +159,9 @@ class TestTheStreamReadsRunToTheEnd:
     async def test_the_stream_re_check(self):
         session = _Session()
 
-        @asynccontextmanager
-        async def factory():
-            async with session:
-                yield session
-
         result = None
         with (
-            patch.object(auth, "async_session", factory),
+            patch.object(auth, "async_session", lambda: session),
             patch.object(auth, "is_auth_enabled", AsyncMock(return_value=False)),
             anyio.CancelScope() as viewer_left,
         ):

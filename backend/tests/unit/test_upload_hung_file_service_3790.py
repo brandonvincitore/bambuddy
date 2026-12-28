@@ -81,7 +81,6 @@ async def _upload(tmp_path, **kwargs):
     )
 
 
-@pytest.mark.asyncio
 class TestTheRetryLoop:
     async def test_a_hung_handshake_ends_the_round_after_one_attempt(self, hung_printer, tmp_path, caplog):
         with caplog.at_level(logging.WARNING, logger="backend.app.services.bambu_ftp"):
@@ -126,7 +125,6 @@ def _hung_upload(ip: str):
 
 
 class TestTheQueue:
-    @pytest.mark.asyncio
     async def test_a_round_against_a_hung_printer_is_one_attempt(self, farm):
         await farm.add_item(printer_id=farm.ids.refusing)
         upload = _hung_upload(REFUSING_IP)
@@ -143,7 +141,6 @@ class TestTheQueue:
         assert upload.calls == [REFUSING_IP]
         assert farm.ids.refusing in scheduler._upload_backoff
 
-    @pytest.mark.asyncio
     async def test_after_a_reconnect_a_storage_refusal_gets_the_first_wait(self, farm):
         """The reporter's power cycle: 148 refusals, then a 553 while the USB
         drive mounted, which was given the full hour."""

@@ -329,10 +329,9 @@ async def _fetch_local_presets(db: AsyncSession) -> dict[str, list[UnifiedPreset
     result = await db.execute(select(LocalPreset).order_by(LocalPreset.name))
     presets = result.scalars().all()
     slots = _empty_slots()
-    type_to_slot = {"filament": "filament", "printer": "printer", "process": "process"}
     for p in presets:
-        slot = type_to_slot.get(p.preset_type)
-        if slot is None:
+        slot = p.preset_type
+        if slot not in slots:
             continue
         preset = UnifiedPreset(id=str(p.id), name=p.name, source="local")
         if slot == "filament":
@@ -567,7 +566,6 @@ def _enrich_cloud_metadata(
             if p.filament_type or p.filament_colour:
                 metadata_by_name[p.name] = (p.filament_type, p.filament_colour)
 
-    # Backfill Bambu Cloud entries that don't have their own metadata.
     for p in cloud["filament"]:
         if (p.filament_type is None or p.filament_colour is None) and p.name in metadata_by_name:
             t, c = metadata_by_name[p.name]

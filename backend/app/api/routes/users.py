@@ -4,10 +4,11 @@ from typing import Annotated
 import jwt as _jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.security import HTTPAuthorizationCredentials
-from sqlalchemy import delete, func, select, update as sql_update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from backend.app.api.routes.auth import _user_to_response
 from backend.app.api.routes.settings import get_external_login_url
 from backend.app.core.auth import (
     ALGORITHM,
@@ -22,7 +23,7 @@ from backend.app.core.auth import (
     verify_password,
 )
 from backend.app.core.database import get_db
-from backend.app.core.filament_scope import filament_policies_for, resolve_user_filament_scope
+from backend.app.core.filament_scope import resolve_user_filament_scope
 from backend.app.core.permissions import Permission
 from backend.app.core.websocket import ws_manager
 from backend.app.models.api_key import APIKey
@@ -42,7 +43,6 @@ from backend.app.models.user_otp_code import UserOTPCode
 from backend.app.models.user_totp import UserTOTP
 from backend.app.schemas.auth import (
     ChangePasswordRequest,
-    GroupBrief,
     UserCreate,
     UserResponse,
     UserSlim,
@@ -63,21 +63,15 @@ from backend.app.utils.local_time import utcnow_naive
 router = APIRouter(prefix="/users", tags=["users"])
 
 
-def _user_to_response(user: User) -> UserResponse:
-    """Convert a User model to UserResponse schema."""
-    return UserResponse(
-        id=user.id,
-        username=user.username,
-        email=user.email,
-        role=user.role,
-        is_active=user.is_active,
-        is_admin=user.is_admin,
-        auth_source=getattr(user, "auth_source", "local"),
-        groups=[GroupBrief(id=g.id, name=g.name) for g in user.groups],
-        permissions=sorted(user.get_permissions()),
-        filament_policies=filament_policies_for(user),
-        created_at=user.created_at.isoformat(),
-    )
+async def _get_user_with_groups_or_404(db: AsyncSession, user_id: int) -> User:
+    result = await db.execute(select(User).where(User.id == user_id).options(selectinload(User.groups)))
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found",
+        )
+    return user
 
 
 @router.get("", response_model=list[UserResponse])
@@ -135,7 +129,6 @@ async def create_user(
 
     logger = logging.getLogger(__name__)
 
-    # Check if advanced auth is enabled
     result = await db.execute(select(Settings).where(Settings.key == "advanced_auth_enabled"))
     advanced_auth_setting = result.scalar_one_or_none()
     advanced_auth_enabled = advanced_auth_setting and advanced_auth_setting.value.lower() == "true"
@@ -148,14 +141,12 @@ async def create_user(
             detail="Username already exists",
         )
 
-    # Validate role
     if user_data.role not in ["admin", "user"]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Role must be 'admin' or 'user'",
         )
 
-    # Advanced auth validation
     if advanced_auth_enabled:
         if not user_data.email:
             raise HTTPException(
@@ -189,7 +180,6 @@ async def create_user(
         is_active=True,
     )
 
-    # Handle group assignments
     if user_data.group_ids:
         groups_result = await db.execute(select(Group).where(Group.id.in_(user_data.group_ids)))
         groups = groups_result.scalars().all()
@@ -213,7 +203,6 @@ async def create_user(
     await db.commit()
     await db.refresh(new_user)
 
-    # Send welcome email if advanced auth enabled
     if advanced_auth_enabled and new_user.email:
         try:
             smtp_settings = await get_smtp_settings(db)
@@ -265,13 +254,7 @@ async def get_user(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Get a user by ID. Read-only — gated on ``USERS_READ`` only."""
-    result = await db.execute(select(User).where(User.id == user_id).options(selectinload(User.groups)))
-    user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found",
-        )
+    user = await _get_user_with_groups_or_404(db, user_id)
 
     return _user_to_response(user)
 
@@ -300,13 +283,7 @@ async def update_user(
     """Update a user."""
     close_sockets = False
     deactivated_keys: list[int] = []
-    result = await db.execute(select(User).where(User.id == user_id).options(selectinload(User.groups)))
-    user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found",
-        )
+    user = await _get_user_with_groups_or_404(db, user_id)
 
     # The groups decide who is an admin, and role follows them (#3533). With
     # both sent, the groups win; role alone moves the user in or out of
@@ -461,7 +438,6 @@ async def get_user_items_count(
 ):
     """Get count of items created by this user. Read-only — gated on
     ``USERS_READ`` only."""
-    # Verify user exists
     result = await db.execute(select(User).where(User.id == user_id))
     if not result.scalar_one_or_none():
         raise HTTPException(
@@ -469,17 +445,14 @@ async def get_user_items_count(
             detail="User not found",
         )
 
-    # Count archives
     archives_result = await db.execute(select(func.count(PrintArchive.id)).where(PrintArchive.created_by_id == user_id))
     archives_count = archives_result.scalar() or 0
 
-    # Count queue items
     queue_result = await db.execute(
         select(func.count(PrintQueueItem.id)).where(PrintQueueItem.created_by_id == user_id)
     )
     queue_items_count = queue_result.scalar() or 0
 
-    # Count library files
     library_result = await db.execute(
         select(func.count(LibraryFile.id)).where(
             LibraryFile.created_by_id == user_id,
@@ -509,13 +482,7 @@ async def delete_user(
     this user will also be deleted. Otherwise, these items will become "ownerless"
     (created_by_id set to NULL by the foreign key constraint).
     """
-    result = await db.execute(select(User).where(User.id == user_id).options(selectinload(User.groups)))
-    user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found",
-        )
+    user = await _get_user_with_groups_or_404(db, user_id)
 
     # Prevent deleting the last admin
     if user.is_admin:
@@ -607,11 +574,11 @@ async def delete_user(
         )
         if running_items:
             await db.execute(
-                sql_update(PrintQueueItem).where(PrintQueueItem.id.in_(running_items)).values(created_by_id=None)
+                update(PrintQueueItem).where(PrintQueueItem.id.in_(running_items)).values(created_by_id=None)
             )
         if running_archives:
             await db.execute(
-                sql_update(PrintArchive)
+                update(PrintArchive)
                 .where(PrintArchive.id.in_(running_archives), PrintArchive.created_by_id == user_id)
                 .values(created_by_id=None)
             )
@@ -631,7 +598,7 @@ async def delete_user(
         # centre from being deleted, for good. Nothing is charged for those:
         # they go, as the admin chose. (A running print's was detached above.)
         await db.execute(
-            sql_update(BudgetReservation)
+            update(BudgetReservation)
             .where(
                 BudgetReservation.status == "active",
                 or_(
@@ -657,7 +624,6 @@ async def delete_user(
         # across different database backends, including SQLite without foreign key support).
         # PrintBatch carries the same created_by_id FK with ondelete=SET NULL — admin-deleted
         # users would otherwise leave dangling created_by_id on SQLite (#1295 review nit).
-        from sqlalchemy import update
 
         from backend.app.core.printer_scope import resolve_user_printer_scope
 
@@ -699,7 +665,7 @@ async def delete_user(
     # outlives them either way (ON DELETE SET NULL, which SQLite doesn't apply).
     # Every run of theirs, the one printing now too.
     await db.execute(
-        sql_update(PrintLogEntry)
+        update(PrintLogEntry)
         .where(PrintLogEntry.created_by_id == user_id)
         .values(created_by_id=None)
         .execution_options(include_open_runs=True)
@@ -738,11 +704,10 @@ async def delete_user(
 
     # Connected apps, same SQLite/FK pattern. A leftover consent row would
     # skip the consent screen for whoever is next given this user id.
-    from sqlalchemy import update as _update
 
     await db.execute(delete(ConnectedAppGrant).where(ConnectedAppGrant.user_id == user_id))
     await drop_pending_tokens(db, user.username)
-    await db.execute(_update(ConnectedApp).where(ConnectedApp.created_by_id == user_id).values(created_by_id=None))
+    await db.execute(update(ConnectedApp).where(ConnectedApp.created_by_id == user_id).values(created_by_id=None))
 
     # Email 2FA is a settings key named after the id, which no foreign key covers.
     await db.execute(delete(Settings).where(Settings.key == f"user_{user_id}_email_2fa_enabled"))
@@ -781,7 +746,6 @@ async def change_own_password(
             detail="Authentication required to change password",
         )
 
-    # Block password change for LDAP users
     if getattr(current_user, "auth_source", "local") == "ldap":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -816,7 +780,6 @@ async def change_own_password(
             detail="User not found",
         )
 
-    # Update password
     user.password_hash = get_password_hash(password_data.new_password)
     user.password_changed_at = datetime.now(timezone.utc)  # M-R7-B: invalidate all prior JWTs
     # The WebSocket and camera tokens too: reusable for an hour, they would

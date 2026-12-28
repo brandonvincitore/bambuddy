@@ -28,6 +28,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from backend.app.models.print_queue import PrintQueueItem
 from backend.app.services.bambu_ftp import (
     BambuFTPClient,
     FtpFailure,
@@ -41,17 +42,6 @@ from backend.app.services.bambu_ftp import (
 pytestmark = pytest.mark.unit
 
 IP = "192.168.50.142"
-
-
-@pytest.fixture(autouse=True)
-def _clean_state():
-    BambuFTPClient._handshake_blocked_until.clear()
-    BambuFTPClient._handshake_skip_logged.clear()
-    BambuFTPClient._mode_cache.clear()
-    yield
-    BambuFTPClient._handshake_blocked_until.clear()
-    BambuFTPClient._handshake_skip_logged.clear()
-    BambuFTPClient._mode_cache.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -301,10 +291,7 @@ class TestTheWording:
         message = describe_upload_failure(FtpFailure(FtpFailureKind.STORAGE, "553 Could not create file.", "553"))
         assert "553" in message
         assert "FAT32" in message
-
-    def test_the_storage_message_names_the_usb_drive_too(self):
-        """An H2D's external storage is a USB drive, not a card (#3409)."""
-        message = describe_upload_failure(FtpFailure(FtpFailureKind.STORAGE, "553 Could not create file.", "553"))
+        # An H2D uses a USB drive for external storage (#3409).
         assert "SD card or USB drive" in message
 
 
@@ -319,7 +306,6 @@ async def dispatch_case(tmp_path):
     import backend.app.models  # noqa: F401 - populate Base.metadata
     from backend.app.core.database import Base
     from backend.app.models.archive import PrintArchive
-    from backend.app.models.print_queue import PrintQueueItem
     from backend.app.models.printer import Printer
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -363,6 +349,33 @@ async def dispatch_case(tmp_path):
         await engine.dispose()
 
 
+async def _start_print(scheduler, db, item, base_dir, upload, notify, *extra_patches):
+    import backend.app.services.print_scheduler as scheduler_module
+    from backend.tests._fixtures.background_tasks import discarding_spawn_patch
+
+    patches = [
+        patch.object(scheduler_module.settings, "base_dir", base_dir),
+        patch("backend.app.services.print_scheduler.printer_manager.is_connected", MagicMock(return_value=True)),
+        patch("backend.app.services.print_scheduler.printer_manager.get_status", MagicMock(return_value=None)),
+        patch(
+            "backend.app.services.print_scheduler.get_ftp_retry_settings",
+            AsyncMock(return_value=(False, 0, 0, 1.0)),
+        ),
+        patch("backend.app.services.print_scheduler.delete_file_async", AsyncMock(return_value=True)),
+        patch("backend.app.services.print_scheduler.upload_file_async", upload),
+        patch("backend.app.services.print_scheduler.notification_service.on_queue_job_failed", notify),
+        *extra_patches,
+        discarding_spawn_patch(),
+        patch.object(scheduler, "_propagate_owner_to_printer_manager", AsyncMock()),
+        patch.object(scheduler, "_power_off_if_needed", AsyncMock()),
+        patch.object(scheduler, "_preheat_and_soak", AsyncMock()),
+    ]
+    with ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        await scheduler._start_print(db, item)
+
+
 async def _dispatch_failing_with(dispatch_case, failure: FtpFailure | None):
     """Run one dispatch whose upload fails with *failure*.
 
@@ -370,10 +383,7 @@ async def _dispatch_failing_with(dispatch_case, failure: FtpFailure | None):
     which have to agree -- a push saying something different from the screen is
     its own small bug.
     """
-    import backend.app.services.print_scheduler as scheduler_module
-    from backend.app.models.print_queue import PrintQueueItem
     from backend.app.services.print_scheduler import PrintScheduler
-    from backend.tests._fixtures.background_tasks import discarding_spawn_patch
 
     async def _upload(*_args, **kwargs):
         # Stands in for the real wrapper: fills the caller's slot, then fails.
@@ -388,26 +398,7 @@ async def _dispatch_failing_with(dispatch_case, failure: FtpFailure | None):
     scheduler = PrintScheduler()
     async with dispatch_case.session_maker() as db:
         item = await db.get(PrintQueueItem, dispatch_case.item_id)
-        patches = [
-            patch.object(scheduler_module.settings, "base_dir", dispatch_case.base_dir),
-            patch("backend.app.services.print_scheduler.printer_manager.is_connected", MagicMock(return_value=True)),
-            patch("backend.app.services.print_scheduler.printer_manager.get_status", MagicMock(return_value=None)),
-            patch(
-                "backend.app.services.print_scheduler.get_ftp_retry_settings",
-                AsyncMock(return_value=(False, 0, 0, 1.0)),
-            ),
-            patch("backend.app.services.print_scheduler.delete_file_async", AsyncMock(return_value=True)),
-            patch("backend.app.services.print_scheduler.upload_file_async", _upload),
-            patch("backend.app.services.print_scheduler.notification_service.on_queue_job_failed", notify),
-            discarding_spawn_patch(),
-            patch.object(scheduler, "_propagate_owner_to_printer_manager", AsyncMock()),
-            patch.object(scheduler, "_power_off_if_needed", AsyncMock()),
-            patch.object(scheduler, "_preheat_and_soak", AsyncMock()),
-        ]
-        with ExitStack() as stack:
-            for p in patches:
-                stack.enter_context(p)
-            await scheduler._start_print(db, item)
+        await _start_print(scheduler, db, item, dispatch_case.base_dir, _upload, notify)
 
         refreshed = await db.get(PrintQueueItem, dispatch_case.item_id)
         assert refreshed.status == "failed"
@@ -446,11 +437,8 @@ class TestAnOwnerDeletedDuringTheUpload:
         their id given to bob (as SQLite once did), the toast must not go to bob."""
         from sqlalchemy import delete
 
-        import backend.app.services.print_scheduler as scheduler_module
-        from backend.app.models.print_queue import PrintQueueItem
         from backend.app.models.user import User
         from backend.app.services.print_scheduler import PrintScheduler
-        from backend.tests._fixtures.background_tasks import discarding_spawn_patch
 
         async with dispatch_case.session_maker() as db:
             alice = User(username="alice", password_hash="x", role="user")
@@ -474,29 +462,15 @@ class TestAnOwnerDeletedDuringTheUpload:
         async with dispatch_case.session_maker() as db:
             item = await db.get(PrintQueueItem, dispatch_case.item_id)
             assert item.created_by_id == alice_id
-            patches = [
-                patch.object(scheduler_module.settings, "base_dir", dispatch_case.base_dir),
-                patch(
-                    "backend.app.services.print_scheduler.printer_manager.is_connected", MagicMock(return_value=True)
-                ),
-                patch("backend.app.services.print_scheduler.printer_manager.get_status", MagicMock(return_value=None)),
-                patch(
-                    "backend.app.services.print_scheduler.get_ftp_retry_settings",
-                    AsyncMock(return_value=(False, 0, 0, 1.0)),
-                ),
-                patch("backend.app.services.print_scheduler.delete_file_async", AsyncMock(return_value=True)),
-                patch("backend.app.services.print_scheduler.upload_file_async", _upload),
-                patch("backend.app.services.print_scheduler.notification_service.on_queue_job_failed", AsyncMock()),
+            await _start_print(
+                scheduler,
+                db,
+                item,
+                dispatch_case.base_dir,
+                _upload,
+                AsyncMock(),
                 patch("backend.app.services.print_scheduler.ws_manager.send_queue_item_failed", failed),
-                discarding_spawn_patch(),
-                patch.object(scheduler, "_propagate_owner_to_printer_manager", AsyncMock()),
-                patch.object(scheduler, "_power_off_if_needed", AsyncMock()),
-                patch.object(scheduler, "_preheat_and_soak", AsyncMock()),
-            ]
-            with ExitStack() as stack:
-                for p in patches:
-                    stack.enter_context(p)
-                await scheduler._start_print(db, item)
+            )
 
         assert failed.await_count == 1
         assert failed.await_args.kwargs["user_id"] is None

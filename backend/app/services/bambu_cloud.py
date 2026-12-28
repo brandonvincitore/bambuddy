@@ -257,8 +257,6 @@ class BambuCloudError(Exception):
 class BambuCloudAuthError(BambuCloudError):
     """Authentication related errors."""
 
-    pass
-
 
 class BambuCloudUpdateFailed(BambuCloudError):
     """An edit whose new copy Bambu Cloud refused, after the old one was deleted (#3930).
@@ -444,14 +442,9 @@ class BambuCloudService:
             # (last-known state) rather than expiring a working session.
             expired = await self._note_response(response)
             return False if expired else None
-        if response.status_code >= 500:
-            logger.info(
-                "Bambu Cloud returned %s while validating the token — treating as unknown", response.status_code
-            )
-            return None
         if response.status_code != 200:
-            # 4xx that isn't 401 (403, 418 Cloudflare challenge, 429): the token
-            # itself was not rejected, so don't declare it dead.
+            # Other failures (including Cloudflare challenges and server errors)
+            # do not establish that the token was rejected.
             logger.info(
                 "Bambu Cloud returned %s while validating the token — treating as unknown", response.status_code
             )
@@ -751,12 +744,7 @@ class BambuCloudService:
                         break
 
             if response.status_code == 200 and access_token:
-                self.access_token = access_token
-                self.refresh_token = data.get("refreshToken")
-                # Expiry left unset: Bambu does not tell us when the token dies
-                # and the token is opaque, so any value here would be invented.
-                self.token_expiry = None
-                invalidate_validation_cache(access_token)
+                self._set_tokens({"accessToken": access_token, "refreshToken": data.get("refreshToken")})
                 return {"success": True, "message": "Login successful"}
 
             # Provide helpful error message
@@ -926,37 +914,17 @@ class BambuCloudService:
         if not self.is_authenticated:
             raise BambuCloudAuthError("Not authenticated")
 
-        try:
-            # Add timestamp if not present
-            import time
+        if "updated_time" not in setting:
+            setting["updated_time"] = str(int(time.time()))
 
-            if "updated_time" not in setting:
-                setting["updated_time"] = str(int(time.time()))
-
-            payload = {
-                "type": preset_type,
-                "name": name,
-                "version": version,
-                "base_id": base_id,
-                "setting": setting,
-            }
-
-            response = await self._client.post(
-                f"{self.base_url}/v1/iot-service/api/slicer/setting", headers=self._get_headers(), json=payload
-            )
-
-            data = _cloud_json(response)
-
-            if await self._note_response(response):
-                raise BambuCloudAuthError("Bambu Cloud session expired")
-            if response.status_code in (200, 201):
-                return data
-
-            error_msg = data.get("message") or data.get("error") or f"HTTP {response.status_code}"
-            raise BambuCloudError(f"Failed to create setting: {error_msg}")
-
-        except httpx.RequestError as e:
-            raise BambuCloudError(f"Request failed: {e}")
+        payload = {
+            "type": preset_type,
+            "name": name,
+            "version": version,
+            "base_id": base_id,
+            "setting": setting,
+        }
+        return await self._post_setting(payload, creating=True)
 
     async def update_setting(self, setting_id: str, name: str | None = None, setting: dict | None = None) -> dict:
         """
@@ -1008,9 +976,6 @@ class BambuCloudService:
             else:
                 updated_name = current.get("name", "Untitled")
 
-            # Update the timestamp
-            import time
-
             updated_setting["updated_time"] = str(int(time.time()))
 
             # Ensure settings_id field matches the name
@@ -1046,7 +1011,7 @@ class BambuCloudService:
         except httpx.RequestError as e:
             raise BambuCloudError(f"Request failed: {e}")
 
-    async def _post_setting(self, payload: dict) -> dict:
+    async def _post_setting(self, payload: dict, *, creating: bool = False) -> dict:
         """POST one preset; its response (with the new ``setting_id``) or a BambuCloudError."""
         try:
             response = await self._client.post(
@@ -1059,10 +1024,12 @@ class BambuCloudService:
 
         if await self._note_response(response):
             raise BambuCloudAuthError("Bambu Cloud session expired")
-        if response.status_code == 200:
+        if response.status_code == 200 or (creating and response.status_code == 201):
             return data
 
         error_msg = data.get("message") or data.get("error") or f"HTTP {response.status_code}"
+        if creating:
+            raise BambuCloudError(f"Failed to create setting: {error_msg}")
         raise BambuCloudError(error_msg, status_code=response.status_code)
 
     async def _restore_setting(self, current: dict, preset_type: str) -> str | None:

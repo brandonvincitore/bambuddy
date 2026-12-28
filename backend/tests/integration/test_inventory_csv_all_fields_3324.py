@@ -38,7 +38,6 @@ class TestExportColumns:
         assert len(columns) == len(set(columns))
 
 
-@pytest.mark.asyncio
 class TestExportContent:
     async def test_fields_beyond_the_importable_ones_are_written(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -75,6 +74,7 @@ class TestExportContent:
         assert record["id"] != ""
         assert record["created_at"] != ""
 
+    @pytest.mark.integration
     async def test_archived_spools_are_still_left_out(self, async_client: AsyncClient, db_session: AsyncSession):
         db_session.add(Spool(material="PLA", color_name="Active"))
         db_session.add(Spool(material="PETG", color_name="Archived", archived_at=func.now()))
@@ -82,6 +82,7 @@ class TestExportContent:
 
         response = await async_client.get("/api/v1/inventory/spools/export")
 
+        assert response.status_code == 200, response.text
         _, rows = _parse(response.text)
         assert [r["color_name"] for r in rows] == ["Active"]
         assert "archived_at" not in response.text.splitlines()[0].split(",")
@@ -98,7 +99,6 @@ class TestExportContent:
         assert rows[0]["slicer_filament_name"] == "'=HYPERLINK(1)"
 
 
-@pytest.mark.asyncio
 class TestImportOfAFullExport:
     async def test_the_extra_columns_are_named_as_not_imported_not_as_unknown(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -147,7 +147,6 @@ class TestImportOfAFullExport:
         assert any("Ignoring unknown columns: bogus_column" in w for w in response.json()["warnings"])
 
 
-@pytest.mark.asyncio
 class TestTagFieldsAreImported:
     TAG = "04A1B2C3D4E5F6"
     UUID = "0123456789ABCDEF0123456789ABCDEF"
@@ -332,7 +331,6 @@ class TestTagFieldsAreImported:
         assert [r["status"] for r in response.json()["rows"]] == ["valid", "valid", "valid"]
 
 
-@pytest.mark.asyncio
 class TestWeightLockIsImported:
     """A stated weight_locked is kept; without one an entered used weight locks."""
 
@@ -384,7 +382,6 @@ class TestWeightLockIsImported:
         assert (row["status"], row["reason"]) == ("error", "weight_locked must be true or false (got 'maybe')")
 
 
-@pytest.mark.asyncio
 class TestAnImportedTagLeavesArchivedSpools:
     """Like link-tag's tag recycling: an archived spool gives up a tag that is imported."""
 

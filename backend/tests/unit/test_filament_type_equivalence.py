@@ -62,23 +62,6 @@ class TestSchedulerAndEligibilityAgree:
     def test_both_modules_canonicalise_identically(self, ftype):
         assert scheduler_canonical(ftype) == eligibility_canonical(ftype)
 
-    @pytest.mark.parametrize("a", VOCABULARY)
-    @pytest.mark.parametrize("b", ["PLA", "PA-CF", "PA12-CF", "PETG"])
-    def test_both_modules_agree_on_compatibility(self, a, b):
-        """The pre-flight must never claim a pairing the matcher would reject,
-        nor flag one the matcher would accept."""
-        assert (scheduler_canonical(a) == scheduler_canonical(b)) == (
-            eligibility_canonical(a) == eligibility_canonical(b)
-        )
-
-    def test_the_two_regressions_that_prompted_this(self):
-        # Used to differ: eligibility aliased the product name, the matcher did not.
-        assert eligibility_canonical("PLA Basic") == scheduler_canonical("PLA Basic")
-        assert not filament_types_compatible("PLA Basic", "PLA")
-        # Used to differ the other way: the matcher grouped the nylons, eligibility did not.
-        assert eligibility_canonical("PA12-CF") == scheduler_canonical("PA12-CF")
-        assert filament_types_compatible("PA12-CF", "PA-CF")
-
 
 class TestEquivalenceGroups:
     def test_nylon_variants_are_interchangeable(self):

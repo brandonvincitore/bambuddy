@@ -20,8 +20,6 @@ describe('resolveArchiveSlicerAmsMapping', () => {
   });
 
   it('refuses the mapping on a different printer', () => {
-    // The whole point of storing printer_id. Tray 4 on printer 9 is not the
-    // spool the slicer picked on printer 7.
     expect(resolveArchiveSlicerAmsMapping(SAVED, 9)).toBeUndefined();
   });
 

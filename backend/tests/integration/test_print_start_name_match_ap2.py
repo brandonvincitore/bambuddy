@@ -16,34 +16,12 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from backend.app.main import (
-    _active_prints,
-    _expected_print_creators,
-    _expected_print_registered_at,
-    _expected_prints,
-    _print_ams_mappings,
-)
+from backend.app.main import _active_prints
 from backend.app.models.archive import PrintArchive
 from backend.app.models.print_queue import PrintQueueItem
 
 DISPATCH = "/data/Metadata/plate_1.gcode"
 SUBTASK = "Bracket_plate_1"
-
-
-@pytest.fixture(autouse=True)
-def _clear_print_state():
-    dicts = (
-        _expected_prints,
-        _expected_print_registered_at,
-        _expected_print_creators,
-        _print_ams_mappings,
-        _active_prints,
-    )
-    for d in dicts:
-        d.clear()
-    yield
-    for d in dicts:
-        d.clear()
 
 
 async def _start(test_engine, printer_id: int, subtask_id: str, last_dispatch: str | None = None) -> None:
@@ -127,7 +105,6 @@ async def _archives(db_session, printer_id: int) -> list[PrintArchive]:
     return list(result.scalars().all())
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_another_subtask_id_is_a_new_print(test_engine, db_session, printer_factory):
     printer = await printer_factory()
@@ -145,13 +122,11 @@ async def test_another_subtask_id_is_a_new_print(test_engine, db_session, printe
     assert stuck_id not in _active_prints.values()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_queue_reprint_of_the_archive_resumes_it(test_engine, db_session, printer_factory):
     printer = await printer_factory()
     stuck_id = await _stuck_archive(db_session, printer.id, "111")
-    db_session.add(PrintQueueItem(printer_id=printer.id, archive_id=stuck_id, status="printing"))
-    await db_session.commit()
+    await _queue_item(db_session, printer.id, stuck_id)
 
     await _start(test_engine, printer.id, "222")
 
@@ -159,7 +134,6 @@ async def test_a_queue_reprint_of_the_archive_resumes_it(test_engine, db_session
     assert [(a.id, a.status, a.subtask_id) for a in rows] == [(stuck_id, "printing", "222")]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_archive_without_a_subtask_id_is_resumed(test_engine, db_session, printer_factory):
     printer = await printer_factory()
@@ -171,7 +145,6 @@ async def test_an_archive_without_a_subtask_id_is_resumed(test_engine, db_sessio
     assert [(a.id, a.status, a.subtask_id) for a in rows] == [(stuck_id, "printing", "222")]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_cancelled_archive_with_the_same_subtask_id_is_not_reopened(test_engine, db_session, printer_factory):
     """Completion already charged and logged it; reopening would do it twice."""
@@ -194,7 +167,6 @@ async def _queue_item(db_session, printer_id: int, archive_id: int, status: str 
     await db_session.commit()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_queue_job_left_printing_does_not_take_another_print(test_engine, db_session, printer_factory):
     """The archive's queue job stayed 'printing' with it, but Bambuddy's last
@@ -210,7 +182,6 @@ async def test_a_queue_job_left_printing_does_not_take_another_print(test_engine
     assert [a.subtask_id for a in rows if a.id != stuck_id] == ["222"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_dispatched_job_id_resumes_without_a_queue_lookup(test_engine, db_session, printer_factory):
     printer = await printer_factory()
@@ -223,7 +194,6 @@ async def test_the_dispatched_job_id_resumes_without_a_queue_lookup(test_engine,
     assert [(a.id, a.status, a.subtask_id) for a in rows] == [(stuck_id, "printing", "222")]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("elsewhere", ["other_printer", "finished"])
 async def test_only_this_printers_running_queue_job_exempts(test_engine, db_session, printer_factory, elsewhere):

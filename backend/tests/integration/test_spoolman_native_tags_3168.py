@@ -7,7 +7,6 @@ client lookup and the websocket broadcast are patched.
 
 import json
 from contextlib import contextmanager
-from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -279,12 +278,6 @@ class TestNfcWriteResult:
                 device_id="sb-write",
                 hostname="spoolbuddy",
                 ip_address="10.0.0.9",
-                firmware_version="1.0.0",
-                has_nfc=True,
-                has_scale=True,
-                tare_offset=0,
-                calibration_factor=1.0,
-                last_seen=datetime.now(timezone.utc),
                 pending_command="write_tag",
                 pending_write_payload=json.dumps(
                     {"spool_id": 7, "ndef_data_hex": "deadbeef", "data_origin": "spoolman"}
@@ -470,7 +463,6 @@ class TestMigration:
         assert fake.holder(CHIP) == 1
 
     async def test_an_archived_spool_and_its_successor_sharing_a_tag(self, async_client, spoolman_on):
-        """The case from the review: the tag goes to the active spool, not the archived one."""
         fake = FakeSpoolman()
         fake.add_spool(1, extra_tag=CHIP, archived=True)
         fake.add_spool(9, extra_tag=CHIP)

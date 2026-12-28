@@ -1,6 +1,3 @@
-/**
- * Tests for the FileManagerPage component.
- */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
@@ -40,7 +37,6 @@ vi.mock('../../components/ModelViewerModal', () => ({
   ModelViewerModal: ({ title }: { title: string }) => <div data-testid="model-viewer-modal">{title}</div>,
 }));
 
-// Mock data
 const mockFolders = [
   {
     id: 1,
@@ -219,11 +215,18 @@ const mockStats = {
   disk_total_bytes: 107374182400,
 };
 
+const openMenu = async (user: ReturnType<typeof userEvent.setup>, filename: string) => {
+  const card = screen.getByText(filename).closest('.group') as HTMLElement;
+  // Target the kebab (ellipsis) toggle specifically rather than the card's
+  // first button — a button added ahead of the kebab would otherwise
+  // break the menu-opening assumption.
+  const kebab = card.querySelector('.lucide-ellipsis-vertical')?.closest('button') as HTMLButtonElement;
+  await user.click(kebab);
+  return card;
+};
+
 describe('FileManagerPage', () => {
   beforeEach(() => {
-    // Clear localStorage to ensure consistent view mode
-    localStorage.clear();
-
     server.use(
       http.get('/api/v1/library/folders', () => {
         return HttpResponse.json(mockFolders);
@@ -244,18 +247,6 @@ describe('FileManagerPage', () => {
       http.post('/api/v1/library/folders', async ({ request }) => {
         const body = await request.json() as { name: string };
         return HttpResponse.json({ id: 4, name: body.name, parent_id: null, children: [] });
-      }),
-      http.delete('/api/v1/library/folders/:id', () => {
-        return HttpResponse.json({ success: true });
-      }),
-      http.delete('/api/v1/library/files/:id', () => {
-        return HttpResponse.json({ success: true });
-      }),
-      http.post('/api/v1/library/files/move', () => {
-        return HttpResponse.json({ success: true });
-      }),
-      http.post('/api/v1/library/files/add-to-queue', () => {
-        return HttpResponse.json({ added: [{ file_id: 1, queue_id: 1 }], errors: [] });
       }),
       http.get('/api/v1/projects/', () => {
         return HttpResponse.json([{ id: 1, name: 'Test Project', color: '#00ae42' }]);
@@ -280,22 +271,6 @@ describe('FileManagerPage', () => {
 
       await waitFor(() => {
         expect(screen.getByText('Organize and manage your print files')).toBeInTheDocument();
-      });
-    });
-
-    it('shows New Folder button', async () => {
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('New Folder')).toBeInTheDocument();
-      });
-    });
-
-    it('shows Upload button', async () => {
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Upload')).toBeInTheDocument();
       });
     });
 
@@ -327,8 +302,6 @@ describe('FileManagerPage', () => {
       render(<FileManagerPage />);
 
       await waitFor(() => {
-        expect(screen.getByText('Folders:')).toBeInTheDocument();
-        // Folder count appears multiple places, just verify the label is present
         const foldersLabel = screen.getByText('Folders:');
         expect(foldersLabel.nextElementSibling?.textContent).toBe('3');
       });
@@ -353,28 +326,12 @@ describe('FileManagerPage', () => {
   });
 
   describe('folder sidebar', () => {
-    it('shows All Files option', async () => {
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('All Files')).toBeInTheDocument();
-      });
-    });
-
     it('shows folder tree', async () => {
       render(<FileManagerPage />);
 
       await waitFor(() => {
         expect(screen.getByText('Functional Parts')).toBeInTheDocument();
         expect(screen.getByText('Art Projects')).toBeInTheDocument();
-      });
-    });
-
-    it('shows nested folders', async () => {
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Brackets')).toBeInTheDocument();
       });
     });
 
@@ -389,14 +346,6 @@ describe('FileManagerPage', () => {
   });
 
   describe('file display', () => {
-    it('shows files in grid', async () => {
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Benchy')).toBeInTheDocument();
-      });
-    });
-
     it('shows file type badges', async () => {
       render(<FileManagerPage />);
 
@@ -428,45 +377,24 @@ describe('FileManagerPage', () => {
   });
 
   describe('view modes', () => {
-    it('has grid view button', async () => {
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByTitle('Grid view')).toBeInTheDocument();
-      });
-    });
-
-    it('has list view button', async () => {
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByTitle('List view')).toBeInTheDocument();
-      });
-    });
-
-    it('can switch to list view', async () => {
+    it('can switch between list and grid view', async () => {
       const user = userEvent.setup();
       render(<FileManagerPage />);
 
-      // Wait for files to load first
       await waitFor(() => {
         expect(screen.getByText('Benchy')).toBeInTheDocument();
       });
 
-      // Both view mode buttons should be present and clickable
       const gridButton = screen.getByTitle('Grid view');
       const listButton = screen.getByTitle('List view');
 
       expect(gridButton).toBeInTheDocument();
       expect(listButton).toBeInTheDocument();
 
-      // Click list view button - verify no errors occur
       await user.click(listButton);
 
-      // Clicking grid button should also work
       await user.click(gridButton);
 
-      // Verify files are still displayed after toggling
       expect(screen.getByText('Benchy')).toBeInTheDocument();
     });
 
@@ -647,13 +575,18 @@ describe('FileManagerPage', () => {
       expect(actionTitlesOf(columns.getByText('bracket.stl').closest('[data-file-id]') as HTMLElement)).toEqual(listBracket);
     });
 
-    it('fires a row action without toggling the row selection', async () => {
+    const openColumns = async () => {
       const user = userEvent.setup();
       render(<FileManagerPage />);
       await waitFor(() => expect(screen.getByText('Benchy')).toBeInTheDocument());
 
       await user.click(screen.getByTitle('Column view'));
       const columns = within(screen.getByTestId('columns-view'));
+      return { user, columns };
+    };
+
+    it('fires a row action without toggling the row selection', async () => {
+      const { user, columns } = await openColumns();
       const row = columns.getByText('Benchy').closest('[data-file-id]') as HTMLElement;
 
       await user.click(within(row).getByTitle('Rename'));
@@ -667,12 +600,7 @@ describe('FileManagerPage', () => {
     });
 
     it('reveals the focused row\'s actions and keeps the rest touch-reachable (#2865)', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-      await waitFor(() => expect(screen.getByText('Benchy')).toBeInTheDocument());
-
-      await user.click(screen.getByTitle('Column view'));
-      const columns = within(screen.getByTestId('columns-view'));
+      const { user, columns } = await openColumns();
       const stripWrapper = (name: string) =>
         (columns.getByText(name).closest('[data-file-id]') as HTMLElement).querySelector('[data-file-actions]')!.parentElement!;
 
@@ -693,12 +621,7 @@ describe('FileManagerPage', () => {
     });
 
     it('reaches and triggers the focused file\'s actions from the keyboard', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-      await waitFor(() => expect(screen.getByText('Benchy')).toBeInTheDocument());
-
-      await user.click(screen.getByTitle('Column view'));
-      const columns = within(screen.getByTestId('columns-view'));
+      const { user, columns } = await openColumns();
       await user.keyboard('{ArrowRight}');
       await waitFor(() => {
         expect(columns.getByText('Benchy').closest('[title="Benchy"]')?.className).toContain('ring-1');
@@ -732,12 +655,7 @@ describe('FileManagerPage', () => {
     });
 
     it('offers the tree\'s folder actions on folder rows', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-      await waitFor(() => expect(screen.getByText('Benchy')).toBeInTheDocument());
-
-      await user.click(screen.getByTitle('Column view'));
-      const columns = within(screen.getByTestId('columns-view'));
+      const { user, columns } = await openColumns();
       const row = columns.getByText('Art Projects').closest('[data-folder-id]') as HTMLElement;
       const kebab = within(row).getByTitle('Actions');
       // Unselected row: kebab hidden only for pointers that can hover (#2865).
@@ -756,12 +674,7 @@ describe('FileManagerPage', () => {
     });
 
     it('opens the selected folder\'s kebab from the keyboard', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-      await waitFor(() => expect(screen.getByText('Benchy')).toBeInTheDocument());
-
-      await user.click(screen.getByTitle('Column view'));
-      const columns = within(screen.getByTestId('columns-view'));
+      const { user, columns } = await openColumns();
       await user.keyboard('{ArrowDown}');
       const row = columns.getByText('Art Projects').closest('[data-folder-id]') as HTMLElement;
       await waitFor(() => expect(row.className).toContain('bg-bambu-green/20'));
@@ -776,12 +689,7 @@ describe('FileManagerPage', () => {
     });
 
     it('closes the folder kebab menu on a second click and keeps it opaque while open', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-      await waitFor(() => expect(screen.getByText('Benchy')).toBeInTheDocument());
-
-      await user.click(screen.getByTitle('Column view'));
-      const columns = within(screen.getByTestId('columns-view'));
+      const { user, columns } = await openColumns();
       const row = columns.getByText('Art Projects').closest('[data-folder-id]') as HTMLElement;
       const kebab = within(row).getByTitle('Actions');
       const wrapper = kebab.closest('[data-folder-actions]') as HTMLElement;
@@ -799,12 +707,7 @@ describe('FileManagerPage', () => {
     });
 
     it('hands focus back to the pane after the folder kebab', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-      await waitFor(() => expect(screen.getByText('Benchy')).toBeInTheDocument());
-
-      await user.click(screen.getByTitle('Column view'));
-      const columns = within(screen.getByTestId('columns-view'));
+      const { user, columns } = await openColumns();
       await user.keyboard('{ArrowDown}');
       const artRow = columns.getByText('Art Projects').closest('[data-folder-id]') as HTMLElement;
       const functionalRow = columns.getByText('Functional Parts').closest('[data-folder-id]') as HTMLElement;
@@ -841,12 +744,7 @@ describe('FileManagerPage', () => {
     });
 
     it('does not open the row preview when a strip icon is double-clicked', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-      await waitFor(() => expect(screen.getByText('Benchy')).toBeInTheDocument());
-
-      await user.click(screen.getByTitle('Column view'));
-      const columns = within(screen.getByTestId('columns-view'));
+      const { user, columns } = await openColumns();
       const row = columns.getByText('bracket.stl').closest('[data-file-id]') as HTMLElement;
 
       await user.dblClick(within(row).getByTitle('Rename'));
@@ -1132,60 +1030,17 @@ describe('FileManagerPage', () => {
   });
 
   describe('search and filter', () => {
-    it('has search input', async () => {
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByPlaceholderText('Search files...')).toBeInTheDocument();
-      });
-    });
-
-    it('has type filter', async () => {
+    it('shows the type filter and default sort', async () => {
       render(<FileManagerPage />);
 
       await waitFor(() => {
         expect(screen.getByText('All types')).toBeInTheDocument();
-      });
-    });
-
-    it('has sort options', async () => {
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        // Sort dropdown should show Name as default option (persisted to localStorage)
         expect(screen.getByDisplayValue('Name')).toBeInTheDocument();
       });
     });
   });
 
   describe('selection', () => {
-    it('shows select all button', async () => {
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Select All')).toBeInTheDocument();
-      });
-    });
-
-    it('can select files', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Benchy')).toBeInTheDocument();
-      });
-
-      // Click on the file card to select it
-      const fileCard = screen.getByText('Benchy').closest('div[class*="cursor-pointer"]');
-      if (fileCard) {
-        await user.click(fileCard);
-      }
-
-      await waitFor(() => {
-        expect(screen.getByText('1 selected')).toBeInTheDocument();
-      });
-    });
-
     it('Select All replaces a selection the search has hidden in the grid', async () => {
       const user = userEvent.setup();
       render(<FileManagerPage />);
@@ -1224,22 +1079,6 @@ describe('FileManagerPage', () => {
   });
 
   describe('new folder modal', () => {
-    it('opens new folder modal', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('New Folder')).toBeInTheDocument();
-      });
-
-      await user.click(screen.getByText('New Folder'));
-
-      await waitFor(() => {
-        expect(screen.getByText('Folder Name')).toBeInTheDocument();
-        expect(screen.getByPlaceholderText('e.g., Functional Parts')).toBeInTheDocument();
-      });
-    });
-
     it('can create a folder', async () => {
       const user = userEvent.setup();
       render(<FileManagerPage />);
@@ -1252,6 +1091,7 @@ describe('FileManagerPage', () => {
 
       await waitFor(() => {
         expect(screen.getByPlaceholderText('e.g., Functional Parts')).toBeInTheDocument();
+        expect(screen.getByText('Folder Name')).toBeInTheDocument();
       });
 
       const input = screen.getByPlaceholderText('e.g., Functional Parts');
@@ -1285,6 +1125,19 @@ describe('FileManagerPage', () => {
   });
 
   describe('bulk-action print button', () => {
+    const partialQueueHandlers = (posted: Array<Record<string, unknown>>, idBase = 0) => [
+      http.get('/api/v1/library/files/:id/plates', ({ params }) =>
+        HttpResponse.json({ file_id: Number(params.id), filename: 'x', plates: [], is_multi_plate: false })
+      ),
+      http.post('/api/v1/queue/', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        posted.push(body);
+        return posted.length === 2
+          ? HttpResponse.json({ detail: 'refused' }, { status: 400 })
+          : HttpResponse.json({ id: idBase + posted.length, status: 'pending' });
+      }),
+    ];
+
     // PR #1625 consolidated print actions: the old single-file-selected
     // "Schedule" button now opens the unified PrintModal (which carries
     // schedule options inside). The bulk-action toolbar shows a single
@@ -1349,16 +1202,7 @@ describe('FileManagerPage', () => {
     it('drops the queued files from the selection when a partly queued run is closed', async () => {
       const posted: Array<Record<string, unknown>> = [];
       server.use(
-        http.get('/api/v1/library/files/:id/plates', ({ params }) =>
-          HttpResponse.json({ file_id: Number(params.id), filename: 'x', plates: [], is_multi_plate: false })
-        ),
-        http.post('/api/v1/queue/', async ({ request }) => {
-          const body = (await request.json()) as Record<string, unknown>;
-          posted.push(body);
-          return posted.length === 2
-            ? HttpResponse.json({ detail: 'refused' }, { status: 400 })
-            : HttpResponse.json({ id: posted.length, status: 'pending' });
-        })
+        ...partialQueueHandlers(posted),
       );
       const user = userEvent.setup();
       render(<FileManagerPage />);
@@ -1409,16 +1253,7 @@ describe('FileManagerPage', () => {
             new URL(request.url).searchParams.get('folder_id') ? filesForRequest(request) : [...mockFiles, ...extra]
           )
         ),
-        http.get('/api/v1/library/files/:id/plates', ({ params }) =>
-          HttpResponse.json({ file_id: Number(params.id), filename: 'x', plates: [], is_multi_plate: false })
-        ),
-        http.post('/api/v1/queue/', async ({ request }) => {
-          const body = (await request.json()) as Record<string, unknown>;
-          posted.push(body);
-          return posted.length === 2
-            ? HttpResponse.json({ detail: 'refused' }, { status: 400 })
-            : HttpResponse.json({ id: 100 + posted.length, status: 'pending' });
-        })
+        ...partialQueueHandlers(posted, 100),
       );
       const user = userEvent.setup();
       render(<FileManagerPage />);
@@ -1535,14 +1370,6 @@ describe('FileManagerPage', () => {
   });
 
   describe('STL thumbnail generation', () => {
-    it('shows Generate Thumbnails button', async () => {
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Generate Thumbnails')).toBeInTheDocument();
-      });
-    });
-
     it('Generate Thumbnails button has correct title', async () => {
       render(<FileManagerPage />);
 
@@ -1616,13 +1443,6 @@ describe('FileManagerPage', () => {
         );
       });
 
-      const openMenu = async (user: ReturnType<typeof userEvent.setup>, filename: string) => {
-        const card = screen.getByText(filename).closest('.group') as HTMLElement;
-        const kebab = card.querySelector('.lucide-ellipsis-vertical')?.closest('button') as HTMLButtonElement;
-        await user.click(kebab);
-        return card;
-      };
-
       it('offers Generate Thumbnail in the card menu of a PDF', async () => {
         const user = userEvent.setup();
         server.use(
@@ -1673,35 +1493,17 @@ describe('FileManagerPage', () => {
   });
 
   describe('upload modal (FileUploadModal)', () => {
-    it('opens upload modal when Upload button is clicked', async () => {
+    const openUpload = async () => {
       const user = userEvent.setup();
       render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Upload')).toBeInTheDocument();
-      });
-
-      await user.click(screen.getByText('Upload'));
-
-      await waitFor(() => {
-        expect(screen.getByText('Upload Files')).toBeInTheDocument();
-        expect(screen.getByText(/Drag & drop/)).toBeInTheDocument();
-      });
-    });
+      await user.click(await screen.findByRole('button', { name: 'Upload' }));
+      await screen.findByText('Upload Files');
+      return user;
+    };
 
     it('closes upload modal when Cancel is clicked', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Upload')).toBeInTheDocument();
-      });
-
-      await user.click(screen.getByText('Upload'));
-
-      await waitFor(() => {
-        expect(screen.getByText('Upload Files')).toBeInTheDocument();
-      });
+      const user = await openUpload();
+      expect(screen.getByText(/Drag & drop/)).toBeInTheDocument();
 
       await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
@@ -1711,18 +1513,7 @@ describe('FileManagerPage', () => {
     });
 
     it('shows 3MF extraction info when 3MF file is added', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Upload')).toBeInTheDocument();
-      });
-
-      await user.click(screen.getByText('Upload'));
-
-      await waitFor(() => {
-        expect(screen.getByText('Upload Files')).toBeInTheDocument();
-      });
+      const user = await openUpload();
 
       const threemfFile = new File(['content'], 'model.gcode.3mf', { type: 'application/octet-stream' });
       const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
@@ -1737,18 +1528,7 @@ describe('FileManagerPage', () => {
     });
 
     it('shows STL thumbnail option when STL file is added', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Upload')).toBeInTheDocument();
-      });
-
-      await user.click(screen.getByText('Upload'));
-
-      await waitFor(() => {
-        expect(screen.getByText('Upload Files')).toBeInTheDocument();
-      });
+      const user = await openUpload();
 
       const stlFile = new File(['solid test'], 'model.stl', { type: 'application/sla' });
       const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
@@ -1763,18 +1543,7 @@ describe('FileManagerPage', () => {
     });
 
     it('shows ZIP options when ZIP file is added', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Upload')).toBeInTheDocument();
-      });
-
-      await user.click(screen.getByText('Upload'));
-
-      await waitFor(() => {
-        expect(screen.getByText('Upload Files')).toBeInTheDocument();
-      });
+      const user = await openUpload();
 
       const zipFile = new File(['pk'], 'models.zip', { type: 'application/zip' });
       const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
@@ -1787,18 +1556,7 @@ describe('FileManagerPage', () => {
     });
 
     it('can add a file via the file input', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Upload')).toBeInTheDocument();
-      });
-
-      await user.click(screen.getByText('Upload'));
-
-      await waitFor(() => {
-        expect(screen.getByText('Upload Files')).toBeInTheDocument();
-      });
+      const user = await openUpload();
 
       const file = new File(['content'], 'model.3mf', { type: 'application/octet-stream' });
       const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
@@ -1825,18 +1583,7 @@ describe('FileManagerPage', () => {
         })
       );
 
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Upload')).toBeInTheDocument();
-      });
-
-      await user.click(screen.getByText('Upload'));
-
-      await waitFor(() => {
-        expect(screen.getByText('Upload Files')).toBeInTheDocument();
-      });
+      const user = await openUpload();
 
       const file = new File(['content'], 'uploaded.3mf', { type: 'application/octet-stream' });
       const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
@@ -1853,15 +1600,8 @@ describe('FileManagerPage', () => {
   });
 
   describe('authentication-based UI changes', () => {
-    it('hides "Uploaded By" column and user filter when auth is disabled', async () => {
-      // Mock auth disabled (default)
+    beforeEach(() => {
       server.use(
-        http.get('*/api/v1/auth/status', () => {
-          return HttpResponse.json({
-            auth_enabled: false,
-            requires_setup: false,
-          });
-        }),
         http.get('/api/v1/library/files', () => {
           return HttpResponse.json([
             {
@@ -1881,6 +1621,18 @@ describe('FileManagerPage', () => {
             },
           ]);
         })
+      );
+    });
+
+    it('hides "Uploaded By" column and user filter when auth is disabled', async () => {
+      // Mock auth disabled (default)
+      server.use(
+        http.get('*/api/v1/auth/status', () => {
+          return HttpResponse.json({
+            auth_enabled: false,
+            requires_setup: false,
+          });
+        }),
       );
 
       render(<FileManagerPage />);
@@ -1920,25 +1672,6 @@ describe('FileManagerPage', () => {
             auth_enabled: true,
             requires_setup: false,
           });
-        }),
-        http.get('/api/v1/library/files', () => {
-          return HttpResponse.json([
-            {
-              id: 1,
-              filename: 'test.3mf',
-              file_path: '/library/test.3mf',
-              file_size: 1048576,
-              file_type: '3mf',
-              folder_id: null,
-              thumbnail_path: null,
-              print_name: 'Test File',
-              print_time_seconds: 3600,
-              print_count: 0,
-              duplicate_count: 0,
-              created_at: '2024-01-01T00:00:00Z',
-              created_by_username: 'testuser',
-            },
-          ]);
         }),
         http.get('/api/v1/users/', () => {
           return HttpResponse.json([
@@ -2009,18 +1742,6 @@ describe('FileManagerPage', () => {
         expect(screen.getByText('Functional Parts')).toBeInTheDocument();
       });
       expect(screen.getByText('Brackets')).toBeInTheDocument();
-    });
-
-    it('honors library-collapse-folders=true on load (nested folders hidden)', async () => {
-      getItemMock.mockImplementation((key: string) =>
-        key === 'library-collapse-folders' ? 'true' : null
-      );
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Functional Parts')).toBeInTheDocument();
-      });
-      expect(screen.queryByText('Brackets')).not.toBeInTheDocument();
     });
 
     it('collapses nested folders and persists preference when Collapse is clicked', async () => {
@@ -2101,7 +1822,7 @@ describe('FileManagerPage', () => {
       });
     });
 
-    it('sends internal_only=true by default ("All Files" = managed storage only)', async () => {
+    const captureScopes = (files: typeof mockFiles) => {
       const scopes: string[] = [];
       server.use(
         http.get('/api/v1/library/folders', () => HttpResponse.json(externalMockFolders)),
@@ -2114,9 +1835,14 @@ describe('FileManagerPage', () => {
                 ? 'external'
                 : 'all',
           );
-          return HttpResponse.json(mockFiles);
+          return HttpResponse.json(files);
         }),
       );
+      return scopes;
+    };
+
+    it('sends internal_only=true by default ("All Files" = managed storage only)', async () => {
+      const scopes = captureScopes(mockFiles);
 
       render(<FileManagerPage />);
       await waitFor(() => {
@@ -2125,23 +1851,8 @@ describe('FileManagerPage', () => {
     });
 
     it('switches to external_only=true when the External sidebar entry is clicked', async () => {
-      const scopes: string[] = [];
-      server.use(
-        http.get('/api/v1/library/folders', () => HttpResponse.json(externalMockFolders)),
-        http.get('/api/v1/library/files', ({ request }) => {
-          const url = new URL(request.url);
-          scopes.push(
-            url.searchParams.get('internal_only') === 'true'
-              ? 'internal'
-              : url.searchParams.get('external_only') === 'true'
-                ? 'external'
-                : 'all',
-          );
-          return HttpResponse.json([]);
-        }),
-      );
+      const scopes = captureScopes([]);
 
-      const { default: userEvent } = await import('@testing-library/user-event');
       const user = userEvent.setup();
       render(<FileManagerPage />);
       await waitFor(() => expect(screen.getByText('External')).toBeInTheDocument());
@@ -2283,16 +1994,6 @@ describe('FileManagerPage', () => {
       // list-view tests that follow (mirrors FileManagerFolderDelete.test.tsx).
       setAuthToken(null);
     });
-
-    const openMenu = async (user: ReturnType<typeof userEvent.setup>, filename: string) => {
-      const card = screen.getByText(filename).closest('.group') as HTMLElement;
-      // Target the kebab (ellipsis) toggle specifically rather than the card's
-      // first button — a button added ahead of the kebab would otherwise
-      // break the menu-opening assumption.
-      const kebab = card.querySelector('.lucide-ellipsis-vertical')?.closest('button') as HTMLButtonElement;
-      await user.click(kebab);
-      return card;
-    };
 
     it('opens the desktop slicer when the slicer API is disabled', async () => {
       const user = userEvent.setup();

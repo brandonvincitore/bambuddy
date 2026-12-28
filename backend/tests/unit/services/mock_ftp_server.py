@@ -232,9 +232,3 @@ class MockBambuFTPServer:
         """Check if a file exists on the server."""
         full_path = os.path.join(self.root_dir, relative_path.lstrip("/"))
         return os.path.isfile(full_path)
-
-    def read_file(self, relative_path: str) -> bytes:
-        """Read file content from the server's filesystem."""
-        full_path = os.path.join(self.root_dir, relative_path.lstrip("/"))
-        with open(full_path, "rb") as f:
-            return f.read()

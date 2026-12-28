@@ -91,9 +91,6 @@ describe('PlatePickerModal', () => {
     ];
     render(<PlatePickerModal plates={plates} onSelect={() => {}} onClose={() => {}} />);
 
-    // The <img> is present and its src was transformed by withStreamToken,
-    // which appends ?token=... even on a bare placeholder — we just want the
-    // base path preserved.
     const img = screen.getByAltText(/plate 1/i) as HTMLImageElement;
     expect(img.src).toContain('/api/v1/archives/42/plate-thumbnail/1');
   });

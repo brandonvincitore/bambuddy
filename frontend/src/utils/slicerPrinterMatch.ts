@@ -199,11 +199,6 @@ export function presetNozzleSize(presetName: string): string | null {
   return extractPrinterTag(presetName)?.nozzle ?? null;
 }
 
-/** True when two nozzle size strings are the same size ("0.20" and "0.2"). */
-export function isSameNozzleSize(a: string, b: string): boolean {
-  return sameNozzle(a, b);
-}
-
 /**
  * The slicer's printer-preset name for a model and nozzle size, e.g. "X1C"
  * and "0.4" give "Bambu Lab X1 Carbon 0.4 nozzle" -- the form a preset's
@@ -249,10 +244,9 @@ function stripTrailingParenthetical(s: string): string {
 
 // Compare two nozzle strings numerically, so "0.20" and "0.2" are the same
 // size. Unparseable values never match — a size we can't read is not evidence.
-function sameNozzle(a: string, b: string): boolean {
+export function isSameNozzleSize(a: string, b: string): boolean {
   const x = Number.parseFloat(a);
   const y = Number.parseFloat(b);
-  if (Number.isNaN(x) || Number.isNaN(y)) return false;
   return x === y;
 }
 
@@ -287,7 +281,7 @@ function extractPrinterTag(presetName: string): { token: string | null; nozzle: 
   const nozzleOnly = suffix.match(/^([\d.]+)\s*(?:mm)?\s*(?:nozzle)?$/i);
   if (nozzleOnly) {
     const size = Number.parseFloat(nozzleOnly[1]);
-    if (!Number.isNaN(size) && size >= MIN_NOZZLE_MM && size <= MAX_NOZZLE_MM) {
+    if (size >= MIN_NOZZLE_MM && size <= MAX_NOZZLE_MM) {
       return { token: null, nozzle: nozzleOnly[1] };
     }
   }
@@ -322,7 +316,7 @@ function classifyByBambuName(
     if (
       selectedParts.nozzle !== null
       && parsed.nozzle !== null
-      && !sameNozzle(parsed.nozzle, selectedParts.nozzle)
+      && !isSameNozzleSize(parsed.nozzle, selectedParts.nozzle)
     ) {
       return 'mismatch';
     }
@@ -352,7 +346,7 @@ function classifyByBambuName(
   // or non-Bambu printer names that happened to match the model.
   if (selectedParts.nozzle !== null) {
     const presetNozzle = parsed.nozzle ?? DEFAULT_NOZZLE;
-    if (!sameNozzle(presetNozzle, selectedParts.nozzle)) return 'mismatch';
+    if (!isSameNozzleSize(presetNozzle, selectedParts.nozzle)) return 'mismatch';
   }
   return 'match';
 }

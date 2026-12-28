@@ -15,25 +15,11 @@ colour-match the 3MF slots against the loaded trays. These tests cover giving
 the Spoolman writer the same two fallbacks.
 """
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.services.spoolman_tracking import _resolve_slot_to_tray_fallback
-
-
-class _AsyncCtx:
-    """Minimal async context manager yielding a stub db session."""
-
-    def __init__(self, db):
-        self._db = db
-
-    async def __aenter__(self):
-        return self._db
-
-    async def __aexit__(self, *exc):
-        return False
 
 
 def _state(**raw):
@@ -134,54 +120,51 @@ class TestResolveSlotToTrayFallback:
         assert source == "none"
 
 
+async def _report_usage(tracking, state, spool_by_tag, archive, *, archive_id):
+    # The first SELECT fetches the tracking row; every later one fetches the
+    # archive for the colour / type rewrites (#1494, #2563).
+    rows = iter([tracking])
+
+    def _next_row(*_args, **_kwargs):
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = next(rows, archive)
+        return result
+
+    db = AsyncMock()
+    db.execute = AsyncMock(side_effect=_next_row)
+    db.delete = AsyncMock()
+    db.commit = AsyncMock()
+
+    client = AsyncMock()
+    client.find_spool_by_tag = AsyncMock(side_effect=lambda tag: spool_by_tag.get(tag))
+    client.use_spool = AsyncMock()
+
+    pm = _patched_pm(state)
+
+    from backend.app.services.spoolman_tracking import report_usage
+
+    with (
+        patch("backend.app.services.spoolman_tracking.async_session", lambda: nullcontext(db)),
+        patch("backend.app.api.routes.settings.get_setting", AsyncMock(return_value="true")),
+        patch(
+            "backend.app.services.spoolman_tracking._get_spoolman_client_with_fallback",
+            AsyncMock(return_value=client),
+        ),
+        patch("backend.app.services.spoolman_tracking._get_printer_serial", AsyncMock(return_value="SER")),
+        patch(
+            "backend.app.services.spoolman_tracking._resolve_spool_id_via_slot_assignment",
+            AsyncMock(return_value=None),
+        ),
+        patch("backend.app.services.printer_manager.printer_manager", pm),
+    ):
+        await report_usage(printer_id=1, archive_id=archive_id)
+    return client
+
+
 class TestReportUsageUsesTheFallback:
     """End-to-end through report_usage: the fallback has to reach
     ``_resolve_global_tray_id`` and change which spool is charged."""
 
-    @staticmethod
-    def _run(tracking, state, spool_by_tag, archive):
-        # The first SELECT fetches the tracking row; every later one fetches the
-        # archive for the colour / type rewrites (#1494, #2563).
-        rows = iter([tracking])
-
-        def _next_row(*_args, **_kwargs):
-            result = MagicMock()
-            result.scalar_one_or_none.return_value = next(rows, archive)
-            return result
-
-        db = AsyncMock()
-        db.execute = AsyncMock(side_effect=_next_row)
-        db.delete = AsyncMock()
-        db.commit = AsyncMock()
-
-        client = AsyncMock()
-        client.find_spool_by_tag = AsyncMock(side_effect=lambda tag: spool_by_tag.get(tag))
-        client.use_spool = AsyncMock()
-
-        pm = _patched_pm(state)
-
-        async def _go():
-            from backend.app.services.spoolman_tracking import report_usage
-
-            with (
-                patch("backend.app.services.spoolman_tracking.async_session", lambda: _AsyncCtx(db)),
-                patch("backend.app.api.routes.settings.get_setting", AsyncMock(return_value="true")),
-                patch(
-                    "backend.app.services.spoolman_tracking._get_spoolman_client_with_fallback",
-                    AsyncMock(return_value=client),
-                ),
-                patch("backend.app.services.spoolman_tracking._get_printer_serial", AsyncMock(return_value="SER")),
-                patch(
-                    "backend.app.services.spoolman_tracking._resolve_spool_id_via_slot_assignment",
-                    AsyncMock(return_value=None),
-                ),
-                patch("backend.app.services.printer_manager.printer_manager", pm),
-            ):
-                await report_usage(printer_id=1, archive_id=42)
-
-        return _go, client
-
-    @pytest.mark.asyncio
     async def test_mqtt_mapping_charges_the_tray_the_printer_named(self):
         """One-slot print whose filament actually came from AMS slot 4
         (global tray 3). With no stored mapping the positional default charges
@@ -205,15 +188,13 @@ class TestReportUsageUsesTheFallback:
         }
         archive = SimpleNamespace(filament_color="#FF0000", filament_type="PLA")
 
-        run, client = self._run(tracking, state, spools, archive)
-        await run()
+        client = await _report_usage(tracking, state, spools, archive, archive_id=42)
 
         client.use_spool.assert_awaited_once_with(300, 25.0)
         # And the visible half of the bug: the archive keeps the red it was
         # printed in instead of being rewritten to the wrong spool's white.
         assert archive.filament_color == "#FF0000"
 
-    @pytest.mark.asyncio
     async def test_a_stored_mapping_is_never_second_guessed(self):
         """Print start captured the real ams_mapping (LAN print, or a Bambuddy
         queue job). That is the slicer's own instruction and outranks anything
@@ -237,7 +218,6 @@ class TestReportUsageUsesTheFallback:
         }
         archive = SimpleNamespace(filament_color="#FF0000", filament_type="PLA")
 
-        run, client = self._run(tracking, state, spools, archive)
-        await run()
+        client = await _report_usage(tracking, state, spools, archive, archive_id=42)
 
         client.use_spool.assert_awaited_once_with(100, 25.0)

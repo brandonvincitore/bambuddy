@@ -6,18 +6,7 @@ Background
 
 MQTT bursts can deliver two ``ams_data`` push frames for the same printer ~30
 ms apart (observed in the wild: H2D + dual AMS at K-profile load + RFID-read
-boundaries). Without serialisation, both ``on_ams_change`` callbacks read
-"no assignment for ``(printer, ams, tray)``" in their respective sessions,
-both call ``auto_assign_spool``, both ``INSERT``, and the second commit
-violates ``spool_assignment_printer_id_ams_id_tray_id_key``:
-
-    asyncpg.exceptions.UniqueViolationError: duplicate key value violates
-    unique constraint "spool_assignment_printer_id_ams_id_tray_id_key"
-    DETAIL:  Key (printer_id, ams_id, tray_id)=(1, 0, 0) already exists.
-
-SQLite's WAL serialises writes so the bug stayed latent there for ~7 weeks.
-It surfaced when optional Postgres support landed and asyncpg started
-allowing true concurrent transactions.
+boundaries). See ``ams_assignment_lock`` for the resulting assignment race.
 
 These tests assert the lock primitive's properties, not the full
 ``on_ams_change`` flow — wiring the whole callback through a real DB at unit
@@ -66,7 +55,6 @@ class TestLockKeySeparation:
 
 
 class TestLockSerialisesConcurrentCallbacks:
-    @pytest.mark.asyncio
     async def test_second_acquirer_waits_for_first(self):
         """The exact race the bug fix targets: two coroutines for the same
         printer must serialise inside the lock, so the second only enters
@@ -108,7 +96,6 @@ class TestLockSerialisesConcurrentCallbacks:
 
         assert order == ["first-enter", "first-exit", "second-enter"]
 
-    @pytest.mark.asyncio
     async def test_different_printers_run_in_parallel(self):
         """Cross-printer independence: two callbacks for distinct printers
         must NOT block each other, otherwise a single slow printer would

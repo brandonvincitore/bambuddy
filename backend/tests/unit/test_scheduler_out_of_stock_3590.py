@@ -9,7 +9,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import text
 
 from backend.app.core.filament_scope import (
     file_hold_message,
@@ -18,7 +18,6 @@ from backend.app.core.filament_scope import (
     unlisted_file_hold_message,
 )
 from backend.app.models.printer import Printer
-from backend.app.models.settings import Settings
 from backend.app.services.inventory_stock import StockEntry
 from backend.app.services.print_scheduler import (
     _NO_STOCK_SUFFIX,
@@ -52,16 +51,7 @@ def _sched(on: bool = True) -> PrintScheduler:
 
 async def _setting(ctx, on: bool) -> None:
     """The install-wide setting a queue pass reads."""
-    async with ctx.session_maker() as db:
-        value = "true" if on else "false"
-        row = (
-            await db.execute(select(Settings).where(Settings.key == "filament_override_inventory"))
-        ).scalar_one_or_none()
-        if row is None:
-            db.add(Settings(key="filament_override_inventory", value=value))
-        else:
-            row.value = value
-        await db.commit()
+    await filament_first._set(ctx, "filament_override_inventory", "true" if on else "false")
 
 
 async def _set_on(ctx) -> None:
@@ -98,7 +88,6 @@ class TestMatcherReason:
                     db, "X1C", set(), filament_overrides=overrides, out_of_stock=out
                 )
 
-    @pytest.mark.asyncio
     async def test_zero_stock_adds_the_suffix(self, queue_db):
         out: list[str] = []
         pid, reason = await self._find(queue_db, (0, 0.0), out=out)
@@ -106,19 +95,16 @@ class TestMatcherReason:
         assert reason == f"No matching material/color. Waiting on PLA (Earth Brown){_NO_STOCK_SUFFIX}"
         assert out == ["PLA (Earth Brown)"]
 
-    @pytest.mark.asyncio
     async def test_stock_left_keeps_the_reason(self, queue_db):
         out: list[str] = []
         _, reason = await self._find(queue_db, (2, 400.0), out=out)
         assert reason == "No matching material/color. Waiting on PLA (Earth Brown)"
         assert out == []
 
-    @pytest.mark.asyncio
     async def test_unknown_stock_keeps_the_reason(self, queue_db):
         _, reason = await self._find(queue_db, None)
         assert reason == "No matching material/color. Waiting on PLA (Earth Brown)"
 
-    @pytest.mark.asyncio
     async def test_no_overrides_never_asks_the_inventory(self, queue_db):
         scheduler = _sched()
         stock = AsyncMock(return_value=_stock((0, 0.0)))
@@ -132,14 +118,10 @@ class TestMatcherReason:
         assert _NO_STOCK_SUFFIX not in reason
         stock.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_an_inventory_with_no_spools_is_unknown(self, queue_db):
-        _, reason = await self._find(queue_db, None)
-        assert reason == "No matching material/color. Waiting on PLA (Earth Brown)"
         _, reason = await self._find(queue_db, [])  # inventory read fine, nothing ever stocked
         assert reason == "No matching material/color. Waiting on PLA (Earth Brown)"
 
-    @pytest.mark.asyncio
     async def test_a_failing_lookup_is_unknown_and_read_once(self, queue_db):
         scheduler = _sched()
         boom = AsyncMock(side_effect=RuntimeError("boom"))
@@ -151,7 +133,6 @@ class TestMatcherReason:
                 await db.execute(text("SELECT 1"))  # the session is still usable
         boom.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_suffix_goes_to_the_exact_entry_despite_case_and_duplicates(self, queue_db):
         scheduler = _sched()
         other = {**FORCED[0], "color": "#00FF00", "color_name": "Green"}
@@ -181,7 +162,6 @@ class TestQueuePass:
             await _run(ctx, scheduler, short=set(), launched=MagicMock())
         return notify
 
-    @pytest.mark.asyncio
     async def test_fires_once_on_the_transition_and_not_again(self, queue_db):
         item_id = await _add_item(queue_db, filament_overrides=json.dumps(FORCED))
         scheduler = _sched()
@@ -198,7 +178,6 @@ class TestQueuePass:
         assert (await self._pass(queue_db, scheduler, (0, 0.0))).await_count == 0
         assert (await self._pass(queue_db, _sched(), (0, 0.0))).await_count == 0
 
-    @pytest.mark.asyncio
     async def test_a_second_filament_running_out_rewrites_the_reason_without_a_second_event(self, queue_db):
         """Once per job: a reason that changes but named a shortage before does not fire again."""
         petg = {"slot_id": 2, "type": "PETG", "color": "#0000FF", "color_name": "Blue", "force_color_match": True}
@@ -221,7 +200,6 @@ class TestQueuePass:
         second = (await _get_item(queue_db, item_id)).waiting_reason
         assert second.endswith(f"PETG (Blue){_NO_STOCK_SUFFIX}, PLA (Earth Brown){_NO_STOCK_SUFFIX}")
 
-    @pytest.mark.asyncio
     async def test_no_event_with_stock_or_unknown(self, queue_db):
         item_id = await _add_item(queue_db, filament_overrides=json.dumps(FORCED))
         for stock in ((3, 500.0), None):
@@ -230,7 +208,6 @@ class TestQueuePass:
         item = await _get_item(queue_db, item_id)
         assert _NO_STOCK_SUFFIX not in item.waiting_reason
 
-    @pytest.mark.asyncio
     async def test_fires_when_stock_runs_out_while_waiting(self, queue_db):
         item_id = await _add_item(queue_db, filament_overrides=json.dumps(FORCED))
         scheduler = _sched()
@@ -239,7 +216,6 @@ class TestQueuePass:
         item = await _get_item(queue_db, item_id)
         assert _NO_STOCK_SUFFIX in item.waiting_reason
 
-    @pytest.mark.asyncio
     async def test_a_notification_failure_does_not_stop_the_queue(self, queue_db):
         item_id = await _add_item(queue_db, filament_overrides=json.dumps(FORCED))
         await _set_on(queue_db)
@@ -275,7 +251,6 @@ def _pinned_scheduler(on: bool = True):
 
 
 class TestPinnedHold:
-    @pytest.mark.asyncio
     async def test_forced_colour_with_no_stock_is_suffixed_and_notified(self):
         scheduler = _pinned_scheduler()
         item = _pinned_item(FORCED)
@@ -291,7 +266,6 @@ class TestPinnedHold:
         assert notify.await_args.kwargs["filament"] == "PLA Earth Brown"
         assert notify.await_args.kwargs["printer_id"] == 8
 
-    @pytest.mark.asyncio
     async def test_the_reason_names_the_printer_that_holds_the_job(self):
         scheduler = _pinned_scheduler()
         scheduler._get_printer.return_value.name = "A1 Left"
@@ -309,7 +283,6 @@ class TestPinnedHold:
         assert not _is_unmatched_hold_reason("PLA (20 g left, needs 300 g)", "A1 Left")
         assert not _is_unmatched_hold_reason("PLA (needs 300 g)", "A1 Left")
 
-    @pytest.mark.asyncio
     async def test_a_job_released_to_the_pool_names_no_printer(self):
         scheduler = _pinned_scheduler()
         scheduler._get_printer.return_value.name = "A1 Left"
@@ -323,7 +296,6 @@ class TestPinnedHold:
             await scheduler._block_on_unmatched_filament(AsyncMock(), item, release_assignment=True)
         assert item.waiting_reason == "Needs PLA Earth Brown"
 
-    @pytest.mark.asyncio
     async def test_colour_without_a_name_is_shown_as_its_code(self):
         """An override that names no colour (queued over the API) keeps the hex."""
         scheduler = _pinned_scheduler()
@@ -336,7 +308,6 @@ class TestPinnedHold:
             await scheduler._block_on_unmatched_filament(AsyncMock(), item)
         assert item.waiting_reason == "Needs PLA #8B5A2B"
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("requirements", [None, []])
     async def test_a_file_without_requirements_still_names_the_colour(self, requirements):
         """Then the forced overrides are the requirements, and they keep their colour name."""
@@ -361,7 +332,6 @@ class TestPinnedHold:
             (2, ""),
         ]
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("stock", [(2, 300.0), None])
     async def test_stock_left_or_unknown_is_unchanged(self, stock):
         scheduler = _pinned_scheduler()
@@ -375,7 +345,6 @@ class TestPinnedHold:
         assert item.waiting_reason == "Needs PLA Earth Brown"
         notify.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_non_forced_override_is_never_looked_up(self):
         scheduler = _pinned_scheduler()
         item = _pinned_item([{**FORCED[0], "force_color_match": False}])
@@ -390,7 +359,6 @@ class TestPinnedHold:
         stock.assert_not_awaited()
         notify.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_model_path_does_not_refire_when_the_reason_was_already_no_stock(self):
         # The model path clears the reason on assignment, so it hands the one the
         # item had before the pass over.
@@ -463,26 +431,21 @@ class TestStagedHoldReason:
         await _run(ctx, _sched(), short=set(), launched=MagicMock())
         return (await _get_item(ctx, item_id)).waiting_reason
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("reason", SCOPE_HOLDS)
     async def test_a_scope_held_job_set_to_manual_start_loses_the_reason(self, queue_db, reason):
         assert await self._reason_after_a_pass(queue_db, reason) is None
 
-    @pytest.mark.asyncio
     async def test_the_reason_naming_its_printer_stays(self, queue_db):
         reason = f"X1C-1 needs PLA Earth Brown{_NO_STOCK_SUFFIX}"
         assert await self._reason_after_a_pass(queue_db, reason) == reason
 
-    @pytest.mark.asyncio
     async def test_the_reason_stays_on_a_printer_named_with_the_word(self, queue_db):
         reason = "Bay 2 needs service needs PLA Earth Brown"
         assert await self._reason_after_a_pass(queue_db, reason, printer_name="Bay 2 needs service") == reason
 
-    @pytest.mark.asyncio
     async def test_a_reason_naming_another_printer_is_cleared(self, queue_db):
         assert await self._reason_after_a_pass(queue_db, "X1C-2 needs PLA Earth Brown") is None
 
-    @pytest.mark.asyncio
     async def test_the_form_without_a_printer_stays(self, queue_db):
         reason = "Needs PLA #8B5A2B"
         assert await self._reason_after_a_pass(queue_db, reason) == reason
@@ -507,7 +470,6 @@ class TestPoweredOffPrinters:
                     db, "X1C", set(), filament_overrides=FORCED, out_of_stock=out
                 )
 
-    @pytest.mark.asyncio
     async def test_all_candidates_off_still_get_the_suffix(self, queue_db):
         out: list[str] = []
         pid, reason = await self._find(queue_db, _sched(), out)
@@ -515,7 +477,6 @@ class TestPoweredOffPrinters:
         assert _NO_STOCK_SUFFIX in reason
         assert out == ["PLA (Earth Brown)"]
 
-    @pytest.mark.asyncio
     async def test_event_fires_once_across_a_power_cycle(self, queue_db):
         item_id = await _add_item(queue_db, filament_overrides=json.dumps(FORCED))
         await _set_on(queue_db)
@@ -542,7 +503,6 @@ class TestPoweredOffPrinters:
 class TestSettingOff:
     """With the setting off (the default) the #3590 behaviour is skipped entirely."""
 
-    @pytest.mark.asyncio
     async def test_model_path_reason_is_plain_and_stock_is_never_read(self, queue_db):
         scheduler = _sched(False)
         stock, inventory = AsyncMock(return_value=_stock((0, 0.0))), AsyncMock(return_value=_stock((0, 0.0)))
@@ -564,7 +524,6 @@ class TestSettingOff:
         stock.assert_not_awaited()
         inventory.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_powered_off_path_is_plain(self, queue_db):
         scheduler = _sched(False)
         stock = AsyncMock(return_value=_stock((0, 0.0)))
@@ -580,7 +539,6 @@ class TestSettingOff:
         assert _NO_STOCK_SUFFIX not in reason
         stock.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_pinned_path_is_plain_and_silent(self):
         scheduler = _pinned_scheduler(False)
         item = _pinned_item(FORCED)
@@ -595,7 +553,6 @@ class TestSettingOff:
         stock.assert_not_awaited()
         notify.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_queue_pass_with_the_setting_unset_or_false(self, queue_db):
         item_id = await _add_item(queue_db, filament_overrides=json.dumps(FORCED))
         stock = AsyncMock(return_value=_stock((0, 0.0)))
@@ -660,7 +617,6 @@ class TestWithLoadedFilamentFirst:
             f"Waiting for filament: X1C-1 (needs PLA (Earth Brown){_NO_STOCK_SUFFIX}){self.PRIORITY}"
         )
 
-    @pytest.mark.asyncio
     async def test_the_stock_hint_comes_before_the_priority_suffix(self, ctx):
         item_id = await self._job(ctx, "48")
         waiting, out = await self._pass(ctx, PrintScheduler())
@@ -671,7 +627,6 @@ class TestWithLoadedFilamentFirst:
         # With a limit the one "job waiting" notification is the priority moment.
         waiting.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_countdown_change_sends_neither_event_again(self, ctx):
         item_id = await self._job(ctx, "48")
         scheduler = PrintScheduler()
@@ -691,7 +646,6 @@ class TestWithLoadedFilamentFirst:
         out.assert_not_awaited()
         waiting.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_priority_is_announced_once_on_a_reason_that_names_the_shortage(self, ctx):
         item_id = await self._job(ctx, "48")
         scheduler = PrintScheduler()
@@ -711,7 +665,6 @@ class TestWithLoadedFilamentFirst:
             waiting.assert_not_awaited()
             out.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_stock_running_out_under_priority_sends_only_the_stock_event(self, ctx):
         item_id = await self._job(ctx, "48", age_hours=49)
         scheduler = PrintScheduler()
@@ -725,7 +678,6 @@ class TestWithLoadedFilamentFirst:
         waiting.assert_not_awaited()
         out.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_without_a_limit_each_event_is_sent_once(self, ctx):
         item_id = await self._job(ctx, "None")
         scheduler = PrintScheduler()

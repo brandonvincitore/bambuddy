@@ -102,7 +102,6 @@ def base_dir(monkeypatch, tmp_path) -> Path:
     return tmp_path
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("plate_id", "expected"), [(1, 55), (2, 70)])
 async def test_a_job_is_heated_for_its_plate(base_dir, plate_id, expected):
     _3mf(base_dir / "a.3mf", {1: PLA, 2: PETG_PLATE_FILAMENTS})
@@ -111,19 +110,16 @@ async def test_a_job_is_heated_for_its_plate(base_dir, plate_id, expected):
     assert await _queued_plate_bed_temperature(SimpleNamespace(plate_id=plate_id), archive) == expected
 
 
-@pytest.mark.asyncio
 async def test_an_unreadable_file_falls_back_to_the_stored_value(base_dir):
     archive = SimpleNamespace(file_path="gone.3mf", bed_temperature=65)
 
     assert await _queued_plate_bed_temperature(SimpleNamespace(plate_id=2), archive) == 65
 
 
-@pytest.mark.asyncio
 async def test_no_archive_is_zero():
     assert await _queued_plate_bed_temperature(SimpleNamespace(plate_id=None), None) == 0
 
 
-@pytest.mark.asyncio
 async def test_preheat_heats_for_the_job_s_plate(base_dir):
     from unittest.mock import AsyncMock, patch
 
@@ -150,7 +146,6 @@ async def test_preheat_heats_for_the_job_s_plate(base_dir):
     client.set_bed_temperature.assert_called_once_with(55)
 
 
-@pytest.mark.asyncio
 async def test_keep_warm_holds_for_the_next_job_s_plate(base_dir):
     from unittest.mock import patch
 

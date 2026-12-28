@@ -94,9 +94,7 @@ const FALLBACK_PRESETS: FilamentOption[] = [
 export function parsePresetName(name: string): { brand: string; material: string; variant: string } {
   // Remove @printer suffix (e.g., "@Bambu Lab H2D 0.4 nozzle")
   let cleanName = name.replace(/@.*$/, '').trim();
-  // Remove (Custom) tag
   cleanName = cleanName.replace(/\(Custom\)/i, '').trim();
-  // Remove leading # or * markers
   cleanName = cleanName.replace(/^[#*]+\s*/, '').trim();
 
   // Materials list - order matters (longer/more specific first)
@@ -106,7 +104,6 @@ export function parsePresetName(name: string): { brand: string; material: string
     'PCTG', 'PETG', 'PLA', 'ABS', 'ASA', 'PC', 'PA', 'TPU', 'PVA', 'HIPS', 'BVOH', 'PPS', 'PEEK', 'PEI',
   ];
 
-  // Find material in the name
   let material = '';
   let materialIdx = -1;
   for (const m of materials) {
@@ -118,14 +115,12 @@ export function parsePresetName(name: string): { brand: string; material: string
     }
   }
 
-  // Brand is everything before the material
   let brand = '';
   if (materialIdx > 0) {
     brand = cleanName.substring(0, materialIdx).trim();
     brand = brand.replace(/[-_\s]+$/, '');
   }
 
-  // Everything after material is potential variant
   let afterMaterial = '';
   if (materialIdx !== -1 && material) {
     afterMaterial = cleanName.substring(materialIdx + material.length).trim();
@@ -316,21 +311,17 @@ export function buildFilamentOptions(
   return merged.sort((a, b) => a.displayName.localeCompare(b.displayName));
 }
 
-// Find selected preset option
 export function findPresetOption(
   slicerFilament: string,
   filamentOptions: FilamentOption[],
 ): FilamentOption | undefined {
   if (!slicerFilament) return undefined;
 
-  // First try exact match on primary code
   let option = filamentOptions.find(o => o.code === slicerFilament);
   if (!option) {
-    // Try matching against any code in allCodes
     option = filamentOptions.find(o => o.allCodes.includes(slicerFilament));
   }
   if (!option) {
-    // Try case-insensitive match
     const slicerLower = slicerFilament.toLowerCase();
     option = filamentOptions.find(o =>
       o.code.toLowerCase() === slicerLower ||
@@ -365,7 +356,6 @@ export function pairedOptions(
   return options.filter(o => keys.has(o.toLowerCase()));
 }
 
-// Recent colors management
 export function loadRecentColors(): ColorPreset[] {
   try {
     const stored = localStorage.getItem(RECENT_COLORS_KEY);
@@ -582,7 +572,6 @@ export function isMatchingCalibration(
 
   const profileName = cal.name || '';
 
-  // Remove flow type prefixes
   const cleanName = profileName
     .replace(/^High Flow[_\s]+/i, '')
     .replace(/^Standard[_\s]+/i, '')
@@ -596,14 +585,12 @@ export function isMatchingCalibration(
   const materialMatch = parsed.material.toUpperCase() === formData.material.toUpperCase();
   if (!materialMatch) return false;
 
-  // Match brand if specified in form
   if (formData.brand) {
     const brandMatch = parsed.brand.toLowerCase().includes(formData.brand.toLowerCase()) ||
       formData.brand.toLowerCase().includes(parsed.brand.toLowerCase());
     if (!brandMatch) return false;
   }
 
-  // Match variant/subtype if specified in form
   if (formData.subtype) {
     const variantMatch = parsed.variant.toLowerCase().includes(formData.subtype.toLowerCase()) ||
       formData.subtype.toLowerCase().includes(parsed.variant.toLowerCase()) ||

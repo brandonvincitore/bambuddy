@@ -49,7 +49,6 @@ async function dropOldBuildAssets(response) {
   }
 }
 
-// Install event - cache static assets
 self.addEventListener('install', (event) => {
   console.log('[SW] Installing service worker...');
   event.waitUntil(
@@ -58,7 +57,6 @@ self.addEventListener('install', (event) => {
       return cache.addAll(STATIC_ASSETS);
     })
   );
-  // Activate immediately
   self.skipWaiting();
 });
 
@@ -91,6 +89,40 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+async function cacheResponse(cacheName, request, response) {
+  try {
+    const clone = response.clone();
+    const cache = await caches.open(cacheName);
+    await cache.put(request, clone);
+  } catch {
+    // A cache write can fail (for example, on quota or partial responses).
+  }
+}
+
+async function cacheDuringFetch(event, cacheName, response) {
+  const write = cacheResponse(cacheName, event.request, response);
+  try {
+    event.waitUntil(write);
+  } catch {
+    // If the event cannot be extended, keep the response promise pending.
+    await write;
+  }
+}
+
+async function cacheFirst(event, cacheName, rejectHtml = false) {
+  const { request } = event;
+  const cached = await caches.match(request);
+  if (cached) return cached;
+
+  const response = await fetch(request);
+  // Hashed files stay in the cache, so skip HTML returned by a proxy.
+  const isHtml = rejectHtml && (response.headers.get('content-type') || '').includes('text/html');
+  if (response.ok && !isHtml) {
+    await cacheDuringFetch(event, cacheName, response);
+  }
+  return response;
+}
+
 function isLoginPage(url) {
   return url.origin === self.location.origin && (url.pathname === '/login' || url.pathname === '/login/');
 }
@@ -116,7 +148,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Skip non-GET requests
   if (request.method !== 'GET') {
     return;
   }
@@ -129,10 +160,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Skip WebSocket connections
-  if (url.protocol === 'ws:' || url.protocol === 'wss:') {
-    return;
-  }
 
   // The page polls /health to learn whether the server is back (#3175); an
   // answer from the cache would say it is when it is not.
@@ -162,7 +189,6 @@ self.addEventListener('fetch', (event) => {
     }
     event.respondWith(
       fetch(request).catch(() => {
-        // Return offline response for API failures
         return new Response(
           JSON.stringify({ error: 'offline', message: 'You are currently offline' }),
           {
@@ -186,23 +212,7 @@ self.addEventListener('fetch', (event) => {
     url.pathname.endsWith('.ico') ||
     url.pathname.endsWith('.woff2')
   ) {
-    event.respondWith(
-      caches.match(request).then((cached) => {
-        if (cached) {
-          return cached;
-        }
-        return fetch(request).then((response) => {
-          // Cache successful responses
-          if (response.ok) {
-            const clone = response.clone();
-            caches.open(STATIC_CACHE).then((cache) => {
-              cache.put(request, clone);
-            });
-          }
-          return response;
-        });
-      })
-    );
+    event.respondWith(cacheFirst(event, STATIC_CACHE));
     return;
   }
 
@@ -210,24 +220,7 @@ self.addEventListener('fetch', (event) => {
   // the cache, so an installed app opens without asking the server for the
   // bundle. The backend marks them immutable too.
   if (HASHED_ASSET_RE.test(url.pathname)) {
-    event.respondWith(
-      caches.match(request).then((cached) => {
-        if (cached) {
-          return cached;
-        }
-        return fetch(request).then((response) => {
-          // Kept for good, so never keep a page a proxy sent for a missing file.
-          const isHtml = (response.headers.get('content-type') || '').includes('text/html');
-          if (response.ok && !isHtml) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(request, clone);
-            });
-          }
-          return response;
-        });
-      })
-    );
+    event.respondWith(cacheFirst(event, CACHE_NAME, true));
     return;
   }
 
@@ -240,13 +233,8 @@ self.addEventListener('fetch', (event) => {
   ) {
     event.respondWith(
       fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(request, clone);
-            });
-          }
+        .then(async (response) => {
+          if (response.ok) await cacheDuringFetch(event, CACHE_NAME, response);
           return response;
         })
         .catch(() => {
@@ -259,18 +247,16 @@ self.addEventListener('fetch', (event) => {
   // HTML pages - network first, fall back to cache
   event.respondWith(
     fetch(request)
-      .then((response) => {
+      .then(async (response) => {
         if (response.ok) {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(request, clone);
-          });
+          const write = cacheDuringFetch(event, CACHE_NAME, response);
           const pruning = dropOldBuildAssets(response.clone());
           try {
             event.waitUntil(pruning);
           } catch {
             // Too late to extend the event in this browser; pruning still runs.
           }
+          await write;
         }
         return response;
       })

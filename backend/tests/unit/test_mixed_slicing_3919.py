@@ -22,27 +22,36 @@ from backend.tests._fixtures.filament_padding_3826 import make_3mf
 PLA = "Bambu PLA Basic @BBL P3C"
 
 
-def mixed_3mf() -> bytes:
-    """The single-filament P3C fixture grown to two physical slots and one mix of them."""
-    source = make_3mf("p3c_single")
+def _rewrite_project_settings(source, update, *, gcode=False):
     out = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(source)) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
         for info in src.infolist():
             data = src.read(info)
             if info.filename == "Metadata/project_settings.config":
                 config = json.loads(data)
-                for key, value in config.items():
-                    if isinstance(value, list) and len(value) == 1 and key.startswith("filament_"):
-                        config[key] = value * 3
-                config["filament_colour"] = ["#0090DA", "#E24585", "#6F517D"]
-                config["filament_is_mixed"] = ["0", "0", "1"]
-                config["filament_mixed_components"] = ["", "", "1,2"]
-                config["filament_mixed_sublayer_ratios"] = ["", "", "0.5000,0.5000"]
-                config["filament_mixed_gradient"] = ["0", "0", "0"]
-                config["filament_mixed_gradient_range"] = ["", "", ""]
+                update(config)
                 data = json.dumps(config).encode()
             dst.writestr(info, data)
+        if gcode:
+            dst.writestr("Metadata/plate_1.gcode", "; sliced")
     return out.getvalue()
+
+
+def mixed_3mf() -> bytes:
+    """The single-filament P3C fixture grown to two physical slots and one mix of them."""
+
+    def update(config):
+        for key, value in config.items():
+            if isinstance(value, list) and len(value) == 1 and key.startswith("filament_"):
+                config[key] = value * 3
+        config["filament_colour"] = ["#0090DA", "#E24585", "#6F517D"]
+        config["filament_is_mixed"] = ["0", "0", "1"]
+        config["filament_mixed_components"] = ["", "", "1,2"]
+        config["filament_mixed_sublayer_ratios"] = ["", "", "0.5000,0.5000"]
+        config["filament_mixed_gradient"] = ["0", "0", "0"]
+        config["filament_mixed_gradient_range"] = ["", "", ""]
+
+    return _rewrite_project_settings(make_3mf("p3c_single"), update)
 
 
 def _config(data: bytes) -> dict:
@@ -53,30 +62,18 @@ def _config(data: bytes) -> dict:
 def remapped_3mf(*, gcode: bool = False) -> bytes:
     """What the sidecar's remap returns for ``mixed_3mf`` plus one added filament:
     the mix moved from slot 3 to 4, with the two settings Studio resets."""
-    source = mixed_3mf()
-    out = io.BytesIO()
-    with zipfile.ZipFile(io.BytesIO(source)) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
-        for info in src.infolist():
-            data = src.read(info)
-            if info.filename == "Metadata/project_settings.config":
-                config = json.loads(data)
-                for key, value in config.items():
-                    if isinstance(value, list) and len(value) == 3 and key.startswith("filament_"):
-                        config[key] = value[:2] + [value[0]] + value[2:]
-                config["filament_colour"] = ["#0090DA", "#E24585", "#FF8000", "#6F517D"]
-                config["filament_is_mixed"] = ["0", "0", "0", "1"]
-                config["filament_mixed_components"] = ["", "", "", "1,2"]
-                config["filament_mixed_gradient_per_part"] = ["0", "0", "0", "0"]
-                config["filament_colour_type"] = ["2", "2", "2", "2"]
-                data = json.dumps(config).encode()
-            dst.writestr(info, data)
-        if gcode:
-            dst.writestr("Metadata/plate_1.gcode", "; sliced")
-    return out.getvalue()
 
+    def update(config):
+        for key, value in config.items():
+            if isinstance(value, list) and len(value) == 3 and key.startswith("filament_"):
+                config[key] = value[:2] + [value[0]] + value[2:]
+        config["filament_colour"] = ["#0090DA", "#E24585", "#FF8000", "#6F517D"]
+        config["filament_is_mixed"] = ["0", "0", "0", "1"]
+        config["filament_mixed_components"] = ["", "", "", "1,2"]
+        config["filament_mixed_gradient_per_part"] = ["0", "0", "0", "0"]
+        config["filament_colour_type"] = ["2", "2", "2", "2"]
 
-# The mocked sidecar client of the last ``_slice``, for a call that raises.
-LAST_SERVICE: list = []
+    return _rewrite_project_settings(mixed_3mf(), update, gcode=gcode)
 
 
 async def _slice(
@@ -85,7 +82,8 @@ async def _slice(
     slicer: str = "bambu_studio",
     raise_errors: bool = False,
     presets: int = 2,
-    remap_returns: bytes | None = None,
+    remap_returns: bytes | Exception | None = None,
+    service: MagicMock | None = None,
     **request_fields,
 ):
     from backend.app.services import preset_resolver, slicer_api as slicer_api_module
@@ -98,9 +96,9 @@ async def _slice(
         plate=1,
         **request_fields,
     )
-    service = MagicMock()
+    if service is None:
+        service = MagicMock()
     service.close = AsyncMock()
-    LAST_SERVICE[:] = [service]
     service.slice_with_profiles = AsyncMock(side_effect=slicer_api_module.SlicerApiServerError("stop here"))
     service.slice_without_profiles = AsyncMock(side_effect=slicer_api_module.SlicerApiServerError("stop here"))
     service.remap_filaments = AsyncMock(
@@ -146,7 +144,6 @@ async def _slice(
 EDIT = MixedEdit(slot_id=3, ratios=[0.4, 0.6], color="#7A5A88")
 
 
-@pytest.mark.asyncio
 class TestMixedEdits:
     async def test_edit_reaches_the_slicer(self):
         service = await _slice(mixed_3mf(), mixed_edits=[EDIT])
@@ -161,12 +158,6 @@ class TestMixedEdits:
         sent = _config(service.slice_without_profiles.await_args.kwargs["model_bytes"])
         assert sent["filament_mixed_sublayer_ratios"][2] == "0.4000,0.6000"
 
-    async def test_the_source_bytes_are_not_changed(self):
-        source = mixed_3mf()
-        before = bytes(source)
-        await _slice(source, mixed_edits=[EDIT])
-        assert source == before
-
     async def test_an_edit_that_does_not_fit_is_a_400(self):
         bad = MixedEdit(slot_id=1, ratios=[0.4, 0.6], color="#7A5A88")
         with pytest.raises(HTTPException) as caught:
@@ -175,7 +166,6 @@ class TestMixedEdits:
         assert "not a mixed filament" in caught.value.detail
 
 
-@pytest.mark.asyncio
 class TestOrca:
     async def test_orca_refuses_a_mixed_project(self):
         with pytest.raises(HTTPException) as caught:
@@ -190,24 +180,18 @@ class TestOrca:
 
 def _with_per_part(data: bytes) -> bytes:
     """``mixed_3mf`` with its mix set per part and shown as a mix (colour type 1)."""
-    out = io.BytesIO()
-    with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
-        for info in src.infolist():
-            payload = src.read(info)
-            if info.filename == "Metadata/project_settings.config":
-                config = json.loads(payload)
-                config["filament_mixed_gradient_per_part"] = ["0", "0", "1"]
-                config["filament_colour_type"] = ["2", "2", "1"]
-                payload = json.dumps(config).encode()
-            dst.writestr(info, payload)
-    return out.getvalue()
+
+    def update(config):
+        config["filament_mixed_gradient_per_part"] = ["0", "0", "1"]
+        config["filament_colour_type"] = ["2", "2", "1"]
+
+    return _rewrite_project_settings(data, update)
 
 
 # An added slot survives the slot trim only when the process prints with it (#3826).
 INTERFACE_ON_3 = {"support_interface_filament": "3", "enable_support": "1"}
 
 
-@pytest.mark.asyncio
 class TestAddedFilament:
     """An added filament goes in after the physical slots, through the slicer's remap."""
 
@@ -265,6 +249,7 @@ class TestAddedFilament:
     async def test_a_sidecar_that_is_down_during_the_remap(self, error, status):
         from backend.app.services import slicer_api as slicer_api_module
 
+        service = MagicMock()
         with pytest.raises(HTTPException) as caught:
             await _slice(
                 mixed_3mf(),
@@ -273,9 +258,10 @@ class TestAddedFilament:
                 process_overrides=INTERFACE_ON_3,
                 remap_returns=getattr(slicer_api_module, error)("down"),
                 raise_errors=True,
+                service=service,
             )
         assert caught.value.status_code == status
-        assert LAST_SERVICE[0].close.await_count == 1
+        service.close.assert_awaited_once()
 
     async def test_no_remap_without_an_added_filament(self):
         service = await _slice(mixed_3mf(), presets=2)
@@ -304,7 +290,6 @@ class TestFilamentsUsedThroughAMix:
 
         assert plate_used_slots(_object_on(mixed_3mf(), 3), 1, set()) == {1, 2, 3}
 
-    @pytest.mark.asyncio
     async def test_each_component_keeps_its_own_preset(self):
         PETG = "Bambu PETG HF @BBL P3C"
         # Slot 1 prints the interface, so it is the plate's lowest used slot: before

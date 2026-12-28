@@ -1,35 +1,15 @@
 """Does a no-3MF fallback archive ever get its timelapse? (#2957 follow-up)
 
-The reporter of #2957 confirmed the archive recovery works and then noticed the
-timelapse is not recovered with it, "even though it's there".
+Fallback archives originally skipped the print-start baseline. A snapshot
+taken at completion could already include the new video and hide it from the
+diff. During an FTPS cool-off, a failed listing could instead look like an
+empty card and cause an older video to be attached to the wrong print.
 
-``_capture_timelapse_baseline_at_start`` says in its own docstring that it must
-be called from every ``on_print_start`` path that proceeds to a real print, and
-what breaks when it is not: the completion scan falls back to snapshotting the
-card *after* the video has landed, so the new file ends up inside the baseline
-and no diff can ever match. ``on_print_start`` has three such paths. The
-new-archive and expected-archive branches call it. The fallback-archive branch
-does not, and nothing else covers it -- ``on_print_running_observed`` is
-restart-recovery only and is suppressed whenever ``on_print_start`` fires.
-
-So a fallback archive reaches completion with no baseline in memory and none on
-the row. These tests pin what happens then. Both drive the scan the way
-``on_print_complete`` does for such an archive: ``_timelapse_baselines.pop``
-misses, so ``baseline_names`` is None.
-
-Two cases, split by whether the five-minute FTPS cool-off that caused the
-fallback has expired by the time the print ends:
-
-  * Longer than the cool-off -- the card is readable at completion, and the
-    self-taken baseline swallows the new video.
-  * Shorter than the cool-off -- the card is *not* readable, so the baseline is
-    empty rather than merely late, and every video on the card reads as new once
-    the cool-off clears inside the poll window.
-
-The fix is two parts. The fallback branch now takes the same baseline as the
-other two whenever the card is readable, and an *empty* listing taken while the
-card is unreadable is no longer believed -- ``list_files_async`` answers [] when
-its connect fails rather than raising, so it looks exactly like an empty card.
+Fallback starts now capture a baseline. The scan tests cover legacy rows
+without one, where a lone unclaimed video can still be attached but multiple
+candidates stay on the card for manual selection, and rows with a persisted
+baseline, where the diff identifies the new video. The capture tests also pin
+what is recorded when the card is readable or unavailable.
 """
 
 from __future__ import annotations
@@ -55,9 +35,7 @@ def _entry(name: str) -> dict:
 
 
 async def _seed(engine) -> tuple[async_sessionmaker, int, int]:
-    """A printer plus the empty fallback archive, exactly as the cool-off
-    branch of ``on_print_start`` writes it -- note ``timelapse_baseline`` is
-    never set there, which is the whole point."""
+    """Seed a printer and a legacy fallback archive with no recorded baseline."""
     maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with maker() as db:
         printer = Printer(

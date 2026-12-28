@@ -1,6 +1,6 @@
 """Schemas for timelapse video processing."""
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class TimelapseInfoResponse(BaseModel):
@@ -25,18 +25,10 @@ class ThumbnailResponse(BaseModel):
 class TimelapseJobResponse(BaseModel):
     """A timelapse re-encode job."""
 
+    model_config = ConfigDict(from_attributes=True)
+
     status: str = Field(description="running, completed, failed or cancelled")
     progress: float | None = Field(default=None, description="Share done, 0.0 to 1.0; null before the first report")
     output_path: str | None = Field(default=None, description="Relative path to the output file, once completed")
     message: str | None = Field(default=None, description="Result message, once completed")
     error: str | None = Field(default=None, description="Why it failed")
-
-    @classmethod
-    def from_job(cls, job) -> "TimelapseJobResponse":
-        return cls(
-            status=job.status,
-            progress=job.progress,
-            output_path=job.output_path,
-            message=job.message,
-            error=job.error,
-        )

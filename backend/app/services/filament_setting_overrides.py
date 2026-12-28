@@ -33,17 +33,13 @@ import json
 import logging
 import math
 import re
-import zipfile
 from collections.abc import Mapping, Sequence
-from io import BytesIO
 from typing import Any, NamedTuple
 
-from backend.app.services.design_settings import _split_changed_keys
-from backend.app.services.process_overrides import _KEY_RE, _normalise_scalar
+from backend.app.services.design_settings import _split_changed_keys, read_project_settings
+from backend.app.services.process_overrides import _KEY_RE
 
 logger = logging.getLogger(__name__)
-
-_PROJECT_SETTINGS = "Metadata/project_settings.config"
 
 
 class FilamentSettingSpec(NamedTuple):
@@ -126,10 +122,7 @@ def normalise_filament_setting(key: str, value: object) -> str:
     if too_low or number > spec.maximum:
         low = f"more than {spec.minimum:g}" if spec.minimum_exclusive else f"at least {spec.minimum:g}"
         raise ValueError(f"{key} must be {low} and at most {spec.maximum:g}, got {value!r}")
-    # The same rendering ``process_overrides`` gives a number.
-    rendered = _normalise_scalar(number)
-    assert rendered is not None
-    return rendered
+    return str(number)
 
 
 def normalise_filament_setting_overrides(
@@ -351,14 +344,7 @@ def file_filament_setting_overrides(config: Any) -> list[dict[str, str]]:
 
 def file_filament_settings_from_3mf(zip_bytes: bytes) -> list[FileSlotSettings]:
     """:func:`file_filament_settings` read from a 3MF's project config."""
-    try:
-        with zipfile.ZipFile(BytesIO(zip_bytes), "r") as zf:
-            if _PROJECT_SETTINGS not in zf.namelist():
-                return []
-            config = json.loads(zf.read(_PROJECT_SETTINGS).decode("utf-8"))
-    except (zipfile.BadZipFile, json.JSONDecodeError, UnicodeDecodeError, OSError, KeyError):
-        return []
-    return file_filament_settings(config)
+    return file_filament_settings(read_project_settings(zip_bytes))
 
 
 def merge_filament_settings(

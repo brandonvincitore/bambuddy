@@ -29,6 +29,15 @@ STALE_SCOPES_SETTING = "mqtt_ha_discovery_stale_scopes"
 _STATUS_FIELDS_FROM_STATE = ("door_open", "active_extruder", "tray_now", "ams", "vt_tray", "hms_errors")
 
 
+def _iso_utc(moment: datetime | None) -> str | None:
+    # Run timestamps are stored as naive UTC.
+    if moment is None:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.isoformat()
+
+
 class MQTTRelayService:
     """Publishes BamBuddy events to an external MQTT broker."""
 
@@ -47,7 +56,6 @@ class MQTTRelayService:
         self._last_printer_status: dict[int, float] = {}  # printer_id -> last publish timestamp
         self._last_printer_connected: dict[int, bool] = {}  # printer_id -> `connected` in the last publish
         self._smart_plug_service = None  # Lazy import to avoid circular dependency
-        self._settings: dict = {}  # Store settings for smart plug service
         self._disconnection_event: threading.Event | None = None
         # Home Assistant MQTT discovery (#3724)
         self.ha_discovery_enabled = False
@@ -110,7 +118,6 @@ class MQTTRelayService:
         self.ha_discovery_enabled = discovery_enabled
         self.ha_discovery_prefix = discovery_prefix
         self._external_url = (settings.get("external_url") or "").strip()
-        self._settings = settings  # Store for smart plug service
         # Panda Breath heaters (#1466) use this broker too; it decides on its own
         # whether to connect, so it is told on every path below, including a
         # broker that was cleared.
@@ -153,12 +160,7 @@ class MQTTRelayService:
     async def _configure_smart_plug_service(self, settings: dict):
         """Configure the MQTT smart plug service with the same broker settings."""
         try:
-            if self._smart_plug_service is None:
-                from backend.app.services.mqtt_smart_plug import mqtt_smart_plug_service
-
-                self._smart_plug_service = mqtt_smart_plug_service
-
-            await self._smart_plug_service.configure(settings)
+            await self.smart_plug_service.configure(settings)
         except Exception as e:
             logger.error("Failed to configure MQTT smart plug service: %s", e)
 
@@ -224,8 +226,6 @@ class MQTTRelayService:
 
             if self.connected:
                 logger.info("MQTT relay connected to %s:%s", broker, port)
-                # Publish online status
-                self._publish_status("online")
                 return True
             else:
                 logger.warning("MQTT relay connection pending to %s:%s", broker, port)
@@ -763,35 +763,30 @@ class MQTTRelayService:
             retain=True,
         )
 
-    async def on_printer_online(self, printer_id: int, printer_name: str, printer_serial: str):
-        """Publish printer came online event."""
+    def _publish_printer_event(
+        self, printer_id: int, printer_name: str, printer_serial: str, event: str, **fields: object
+    ) -> None:
         if not self.enabled or not self.connected:
             return
 
         self._publish(
-            f"{self.topic_prefix}/printers/{printer_serial}/online",
+            f"{self.topic_prefix}/printers/{printer_serial}/{event}",
             {
                 "printer_id": printer_id,
                 "printer_name": printer_name,
                 "printer_serial": printer_serial,
+                **fields,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             },
         )
+
+    async def on_printer_online(self, printer_id: int, printer_name: str, printer_serial: str):
+        """Publish printer came online event."""
+        self._publish_printer_event(printer_id, printer_name, printer_serial, "online")
 
     async def on_printer_offline(self, printer_id: int, printer_name: str, printer_serial: str):
         """Publish printer went offline event."""
-        if not self.enabled or not self.connected:
-            return
-
-        self._publish(
-            f"{self.topic_prefix}/printers/{printer_serial}/offline",
-            {
-                "printer_id": printer_id,
-                "printer_name": printer_name,
-                "printer_serial": printer_serial,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            },
-        )
+        self._publish_printer_event(printer_id, printer_name, printer_serial, "offline")
 
     async def on_print_start(
         self,
@@ -802,19 +797,8 @@ class MQTTRelayService:
         subtask_name: str,
     ):
         """Publish print started event."""
-        if not self.enabled or not self.connected:
-            return
-
-        self._publish(
-            f"{self.topic_prefix}/printers/{printer_serial}/print/started",
-            {
-                "printer_id": printer_id,
-                "printer_name": printer_name,
-                "printer_serial": printer_serial,
-                "filename": filename,
-                "subtask_name": subtask_name,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            },
+        self._publish_printer_event(
+            printer_id, printer_name, printer_serial, "print/started", filename=filename, subtask_name=subtask_name
         )
 
     async def on_print_complete(
@@ -827,26 +811,9 @@ class MQTTRelayService:
         status: str,
     ):
         """Publish print completed event."""
-        if not self.enabled or not self.connected:
-            return
-
-        # Determine topic based on status
-        if status == "completed":
-            topic = f"{self.topic_prefix}/printers/{printer_serial}/print/completed"
-        else:
-            topic = f"{self.topic_prefix}/printers/{printer_serial}/print/failed"
-
-        self._publish(
-            topic,
-            {
-                "printer_id": printer_id,
-                "printer_name": printer_name,
-                "printer_serial": printer_serial,
-                "filename": filename,
-                "subtask_name": subtask_name,
-                "status": status,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            },
+        event = "print/completed" if status == "completed" else "print/failed"
+        self._publish_printer_event(
+            printer_id, printer_name, printer_serial, event, filename=filename, subtask_name=subtask_name, status=status
         )
 
     async def on_ams_change(
@@ -857,19 +824,7 @@ class MQTTRelayService:
         ams_data: list,
     ):
         """Publish AMS filament change event."""
-        if not self.enabled or not self.connected:
-            return
-
-        self._publish(
-            f"{self.topic_prefix}/printers/{printer_serial}/ams/changed",
-            {
-                "printer_id": printer_id,
-                "printer_name": printer_name,
-                "printer_serial": printer_serial,
-                "ams_units": ams_data,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            },
-        )
+        self._publish_printer_event(printer_id, printer_name, printer_serial, "ams/changed", ams_units=ams_data)
 
     async def on_printer_error(
         self,
@@ -879,19 +834,7 @@ class MQTTRelayService:
         errors: list,
     ):
         """Publish printer HMS error event."""
-        if not self.enabled or not self.connected:
-            return
-
-        self._publish(
-            f"{self.topic_prefix}/printers/{printer_serial}/error",
-            {
-                "printer_id": printer_id,
-                "printer_name": printer_name,
-                "printer_serial": printer_serial,
-                "errors": errors,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            },
-        )
+        self._publish_printer_event(printer_id, printer_name, printer_serial, "error", errors=errors)
 
     # =========================================================================
     # Print Queue Events
@@ -1080,12 +1023,6 @@ class MQTTRelayService:
 
     @staticmethod
     def _run_payload(run, archive, printer_name: str | None) -> dict:
-        def iso(moment):
-            # Stored as naive UTC: say so.
-            if moment is None:
-                return None
-            return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).isoformat()
-
         return {
             "run_id": run.id,
             "archive_id": run.archive_id,
@@ -1094,7 +1031,7 @@ class MQTTRelayService:
             "printer_name": printer_name or run.printer_name,
             "plate_id": run.plate_id,
             "status": run.status,
-            "started_at": iso(run.started_at),
+            "started_at": _iso_utc(run.started_at),
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 
@@ -1113,12 +1050,9 @@ class MQTTRelayService:
         if not self.enabled or not self.connected:
             return
         payload = self._run_payload(run, archive, printer_name)
-        completed_at = run.completed_at
-        if completed_at is not None and completed_at.tzinfo is None:
-            completed_at = completed_at.replace(tzinfo=timezone.utc)
         payload.update(
             {
-                "completed_at": completed_at.isoformat() if completed_at is not None else None,
+                "completed_at": _iso_utc(run.completed_at),
                 "duration_seconds": run.duration_seconds,
                 # Not measured: an end found at a reconnect, its time the
                 # estimate or nothing (0).

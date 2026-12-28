@@ -36,7 +36,6 @@ async def test_queueing_a_library_file_with_archive_0(async_client: AsyncClient,
     )
 
     assert response.status_code == 200, response.text
-    db_session.expire_all()
     stored = (await db_session.execute(select(PrintQueueItem.archive_id, PrintQueueItem.library_file_id))).one()
     assert tuple(stored) == (None, file_id)
 
@@ -84,5 +83,4 @@ async def test_a_project_with_parent_0_has_no_parent(async_client: AsyncClient, 
 
     assert response.status_code == 200, response.text
     assert response.json()["parent_id"] is None
-    db_session.expire_all()
     assert (await db_session.execute(select(Project.parent_id))).scalar() is None

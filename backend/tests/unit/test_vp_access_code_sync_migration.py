@@ -8,74 +8,11 @@ failed at the second hop. The migration in ``run_migrations`` rewrites
 mismatched rows on the next boot after upgrade.
 """
 
-from __future__ import annotations
-
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from backend.app.core.database import run_migrations
-
-
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    """Force the SQLite branch regardless of test env settings."""
-    from backend.app.core import db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    from backend.app.core import database as database_module
-
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
-
-
-def _register_all_models():
-    """run_migrations touches multiple tables; the full schema must exist."""
-    from backend.app.models import (  # noqa: F401
-        ams_history,
-        ams_label,
-        api_key,
-        archive,
-        color_catalog,
-        external_link,
-        filament,
-        group,
-        kprofile_note,
-        maintenance,
-        notification,
-        notification_template,
-        print_log,
-        print_queue,
-        printer,
-        project,
-        project_bom,
-        settings,
-        slot_preset,
-        smart_plug,
-        smart_plug_energy_snapshot,
-        spool,
-        spool_assignment,
-        spool_catalog,
-        spool_k_profile,
-        spool_usage_history,
-        spoolbuddy_device,
-        user,
-        user_email_pref,
-        virtual_printer,
-    )
-
-
-@pytest.fixture
-async def engine():
-    from backend.app.core.database import Base
-
-    _register_all_models()
-
-    eng = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
-    async with eng.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    yield eng
-    await eng.dispose()
 
 
 async def _seed_printer(engine, printer_id: int, name: str, access_code: str) -> None:
@@ -98,12 +35,11 @@ async def _seed_printer(engine, printer_id: int, name: str, access_code: str) ->
         await session.commit()
 
 
-@pytest.mark.asyncio
-async def test_non_proxy_vp_with_target_inherits_access_code(engine):
+async def test_non_proxy_vp_with_target_inherits_access_code(sqlite_engine):
     """A non-proxy VP with a mismatched access_code gets corrected to match
     the target printer's code on the next boot."""
-    await _seed_printer(engine, 1, "Real X1C", "REALCODE")
-    async with engine.begin() as conn:
+    await _seed_printer(sqlite_engine, 1, "Real X1C", "REALCODE")
+    async with sqlite_engine.begin() as conn:
         await conn.execute(
             text(
                 "INSERT INTO virtual_printers "
@@ -112,21 +48,20 @@ async def test_non_proxy_vp_with_target_inherits_access_code(engine):
             )
         )
 
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await run_migrations(conn)
 
-    async with engine.connect() as conn:
+    async with sqlite_engine.connect() as conn:
         code = (await conn.execute(text("SELECT access_code FROM virtual_printers WHERE id = 1"))).scalar()
     assert code == "REALCODE"
 
 
-@pytest.mark.asyncio
-async def test_proxy_vp_access_code_is_left_alone(engine):
+async def test_proxy_vp_access_code_is_left_alone(sqlite_engine):
     """Proxy-mode VPs are NOT touched — the proxy already uses the target's
     code transparently at the protocol level, and the model column can
     legitimately hold an unused access_code value."""
-    await _seed_printer(engine, 1, "Real X1C", "REALCODE")
-    async with engine.begin() as conn:
+    await _seed_printer(sqlite_engine, 1, "Real X1C", "REALCODE")
+    async with sqlite_engine.begin() as conn:
         await conn.execute(
             text(
                 "INSERT INTO virtual_printers "
@@ -135,20 +70,19 @@ async def test_proxy_vp_access_code_is_left_alone(engine):
             )
         )
 
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await run_migrations(conn)
 
-    async with engine.connect() as conn:
+    async with sqlite_engine.connect() as conn:
         code = (await conn.execute(text("SELECT access_code FROM virtual_printers WHERE id = 1"))).scalar()
     assert code == "PROXYCDE"
 
 
-@pytest.mark.asyncio
-async def test_already_matching_vp_is_left_alone(engine):
+async def test_already_matching_vp_is_left_alone(sqlite_engine):
     """A VP whose code already equals the target's needs no change.
     Confirms the WHERE clause excludes synced rows so re-running is a no-op."""
-    await _seed_printer(engine, 1, "Real X1C", "MATCHED1")
-    async with engine.begin() as conn:
+    await _seed_printer(sqlite_engine, 1, "Real X1C", "MATCHED1")
+    async with sqlite_engine.begin() as conn:
         await conn.execute(
             text(
                 "INSERT INTO virtual_printers "
@@ -157,21 +91,20 @@ async def test_already_matching_vp_is_left_alone(engine):
             )
         )
 
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await run_migrations(conn)
     # Re-run to prove idempotency.
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await run_migrations(conn)
 
-    async with engine.connect() as conn:
+    async with sqlite_engine.connect() as conn:
         code = (await conn.execute(text("SELECT access_code FROM virtual_printers WHERE id = 1"))).scalar()
     assert code == "MATCHED1"
 
 
-@pytest.mark.asyncio
-async def test_non_proxy_vp_without_target_is_left_alone(engine):
+async def test_non_proxy_vp_without_target_is_left_alone(sqlite_engine):
     """No target = no bridge = nothing to derive from. The VP keeps its own code."""
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await conn.execute(
             text(
                 "INSERT INTO virtual_printers "
@@ -180,20 +113,19 @@ async def test_non_proxy_vp_without_target_is_left_alone(engine):
             )
         )
 
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await run_migrations(conn)
 
-    async with engine.connect() as conn:
+    async with sqlite_engine.connect() as conn:
         code = (await conn.execute(text("SELECT access_code FROM virtual_printers WHERE id = 1"))).scalar()
     assert code == "STANDALN"
 
 
-@pytest.mark.asyncio
-async def test_null_vp_access_code_with_target_gets_populated(engine):
+async def test_null_vp_access_code_with_target_gets_populated(sqlite_engine):
     """A VP with no access_code at all (NULL) but a target set is treated
     as a divergence — the migration populates it from the target."""
-    await _seed_printer(engine, 1, "Real X1C", "FRESHCDE")
-    async with engine.begin() as conn:
+    await _seed_printer(sqlite_engine, 1, "Real X1C", "FRESHCDE")
+    async with sqlite_engine.begin() as conn:
         await conn.execute(
             text(
                 "INSERT INTO virtual_printers "
@@ -202,21 +134,20 @@ async def test_null_vp_access_code_with_target_gets_populated(engine):
             )
         )
 
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await run_migrations(conn)
 
-    async with engine.connect() as conn:
+    async with sqlite_engine.connect() as conn:
         code = (await conn.execute(text("SELECT access_code FROM virtual_printers WHERE id = 1"))).scalar()
     assert code == "FRESHCDE"
 
 
-@pytest.mark.asyncio
-async def test_multi_vp_sync_one_run(engine):
+async def test_multi_vp_sync_one_run(sqlite_engine):
     """Multiple mismatched VPs against different targets are all corrected
     in a single migration pass."""
-    await _seed_printer(engine, 1, "Printer A", "AAAAAAAA")
-    await _seed_printer(engine, 2, "Printer B", "BBBBBBBB")
-    async with engine.begin() as conn:
+    await _seed_printer(sqlite_engine, 1, "Printer A", "AAAAAAAA")
+    await _seed_printer(sqlite_engine, 2, "Printer B", "BBBBBBBB")
+    async with sqlite_engine.begin() as conn:
         await conn.execute(
             text(
                 "INSERT INTO virtual_printers "
@@ -227,10 +158,10 @@ async def test_multi_vp_sync_one_run(engine):
             )
         )
 
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await run_migrations(conn)
 
-    async with engine.connect() as conn:
+    async with sqlite_engine.connect() as conn:
         result = await conn.execute(text("SELECT id, access_code FROM virtual_printers ORDER BY id"))
         rows = dict(result.fetchall())
 

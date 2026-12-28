@@ -52,7 +52,6 @@ async def _configure_backup(async_client: AsyncClient) -> None:
     assert response.status_code == 200, response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "push",
@@ -86,7 +85,6 @@ async def test_a_failed_backup_reports_no_header_value(async_client: AsyncClient
     assert "Illegal header value [REDACTED]" in logs.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_stored_token_test_reports_no_header_value(async_client: AsyncClient):
     await _configure_backup(async_client)
@@ -101,7 +99,6 @@ async def test_the_stored_token_test_reports_no_header_value(async_client: Async
     assert "Illegal header value [REDACTED]" in response.text
 
 
-@pytest.mark.asyncio
 async def test_the_home_assistant_test_reports_no_header_value():
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
@@ -115,7 +112,6 @@ async def test_the_home_assistant_test_reports_no_header_value():
     assert "Illegal header value [REDACTED]" in result["error"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_errors_stored_before_masking_are_served_masked(async_client: AsyncClient, db_session):
     """Rows written by an earlier version still hold the quoted value."""
@@ -145,7 +141,6 @@ async def test_errors_stored_before_masking_are_served_masked(async_client: Asyn
         assert "Illegal header value [REDACTED]" in response.text, path
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_restore_commit_list_reports_no_header_value(async_client: AsyncClient):
     await _configure_backup(async_client)
@@ -161,7 +156,6 @@ async def test_the_restore_commit_list_reports_no_header_value(async_client: Asy
     assert "Illegal header value [REDACTED]" in response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_obico_status_reports_no_header_value(async_client: AsyncClient):
     from backend.app.services.obico_detection import obico_detection_service

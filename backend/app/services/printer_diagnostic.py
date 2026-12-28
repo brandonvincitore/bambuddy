@@ -198,8 +198,6 @@ def _auth_reason_params(reason: str | None) -> dict:
 
 def _camera_port_for_printer(printer: Printer | None) -> tuple[int, str]:
     """Return the model-specific camera diagnostic port and display protocol."""
-    if not printer:
-        return PORT_RTSPS, "RTSPS"
     model = getattr(printer, "model", None)
     if not model:
         return PORT_RTSPS, "RTSPS"

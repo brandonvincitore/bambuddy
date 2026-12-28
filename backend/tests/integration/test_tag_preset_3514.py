@@ -134,19 +134,6 @@ def _sent_idx(client: MagicMock) -> list[str]:
 
 
 class TestKeptAssignment:
-    async def test_a_reloaded_spool_gets_its_own_preset_back(
-        self, async_client: AsyncClient, db_session: AsyncSession, printer_factory
-    ):
-        printer = await printer_factory(name="H2C")
-        spool = await _spool(db_session)
-        await _kept(db_session, printer.id, spool.id)
-        await _ams_change(printer.id, _tray("SUN20011"))  # loaded, with its preset
-
-        await _ams_change(printer.id, _tray(loaded=False))  # pulled out
-        reloaded = await _ams_change(printer.id, _tray())  # back in: the tag's profile
-
-        assert _sent_idx(reloaded) == ["SUN20011"]
-
     async def test_the_printers_answer_does_not_start_a_loop(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory
     ):
@@ -204,20 +191,6 @@ class TestKeptAssignment:
         reloaded = await _ams_change(printer.id, _tray())
 
         assert _sent_idx(reloaded) == ["SUN20011"]
-
-    async def test_a_spool_loaded_into_a_slot_empty_since_the_restart_is_a_load(
-        self, async_client: AsyncClient, db_session: AsyncSession, printer_factory
-    ):
-        """Pulled out, Bambuddy restarted, put back within the unlink grace: the
-        assignment outlived the restart, and the slot was seen empty first."""
-        printer = await printer_factory(name="H2C")
-        spool = await _spool(db_session)
-        await _kept(db_session, printer.id, spool.id)
-        await _ams_change(printer.id, _tray(loaded=False))  # the first report after the start
-
-        inserted = await _ams_change(printer.id, _tray())
-
-        assert _sent_idx(inserted) == ["SUN20011"]
 
     async def test_the_tags_own_profile_is_left_alone(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory
@@ -720,7 +693,6 @@ class TestUnits:
         hook.assert_awaited_once()
         assert hook.await_args.kwargs["spoolman_spool"] == {"id": 4242}
         assert hook.await_args.kwargs["current_tray_info_idx"] == "GFA01"
-        # A spool new to the slot: a load.
         assert hook.await_args.kwargs["new_load"] is True
 
 

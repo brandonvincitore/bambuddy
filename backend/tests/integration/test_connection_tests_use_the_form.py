@@ -51,7 +51,6 @@ async def ldap_saved(async_client: AsyncClient):
 
 
 class TestLdap:
-    @pytest.mark.asyncio
     async def test_tests_the_form_values(self, async_client, ldap_saved):
         result, tested = await _ldap_test(
             async_client,
@@ -68,13 +67,11 @@ class TestLdap:
         assert tested[0].bind_password == "typed-secret"
         assert tested[0].search_base == "ou=people,dc=example,dc=com"
 
-    @pytest.mark.asyncio
     async def test_an_empty_password_keeps_the_saved_one_for_the_same_server(self, async_client, ldap_saved):
         _, tested = await _ldap_test(async_client, {**LDAP_SAVED, "ldap_bind_password": ""})
 
         assert tested[0].bind_password == "saved-bind-secret"
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "changed",
         [{"ldap_server_url": "ldaps://elsewhere.example.net"}, {"ldap_security": "starttls"}],
@@ -86,14 +83,12 @@ class TestLdap:
         assert "again" in result["message"]
         assert tested == []
 
-    @pytest.mark.asyncio
     async def test_without_a_body_it_tests_the_saved_settings(self, async_client, ldap_saved):
         _, tested = await _ldap_test(async_client, None)
 
         assert tested[0].server_url == "ldaps://ldap.example.com"
         assert tested[0].bind_password == "saved-bind-secret"
 
-    @pytest.mark.asyncio
     async def test_a_saved_ca_certificate_is_used_while_ldap_is_off(self, async_client, db_session, ldap_saved):
         from backend.app.models.settings import Settings
 
@@ -105,7 +100,6 @@ class TestLdap:
         assert tested[0].ca_cert_path == "/certs/ca.pem"
 
 
-@pytest.mark.asyncio
 async def test_ldap_unset_security_is_starttls_as_when_saving(async_client, db_session):
     """Settings saved without a security row: the form's StartTLS is no change of destination."""
     from backend.app.models.settings import Settings
@@ -146,7 +140,6 @@ async def smtp_saved(async_client: AsyncClient):
 
 
 class TestSmtp:
-    @pytest.mark.asyncio
     async def test_tests_the_form_values(self, async_client, smtp_saved):
         result, send = await _smtp_test(
             async_client, {**SMTP_SAVED, "smtp_from_email": "typed@example.com", "smtp_password": "typed-secret"}
@@ -157,13 +150,11 @@ class TestSmtp:
         assert used.smtp_from_email == "typed@example.com"
         assert used.smtp_password == "typed-secret"
 
-    @pytest.mark.asyncio
     async def test_an_empty_password_keeps_the_saved_one_for_the_same_server(self, async_client, smtp_saved):
         _, send = await _smtp_test(async_client, {**SMTP_SAVED, "smtp_password": ""})
 
         assert send.call_args.kwargs["smtp_settings"].smtp_password == "saved-smtp-secret"
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "changed", [{"smtp_host": "mail.elsewhere.example.net"}, {"smtp_port": 2525}, {"smtp_security": "ssl"}]
     )
@@ -174,13 +165,11 @@ class TestSmtp:
         assert "again" in result["message"]
         send.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_without_the_form_it_tests_the_saved_settings(self, async_client, smtp_saved):
         _, send = await _smtp_test(async_client, None)
 
         assert send.call_args.kwargs["smtp_settings"].smtp_host == "smtp.example.com"
 
-    @pytest.mark.asyncio
     async def test_the_form_works_before_anything_was_saved(self, async_client):
         result, send = await _smtp_test(async_client, SMTP_SAVED)
 

@@ -26,7 +26,6 @@ def _template(name: str = "Avery 3490", **layout) -> dict:
     return {"name": name, "layout": {**LAYOUT_3490, **layout}}
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_crud_round_trip(async_client: AsyncClient):
     created = await async_client.post("/api/v1/label-templates", json=_template())
@@ -53,7 +52,6 @@ async def test_crud_round_trip(async_client: AsyncClient):
     assert (await async_client.get("/api/v1/label-templates")).json() == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_list_sorts_naturally(async_client: AsyncClient):
     for name in ("Sheet 10", "sheet 2", "Sheet 1"):
@@ -62,7 +60,6 @@ async def test_list_sorts_naturally(async_client: AsyncClient):
     assert names == ["Sheet 1", "sheet 2", "Sheet 10"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_names_are_unique_ignoring_case_and_spaces(async_client: AsyncClient):
     assert (await async_client.post("/api/v1/label-templates", json=_template("Avery 3490"))).status_code == 201
@@ -70,7 +67,6 @@ async def test_names_are_unique_ignoring_case_and_spaces(async_client: AsyncClie
     assert dup.status_code == 409
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_rename_onto_another_template_is_refused(async_client: AsyncClient):
     await async_client.post("/api/v1/label-templates", json=_template("First"))
@@ -79,7 +75,6 @@ async def test_rename_onto_another_template_is_refused(async_client: AsyncClient
     assert resp.status_code == 409
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_changing_only_the_case_of_its_own_name_is_allowed(async_client: AsyncClient):
     created = (await async_client.post("/api/v1/label-templates", json=_template("avery 3490"))).json()
@@ -88,7 +83,6 @@ async def test_changing_only_the_case_of_its_own_name_is_allowed(async_client: A
     assert resp.json()["name"] == "Avery 3490"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "layout",
@@ -109,7 +103,6 @@ async def test_a_layout_that_cannot_print_is_refused(async_client: AsyncClient, 
     assert (await async_client.get("/api/v1/label-templates")).json() == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_names_match_whatever_the_unicode_composition(async_client: AsyncClient):
     composed = "Caf\u00e9 sheet"
@@ -119,7 +112,6 @@ async def test_names_match_whatever_the_unicode_composition(async_client: AsyncC
     assert (await async_client.post("/api/v1/label-templates", json=_template("CAFÉ SHEET"))).status_code == 409
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_name_that_casefolds_longer_still_fits(async_client: AsyncClient):
     # "İ" lowercases to two characters; 100 of them make a 200-character key.
@@ -127,24 +119,20 @@ async def test_a_name_that_casefolds_longer_still_fits(async_client: AsyncClient
     assert resp.status_code == 201, resp.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_blank_name_is_refused(async_client: AsyncClient):
     resp = await async_client.post("/api/v1/label-templates", json=_template("   "))
     assert resp.status_code == 422
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_unknown_id_is_404(async_client: AsyncClient):
     assert (await async_client.put("/api/v1/label-templates/99999", json=_template())).status_code == 404
     assert (await async_client.delete("/api/v1/label-templates/99999")).status_code == 404
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_routes_require_auth_when_enabled(async_client: AsyncClient):
-    """Every route fails closed without credentials once auth is on."""
     await async_client.post(
         "/api/v1/auth/setup",
         json={"auth_enabled": True, "admin_username": "labeltpl3296admin", "admin_password": "AdminPass1!"},
@@ -185,7 +173,6 @@ class TestPermissions:
             tokens[group_name] = {"Authorization": f"Bearer {create_access_token(data={'sub': user.username})}"}
         return tokens
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_manage_templates(self, async_client: AsyncClient, tokens):
         headers = tokens["Operators"]
@@ -197,7 +184,6 @@ class TestPermissions:
         delete = await async_client.delete(f"/api/v1/label-templates/{template_id}", headers=headers)
         assert delete.status_code == 204
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_viewer_can_list_but_not_change_templates(self, async_client: AsyncClient, tokens):
         created = await async_client.post("/api/v1/label-templates", json=_template(), headers=tokens["Operators"])

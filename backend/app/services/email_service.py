@@ -34,7 +34,6 @@ def generate_secure_password(length: int = 16) -> str:
     Returns:
         A secure random password containing uppercase, lowercase, digits, and special characters
     """
-    # Define character sets
     lowercase = string.ascii_lowercase
     uppercase = string.ascii_uppercase
     digits = string.digits
@@ -48,7 +47,6 @@ def generate_secure_password(length: int = 16) -> str:
         secrets.choice(special),
     ]
 
-    # Fill the rest with random characters from all sets
     all_chars = lowercase + uppercase + digits + special
     password_chars.extend(secrets.choice(all_chars) for _ in range(length - 4))
 
@@ -59,15 +57,7 @@ def generate_secure_password(length: int = 16) -> str:
 
 
 async def get_notification_template(db: AsyncSession, event_type: str) -> NotificationTemplate | None:
-    """Get a notification template by event type from database.
-
-    Args:
-        db: Database session
-        event_type: Type of event (e.g., 'user_created', 'password_reset')
-
-    Returns:
-        NotificationTemplate object or None if not found
-    """
+    """Get a notification template by event type from the database."""
     result = await db.execute(select(NotificationTemplate).where(NotificationTemplate.event_type == event_type))
     return result.scalar_one_or_none()
 
@@ -91,15 +81,7 @@ def render_template(template_str: str, variables: dict[str, Any]) -> str:
 
 
 async def get_smtp_settings(db: AsyncSession) -> SMTPSettings | None:
-    """Get SMTP settings from database.
-
-    Args:
-        db: Database session
-
-    Returns:
-        SMTPSettings object or None if not configured
-    """
-    # Fetch all SMTP-related settings
+    """Get SMTP settings from the database."""
     result = await db.execute(
         select(Settings).where(
             Settings.key.in_(
@@ -119,7 +101,6 @@ async def get_smtp_settings(db: AsyncSession) -> SMTPSettings | None:
     )
     settings_dict = {s.key: s.value for s in result.scalars().all()}
 
-    # Check if minimum required settings are present
     required_keys = ["smtp_host", "smtp_port", "smtp_from_email"]
     if not all(key in settings_dict for key in required_keys):
         return None
@@ -127,7 +108,6 @@ async def get_smtp_settings(db: AsyncSession) -> SMTPSettings | None:
     # Handle migration: convert old smtp_use_tls to smtp_security if needed
     smtp_security = settings_dict.get("smtp_security")
     if not smtp_security:
-        # Migrate from old smtp_use_tls format
         smtp_use_tls = settings_dict.get("smtp_use_tls", "true").lower() == "true"
         smtp_security = "starttls" if smtp_use_tls else "ssl"
 
@@ -146,12 +126,7 @@ async def get_smtp_settings(db: AsyncSession) -> SMTPSettings | None:
 
 
 async def save_smtp_settings(db: AsyncSession, smtp_settings: SMTPSettings) -> None:
-    """Save SMTP settings to database.
-
-    Args:
-        db: Database session
-        smtp_settings: SMTP settings to save
-    """
+    """Save SMTP settings to the database."""
     from backend.app.core.db_dialect import upsert_setting
 
     settings_data = {
@@ -163,11 +138,9 @@ async def save_smtp_settings(db: AsyncSession, smtp_settings: SMTPSettings) -> N
         "smtp_from_name": smtp_settings.smtp_from_name,
     }
 
-    # Only save username if auth is enabled or if provided
     if smtp_settings.smtp_username:
         settings_data["smtp_username"] = smtp_settings.smtp_username
 
-    # Only save password if provided
     if smtp_settings.smtp_password:
         settings_data["smtp_password"] = smtp_settings.smtp_password
 
@@ -218,67 +191,41 @@ def send_email(
     Raises:
         Exception: If email sending fails
     """
+    alternative = MIMEMultipart("alternative")
+    alternative.attach(MIMEText(body_text, "plain"))
+    if body_html:
+        alternative.attach(MIMEText(body_html, "html"))
+
+    msg = alternative
     if image_data and body_html:
-        # multipart/related wraps multipart/alternative so the inline image
-        # travels with the HTML part without becoming a visible attachment.
+        # Keep the inline image with the HTML part without a visible attachment.
         msg = MIMEMultipart("related")
-        msg["From"] = formataddr((smtp_settings.smtp_from_name, smtp_settings.smtp_from_email))
-        msg["To"] = to_email
-        msg["Subject"] = subject
-
-        alt = MIMEMultipart("alternative")
-        alt.attach(MIMEText(body_text, "plain"))
-        alt.attach(MIMEText(body_html, "html"))
-        msg.attach(alt)
-
+        msg.attach(alternative)
         img = MIMEImage(image_data, _subtype="jpeg")
         img.add_header("Content-ID", f"<{image_cid}>")
         img.add_header("Content-Disposition", "inline", filename="photo.jpg")
         msg.attach(img)
-    else:
-        msg = MIMEMultipart("alternative")
-        msg["From"] = formataddr((smtp_settings.smtp_from_name, smtp_settings.smtp_from_email))
-        msg["To"] = to_email
-        msg["Subject"] = subject
 
-        # Attach plain text part
-        msg.attach(MIMEText(body_text, "plain"))
-
-        # Attach HTML part if provided
-        if body_html:
-            msg.attach(MIMEText(body_html, "html"))
-
+    msg["From"] = formataddr((smtp_settings.smtp_from_name, smtp_settings.smtp_from_email))
+    msg["To"] = to_email
+    msg["Subject"] = subject
     add_required_headers(msg, smtp_settings.smtp_from_email)
 
-    # Send email
     try:
         security = smtp_settings.smtp_security
         auth_enabled = smtp_settings.smtp_auth_enabled
 
-        # Validate username is provided when authentication is enabled
         if auth_enabled and smtp_settings.smtp_password:
             if not smtp_settings.smtp_username:
                 raise ValueError("SMTP username is required when authentication is enabled")
 
-        if security == "ssl":
-            # Direct SSL connection (typically port 465)
-            with smtplib.SMTP_SSL(smtp_settings.smtp_host, smtp_settings.smtp_port, timeout=10) as server:
-                if auth_enabled and smtp_settings.smtp_password and smtp_settings.smtp_username:
-                    server.login(smtp_settings.smtp_username, smtp_settings.smtp_password)
-                server.send_message(msg)
-        elif security == "starttls":
-            # STARTTLS upgrade (typically port 587)
-            with smtplib.SMTP(smtp_settings.smtp_host, smtp_settings.smtp_port, timeout=10) as server:
+        smtp_class = smtplib.SMTP_SSL if security == "ssl" else smtplib.SMTP
+        with smtp_class(smtp_settings.smtp_host, smtp_settings.smtp_port, timeout=10) as server:
+            if security == "starttls":
                 server.starttls()
-                if auth_enabled and smtp_settings.smtp_password and smtp_settings.smtp_username:
-                    server.login(smtp_settings.smtp_username, smtp_settings.smtp_password)
-                server.send_message(msg)
-        else:
-            # No encryption (typically port 25) - use with caution
-            with smtplib.SMTP(smtp_settings.smtp_host, smtp_settings.smtp_port, timeout=10) as server:
-                if auth_enabled and smtp_settings.smtp_password and smtp_settings.smtp_username:
-                    server.login(smtp_settings.smtp_username, smtp_settings.smtp_password)
-                server.send_message(msg)
+            if auth_enabled and smtp_settings.smtp_password and smtp_settings.smtp_username:
+                server.login(smtp_settings.smtp_username, smtp_settings.smtp_password)
+            server.send_message(msg)
         logger.info(f"Email accepted by SMTP server for {to_email}")
     except Exception as e:
         logger.error(f"Failed to send email to {to_email}: {e}")
@@ -467,11 +414,9 @@ async def create_welcome_email_from_template(
     Returns:
         Tuple of (subject, text_body, html_body)
     """
-    # Try to get template from database
     template = await get_notification_template(db, "user_created")
 
     if template:
-        # Render template with variables
         variables = {
             "app_name": app_name,
             "username": username,
@@ -483,7 +428,6 @@ async def create_welcome_email_from_template(
         body = render_template(template.body_template, variables).rstrip()
         text_body = f"{body}\n\nUsername: {username}\nPassword: {password}"
 
-        # Create HTML version with embedded login button
         # Escape the body to prevent XSS vulnerabilities and convert newlines to <br> tags
         escaped_body = html.escape(body).replace("\n", "<br>\n")
         html_body = f"""<!DOCTYPE html>
@@ -527,6 +471,8 @@ async def send_user_print_notification(
     username: str,
     variables: dict,
     image_data: bytes | None = None,
+    *,
+    smtp_settings: SMTPSettings | None = None,
 ) -> None:
     """Send a print notification email to a user using Advanced Auth SMTP settings.
 
@@ -540,14 +486,15 @@ async def send_user_print_notification(
             Inlined only when the template explicitly references
             {finish_photo_url} — same opt-in as the provider-based email path
             (#1792), so a user who never asked for a photo never gets one.
+        smtp_settings: Loaded SMTP settings, if the caller has already checked them.
     """
     # Check that advanced auth is enabled (SMTP settings must be configured)
-    smtp_settings = await get_smtp_settings(db)
+    if smtp_settings is None:
+        smtp_settings = await get_smtp_settings(db)
     if not smtp_settings:
         logger.warning("Cannot send user print notification: SMTP settings not configured")
         return
 
-    # Get the template
     template = await get_notification_template(db, event_type)
     if template is None:
         logger.warning("No template found for event type: %s", event_type)

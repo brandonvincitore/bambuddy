@@ -168,23 +168,25 @@ class TestCamWallTokenReachesTheVideo:
     """
 
     async def test_camwall_token_passes_the_camera_stream_gate(self, async_client: AsyncClient):
-        from backend.app.core.auth import verify_camera_stream_token
+        from backend.app.core.auth import camera_stream_access
 
         jwt = await _setup_admin(async_client, suffix="_video")
         camwall_token = await _mint(async_client, jwt, scope="camwall")
 
-        assert await verify_camera_stream_token(camwall_token) == ALL_PRINTERS  # admin-owned: every printer (#1727)
+        access = await camera_stream_access(camwall_token)
+        assert access is not None and access[0] == ALL_PRINTERS
 
     async def test_camera_stream_token_still_passes_its_own_gate(self, async_client: AsyncClient):
         """Regression guard on #1108: widening the accepted scopes must not have
         broken the tokens that were already working.
         """
-        from backend.app.core.auth import verify_camera_stream_token
+        from backend.app.core.auth import camera_stream_access
 
         jwt = await _setup_admin(async_client, suffix="_video_legacy")
         stream_token = await _mint(async_client, jwt, scope="camera_stream")
 
-        assert await verify_camera_stream_token(stream_token) == ALL_PRINTERS  # admin-owned: every printer (#1727)
+        access = await camera_stream_access(stream_token)
+        assert access is not None and access[0] == ALL_PRINTERS
 
     async def test_camwall_gate_rejects_a_camera_stream_token(self, async_client: AsyncClient):
         from backend.app.core.auth import verify_camwall_token

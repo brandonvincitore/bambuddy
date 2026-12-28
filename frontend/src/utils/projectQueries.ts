@@ -20,9 +20,6 @@ const PROJECT_VIEW_QUERY_KEYS = [
  * The default `staleTime` is 60s, so without this a project page visited
  * within a minute of the change serves its cached answer and keeps showing a
  * print that is no longer there — the user has to reload by hand (#2731).
- * Deletes previously invalidated only `['archives']`, and the project-assign
- * mutations only `['projects']`, which refreshed the overview cards but never
- * the detail page they were most likely looking at.
  */
 export function invalidateProjectViews(queryClient: QueryClient) {
   return Promise.all(

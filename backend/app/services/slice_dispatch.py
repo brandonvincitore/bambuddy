@@ -190,5 +190,4 @@ def http_exception_to_job_error(exc) -> _SliceJobError:
     return _SliceJobError(exc.status_code, str(exc.detail))
 
 
-# Module-level singleton, started/stopped by main.py's lifespan.
 slice_dispatch = SliceDispatchService()

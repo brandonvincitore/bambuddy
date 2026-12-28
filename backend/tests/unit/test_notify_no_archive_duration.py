@@ -91,7 +91,6 @@ async def _queue_item(db_session, printer_id: int, **fields) -> None:
 
 
 class TestAPrintFromOutsideBambuddy:
-    @pytest.mark.asyncio
     async def test_is_not_attributed_to_the_job_finished_before_it(self, test_engine, db_session, printer_factory):
         printer = await printer_factory()
         owner = await _user(db_session)
@@ -114,7 +113,6 @@ class TestAPrintFromOutsideBambuddy:
 
 
 class TestAQueueJobWhoseArchiveWasNotFound:
-    @pytest.mark.asyncio
     async def test_is_notified_with_its_owner_and_real_duration(self, test_engine, db_session, printer_factory):
         printer = await printer_factory()
         owner = await _user(db_session)
@@ -135,7 +133,6 @@ class TestAQueueJobWhoseArchiveWasNotFound:
         assert archive_data["actual_time_seconds"] == pytest.approx(1800, abs=60)
         email.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_the_queue_items_cached_estimate_comes_first(self, test_engine, db_session, printer_factory):
         printer = await printer_factory()
         lib_id = await _library_file(db_session, {"print_time_seconds": 5400})
@@ -148,7 +145,6 @@ class TestAQueueJobWhoseArchiveWasNotFound:
 
 
 class TestACompletionReconciledAtReconnect:
-    @pytest.mark.asyncio
     async def test_has_no_actual_duration(self, test_engine, db_session, printer_factory):
         """DB-C9: the printer was offline, the print ended at some unknown time,
         and the reconnect closes the job now -- the gap is not how long it ran."""

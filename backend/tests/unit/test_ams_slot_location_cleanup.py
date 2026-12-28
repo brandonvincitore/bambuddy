@@ -46,7 +46,6 @@ async def _run(engine):
         await _migrate_drop_ams_slot_locations(conn)
 
 
-@pytest.mark.asyncio
 async def test_removes_the_slot_markers_and_keeps_real_locations(engine):
     sm = async_sessionmaker(engine, expire_on_commit=False)
     async with sm() as db:
@@ -68,7 +67,6 @@ async def test_removes_the_slot_markers_and_keeps_real_locations(engine):
         assert await _names(db) == {"Drybox 1", "Shelf A"}
 
 
-@pytest.mark.asyncio
 async def test_keeps_a_marker_a_spool_is_actually_filed_under(engine):
     """Deleting it would strand the spool's location, and someone who has
     deliberately filed spools under that name meant it."""
@@ -93,7 +91,6 @@ async def test_keeps_a_marker_a_spool_is_actually_filed_under(engine):
         assert await _names(db) == {"H2D-1 - AMS A1"}
 
 
-@pytest.mark.asyncio
 async def test_keeps_a_marker_a_legacy_free_text_spool_still_names(engine):
     """Rows predating the location catalogue carry the name without the FK, and
     the rename cascade still matches them on it."""
@@ -112,7 +109,6 @@ async def test_keeps_a_marker_a_legacy_free_text_spool_still_names(engine):
         assert await _names(db) == {"H2D-1 - AMS A1"}
 
 
-@pytest.mark.asyncio
 async def test_runs_exactly_once(engine):
     """A location the user creates afterwards is theirs, whatever it is named."""
     sm = async_sessionmaker(engine, expire_on_commit=False)
@@ -132,7 +128,6 @@ async def test_runs_exactly_once(engine):
         assert await _names(db) == {"H2D-1 - AMS B2"}
 
 
-@pytest.mark.asyncio
 async def test_marks_itself_done_on_an_install_with_nothing_to_remove(engine):
     """Otherwise the whole catalogue is rescanned on every boot for ever."""
     sm = async_sessionmaker(engine, expire_on_commit=False)

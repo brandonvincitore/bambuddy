@@ -10,15 +10,15 @@ from __future__ import annotations
 import os
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
 
-# The run route checks that the source file exists under ``settings.base_dir``,
-# which under test is the project root. The files go in one subdirectory that
-# is removed after each test, named per process so one xdist worker's teardown
-# can't delete another worker's files (as in test_slicer_token_reuse_3029.py).
+from backend.app.models.pipeline_run import PipelineJob, PipelineRun
+from backend.app.models.print_queue import PrintQueueItem
+
 _FILE_DIR = f"test_files_pipeline_runs_{os.getpid()}"
 
 
@@ -84,7 +84,6 @@ async def printer_factory(db_session):
         printer = Printer(**defaults)
         db_session.add(printer)
         await db_session.commit()
-        await db_session.refresh(printer)
         return printer
 
     return _make
@@ -118,7 +117,6 @@ async def library_file_factory(db_session):
         row = LibraryFile(**defaults)
         db_session.add(row)
         await db_session.commit()
-        await db_session.refresh(row)
         return row
 
     return _make
@@ -127,7 +125,6 @@ async def library_file_factory(db_session):
 class TestSlicerPipelineTarget:
     """PUT /slicer-pipelines/{id} accepts the new target fields."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_writes_target(self, async_client: AsyncClient, pipeline_factory, printer_factory):
         printer = await printer_factory()
@@ -141,7 +138,6 @@ class TestSlicerPipelineTarget:
         assert updated["target_kind"] == "specific_printer"
         assert updated["target_printer_id"] == printer.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_target_printer_id_zero_clears(
         self, async_client: AsyncClient, pipeline_factory, printer_factory
@@ -161,7 +157,6 @@ class TestSlicerPipelineTarget:
 class TestCheckEligibility:
     """POST /slicer-pipelines/{id}/check-eligibility surfaces structured issues."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_target_set(
         self,
@@ -179,14 +174,8 @@ class TestCheckEligibility:
         body = resp.json()
         assert body["ok"] is False
         kinds = [i["kind"] for i in body["issues"]]
-        # PR A defaults target_kind to 'printer_class' so a freshly-saved
-        # pipeline with no target_model_class surfaces ``class_not_set``; the
-        # PR B UI path that hadn't pinned a target_printer_id would surface
-        # ``printer_not_set``. Both signal the same thing to the operator;
-        # accept either.
         assert kinds == ["class_not_set"] or kinds == ["printer_not_set"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_printer_disabled(
         self,
@@ -212,18 +201,8 @@ class TestCheckEligibility:
         assert "printer_offline" in kinds
         assert body["ok"] is False
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_online_match_clears_issues(
-        self,
-        async_client: AsyncClient,
-        pipeline_factory,
-        printer_factory,
-        library_file_factory,
-        db_session,
-    ):
-        """Patch printer_manager so AMS slot 0 carries the same canonical
-        type the pipeline's local-tier filament preset declares."""
+    @pytest.fixture
+    async def pla_eligibility_target(self, db_session, printer_factory, pipeline_factory, library_file_factory):
         from backend.app.models.local_preset import LocalPreset
 
         preset = LocalPreset(
@@ -236,7 +215,6 @@ class TestCheckEligibility:
         )
         db_session.add(preset)
         await db_session.commit()
-        await db_session.refresh(preset)
 
         printer = await printer_factory()
         pipeline = await pipeline_factory(
@@ -244,6 +222,13 @@ class TestCheckEligibility:
             filament_presets=[{"source": "local", "id": str(preset.id)}],
         )
         src = await library_file_factory()
+        return printer, pipeline, src
+
+    @pytest.mark.integration
+    async def test_online_match_clears_issues(self, async_client: AsyncClient, pla_eligibility_target):
+        """Patch printer_manager so AMS slot 0 carries the same canonical
+        type the pipeline's local-tier filament preset declares."""
+        printer, pipeline, src = pla_eligibility_target
 
         # The printer reports the generic material in tray_type and the product
         # name in tray_sub_brands, so this is the shape a real AMS sends.
@@ -265,15 +250,9 @@ class TestCheckEligibility:
         assert body["issues"] == []
         assert body["target_printer_name"] == printer.name
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_product_name_in_tray_type_is_reported_as_a_mismatch(
-        self,
-        async_client: AsyncClient,
-        db_session,
-        printer_factory,
-        pipeline_factory,
-        library_file_factory,
+        self, async_client: AsyncClient, pla_eligibility_target
     ):
         """Eligibility answers with the dispatch matcher's type rules, not its own.
 
@@ -281,26 +260,7 @@ class TestCheckEligibility:
         did, so the run cleared the pre-flight and then failed to map the slot.
         Flagging it here is the honest answer even though it is the stricter one.
         """
-        from backend.app.models.local_preset import LocalPreset
-
-        preset = LocalPreset(
-            name="My PLA",
-            preset_type="filament",
-            source="manual",
-            setting="{}",
-            filament_type="PLA",
-            default_filament_colour="#FFFFFF",
-        )
-        db_session.add(preset)
-        await db_session.commit()
-        await db_session.refresh(preset)
-
-        printer = await printer_factory()
-        pipeline = await pipeline_factory(
-            target_printer_id=printer.id,
-            filament_presets=[{"source": "local", "id": str(preset.id)}],
-        )
-        src = await library_file_factory()
+        _, pipeline, src = pla_eligibility_target
 
         live_status = {
             "connected": True,
@@ -322,7 +282,6 @@ class TestCheckEligibility:
 class TestRunPipeline:
     """POST /slicer-pipelines/{id}/run orchestrates slice + enqueue."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_run_with_issues_and_no_force_returns_409(
         self,
@@ -337,15 +296,11 @@ class TestRunPipeline:
             json={"source_library_file_id": src.id},
         )
         assert resp.status_code == 409
-        # Eligibility report rides in detail.
         detail = resp.json()["detail"]
         assert detail["ok"] is False
-        # printer_not_set or class_not_set — depends on the PR A default
-        # target_kind. Both mean "no target chosen yet".
         kinds = [i["kind"] for i in detail["issues"]]
         assert "printer_not_set" in kinds or "class_not_set" in kinds
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_run_force_with_no_target_still_400(
         self,
@@ -363,7 +318,6 @@ class TestRunPipeline:
         )
         assert resp.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_run_creates_run_and_job(
         self,
@@ -377,14 +331,6 @@ class TestRunPipeline:
         src = await library_file_factory()
 
         live_status = {"connected": True, "raw_data": {"ams": []}}
-        # AMS empty → eligibility surfaces filament_unverified (non-blocking)
-        # for the standard-tier filament refs the default factory uses; report
-        # is ok=True so no force needed.
-        from dataclasses import dataclass
-
-        @dataclass
-        class _FakeSliceJob:
-            id: int = 9001
 
         with (
             patch(
@@ -393,7 +339,7 @@ class TestRunPipeline:
             ),
             patch(
                 "backend.app.services.slice_dispatch.slice_dispatch.enqueue",
-                new=AsyncMock(return_value=_FakeSliceJob()),
+                new=AsyncMock(return_value=SimpleNamespace(id=9001)),
             ),
         ):
             resp = await async_client.post(
@@ -415,9 +361,6 @@ class TestRunPipeline:
 
 
 class TestRunListAndGet:
-    """Run history surfaces."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_runs_empty(
         self,
@@ -429,7 +372,6 @@ class TestRunListAndGet:
         assert resp.status_code == 200
         assert resp.json() == {"runs": [], "total": 0}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_run_404(
         self,
@@ -442,13 +384,11 @@ class TestRunListAndGet:
 class TestCancelRun:
     """Cancellation marks the run + linked queue entry."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cancel_unknown_run_404(self, async_client: AsyncClient):
         resp = await async_client.post("/api/v1/pipeline-runs/99999/cancel")
         assert resp.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cancel_marks_queued_run(
         self,
@@ -456,17 +396,11 @@ class TestCancelRun:
         pipeline_factory,
         printer_factory,
         library_file_factory,
-        db_session,
     ):
         printer = await printer_factory()
         pipeline = await pipeline_factory(target_printer_id=printer.id)
         src = await library_file_factory()
         live_status = {"connected": True, "raw_data": {"ams": []}}
-        from dataclasses import dataclass
-
-        @dataclass
-        class _FakeSliceJob:
-            id: int = 9001
 
         with (
             patch(
@@ -475,7 +409,7 @@ class TestCancelRun:
             ),
             patch(
                 "backend.app.services.slice_dispatch.slice_dispatch.enqueue",
-                new=AsyncMock(return_value=_FakeSliceJob()),
+                new=AsyncMock(return_value=SimpleNamespace(id=9001)),
             ),
         ):
             run_resp = await async_client.post(
@@ -487,7 +421,6 @@ class TestCancelRun:
         assert cancel_resp.status_code == 200
         assert cancel_resp.json()["status"] == "cancelled"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cancel_stops_the_queue_entry_like_a_queue_cancel(
         self,
@@ -499,8 +432,6 @@ class TestCancelRun:
     ):
         """QS/I7: a preheating entry stops heating, its budget hold is freed."""
         from backend.app.models.finance import BudgetReservation, CostCenter
-        from backend.app.models.pipeline_run import PipelineJob, PipelineRun
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         pipeline = await pipeline_factory(target_printer_id=printer.id)
@@ -526,7 +457,6 @@ class TestCancelRun:
         await db_session.refresh(entry)
         assert (entry.status, hold.status) == ("cancelled", "released")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_run_accepts_archive_source(
         self,
@@ -535,7 +465,6 @@ class TestCancelRun:
         printer_factory,
         db_session,
     ):
-        """``source_archive_id`` is accepted in place of source_library_file_id."""
         from backend.app.core.config import settings as app_settings
         from backend.app.models.archive import PrintArchive
 
@@ -555,13 +484,6 @@ class TestCancelRun:
         )
         db_session.add(archive)
         await db_session.commit()
-        await db_session.refresh(archive)
-
-        from dataclasses import dataclass
-
-        @dataclass
-        class _FakeSliceJob:
-            id: int = 7777
 
         live_status = {"connected": True, "raw_data": {"ams": []}}
         with (
@@ -571,7 +493,7 @@ class TestCancelRun:
             ),
             patch(
                 "backend.app.services.slice_dispatch.slice_dispatch.enqueue",
-                new=AsyncMock(return_value=_FakeSliceJob()),
+                new=AsyncMock(return_value=SimpleNamespace(id=7777)),
             ),
         ):
             resp = await async_client.post(
@@ -584,7 +506,6 @@ class TestCancelRun:
         assert body["source_archive_id"] == archive.id
         assert body["slice_job_id"] == 7777
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_run_rejects_no_source(
         self,
@@ -597,7 +518,6 @@ class TestCancelRun:
         resp = await async_client.post(f"/api/v1/slicer-pipelines/{pipeline['id']}/run", json={})
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_run_rejects_both_sources(
         self,
@@ -620,7 +540,6 @@ class TestPipelineC:
     """PR C — multi-copy, class targeting, fanout strategies, retry-failed,
     dashboard list, max-copies cap."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_copies_cap_enforced(
         self,
@@ -639,7 +558,6 @@ class TestPipelineC:
         )
         assert resp.status_code == 422  # schema gate (le=1000)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_run_copies_3_creates_3_jobs(
         self,
@@ -648,12 +566,6 @@ class TestPipelineC:
         printer_factory,
         library_file_factory,
     ):
-        from dataclasses import dataclass
-
-        @dataclass
-        class _FakeSliceJob:
-            id: int = 5555
-
         printer = await printer_factory()
         pipeline = await pipeline_factory(target_printer_id=printer.id)
         src = await library_file_factory()
@@ -666,7 +578,7 @@ class TestPipelineC:
             ),
             patch(
                 "backend.app.services.slice_dispatch.slice_dispatch.enqueue",
-                new=AsyncMock(return_value=_FakeSliceJob()),
+                new=AsyncMock(return_value=SimpleNamespace(id=5555)),
             ),
         ):
             resp = await async_client.post(
@@ -676,10 +588,8 @@ class TestPipelineC:
         assert resp.status_code == 202, resp.text
         body = resp.json()
         assert body["copies"] == 3
-        assert len(body["jobs"]) == 3
         assert [j["copy_index"] for j in body["jobs"]] == [0, 1, 2]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_class_eligibility_per_printer_breakdown(
         self,
@@ -693,7 +603,6 @@ class TestPipelineC:
         await printer_factory(model="X1C")
         await printer_factory(model="P1S")  # noise — different model
         pipeline = await pipeline_factory()
-        # Wire class targeting via PUT.
         put_resp = await async_client.put(
             f"/api/v1/slicer-pipelines/{pipeline['id']}",
             json={
@@ -713,13 +622,11 @@ class TestPipelineC:
         body = resp.json()
         assert body["target_kind"] == "printer_class"
         assert body["target_model_class"] == "X1C"
-        # Two X1Cs were created — both should appear in the per-printer breakdown.
         assert len(body["printer_reports"]) == 2
         assert all(r["printer_name"].startswith("X1C") for r in body["printer_reports"])
         # AMS empty + no live state → both are offline, so ok=False.
         assert body["ok"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_class_eligibility_matches_the_model_regardless_of_case(
         self,
@@ -744,7 +651,6 @@ class TestPipelineC:
         assert len(body["printer_reports"]) == 1
         assert not any(i["kind"] == "no_class_matches" for i in body["issues"])
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_class_eligibility_no_matching_printers(
         self,
@@ -772,7 +678,6 @@ class TestPipelineC:
         assert body["ok"] is False
         assert any(i["kind"] == "no_class_matches" for i in body["issues"])
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_all_runs_dashboard_endpoint(
         self,
@@ -782,8 +687,6 @@ class TestPipelineC:
         library_file_factory,
         db_session,
     ):
-        from backend.app.models.pipeline_run import PipelineRun
-
         printer = await printer_factory()
         pipeline = await pipeline_factory(target_printer_id=printer.id)
         src = await library_file_factory()
@@ -802,15 +705,12 @@ class TestPipelineC:
         body = resp.json()
         assert body["total"] == 3
         assert len(body["runs"]) == 3
-        # Newest first.
         assert body["runs"][0]["id"] > body["runs"][-1]["id"]
 
-        # Filter by status.
         resp = await async_client.get("/api/v1/pipeline-runs?status=failed")
         body = resp.json()
         assert all(r["status"] == "failed" for r in body["runs"])
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_retry_failed_creates_child_run(
         self,
@@ -820,14 +720,6 @@ class TestPipelineC:
         library_file_factory,
         db_session,
     ):
-        from dataclasses import dataclass
-
-        from backend.app.models.pipeline_run import PipelineJob, PipelineRun
-
-        @dataclass
-        class _FakeSliceJob:
-            id: int = 6666
-
         printer = await printer_factory()
         pipeline = await pipeline_factory(target_printer_id=printer.id)
         src = await library_file_factory()
@@ -844,7 +736,6 @@ class TestPipelineC:
         for idx, status in enumerate(["completed", "failed", "failed"]):
             db_session.add(PipelineJob(pipeline_run_id=parent.id, copy_index=idx, status=status))
         await db_session.commit()
-        await db_session.refresh(parent)
 
         live_status = {"connected": True, "raw_data": {"ams": []}}
         with (
@@ -854,7 +745,7 @@ class TestPipelineC:
             ),
             patch(
                 "backend.app.services.slice_dispatch.slice_dispatch.enqueue",
-                new=AsyncMock(return_value=_FakeSliceJob()),
+                new=AsyncMock(return_value=SimpleNamespace(id=6666)),
             ),
         ):
             resp = await async_client.post(f"/api/v1/pipeline-runs/{parent.id}/retry-failed")
@@ -868,7 +759,6 @@ class TestPolishFollowUp:
     """Polish-pass fixes: dashboard target filters, clear endpoint, and the
     deleted-queue-entry → cancelled rollup behaviour."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_dashboard_filters_by_target_printer(
         self,
@@ -878,8 +768,6 @@ class TestPolishFollowUp:
         library_file_factory,
         db_session,
     ):
-        from backend.app.models.pipeline_run import PipelineRun
-
         printer_a = await printer_factory()
         printer_b = await printer_factory()
         pipe_a = await pipeline_factory(target_printer_id=printer_a.id)
@@ -902,21 +790,14 @@ class TestPolishFollowUp:
         assert body["total"] == 2
         assert all(r["target_printer_id"] == printer_a.id for r in body["runs"])
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_dashboard_filters_by_target_model_class(
         self,
         async_client: AsyncClient,
         pipeline_factory,
-        printer_factory,
         library_file_factory,
         db_session,
     ):
-        from backend.app.models.pipeline_run import PipelineRun
-
-        await printer_factory(model="X1C")
-        await printer_factory(model="P1S")
-        # Two pipelines, one class-targeting X1C, one P1S.
         pipe_x = await pipeline_factory()
         await async_client.put(
             f"/api/v1/slicer-pipelines/{pipe_x['id']}",
@@ -945,7 +826,6 @@ class TestPolishFollowUp:
         assert body["total"] == 2
         assert all(r["target_model_class"] == "P1S" for r in body["runs"])
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_clear_endpoint_deletes_terminal_runs_only(
         self,
@@ -955,8 +835,6 @@ class TestPolishFollowUp:
         library_file_factory,
         db_session,
     ):
-        from backend.app.models.pipeline_run import PipelineRun
-
         printer = await printer_factory()
         pipe = await pipeline_factory(target_printer_id=printer.id)
         src = await library_file_factory()
@@ -975,7 +853,6 @@ class TestPolishFollowUp:
         assert resp.status_code == 200, resp.text
         assert resp.json()["deleted"] == 4  # 4 terminal statuses cleared
 
-        # The in-flight rows survive.
         survivors = (await async_client.get("/api/v1/pipeline-runs")).json()
         assert survivors["total"] == 2
         assert {r["status"] for r in survivors["runs"]} == {"dispatching", "in_progress"}
@@ -984,9 +861,6 @@ class TestPolishFollowUp:
     async def _dispatched_run(db_session, pipeline_factory, printer_factory, library_file_factory):
         """A run in 'dispatching' whose one job is queued as a real queue entry."""
         from datetime import datetime, timezone
-
-        from backend.app.models.pipeline_run import PipelineJob, PipelineRun
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         pipe = await pipeline_factory(target_printer_id=printer.id)
@@ -1008,7 +882,6 @@ class TestPolishFollowUp:
         await db_session.commit()
         return run.id, item.id, src.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleted_queue_entry_rolls_up_as_cancelled(
         self,
@@ -1035,7 +908,6 @@ class TestPolishFollowUp:
         assert body["status"] == "cancelled"
         assert body["copies_cancelled"] == 1 and body["copies_in_progress"] == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_job_never_dispatched_is_not_called_cancelled(
         self,
@@ -1046,7 +918,6 @@ class TestPolishFollowUp:
         db_session,
     ):
         """No queue entry yet because it was never dispatched: still waiting."""
-        from backend.app.models.pipeline_run import PipelineJob, PipelineRun
 
         printer = await printer_factory()
         pipe = await pipeline_factory(target_printer_id=printer.id)
@@ -1061,7 +932,6 @@ class TestPolishFollowUp:
 
         assert body["jobs"][0]["status"] == "pending"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_retry_counts_a_deleted_queue_entry_as_cancelled(
         self,
@@ -1072,11 +942,6 @@ class TestPolishFollowUp:
         db_session,
     ):
         """What the run view shows as cancelled, retry starts again."""
-        from dataclasses import dataclass
-
-        @dataclass
-        class _FakeSliceJob:
-            id: int = 6667
 
         run_id, item_id, _ = await self._dispatched_run(
             db_session, pipeline_factory, printer_factory, library_file_factory
@@ -1091,7 +956,7 @@ class TestPolishFollowUp:
             ),
             patch(
                 "backend.app.services.slice_dispatch.slice_dispatch.enqueue",
-                new=AsyncMock(return_value=_FakeSliceJob()),
+                new=AsyncMock(return_value=SimpleNamespace(id=6667)),
             ),
         ):
             resp = await async_client.post(f"/api/v1/pipeline-runs/{run_id}/retry-failed")
@@ -1101,7 +966,6 @@ class TestPolishFollowUp:
 
 
 class TestCancelTerminal:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cancel_terminal_run_is_idempotent(
         self,
@@ -1111,8 +975,6 @@ class TestCancelTerminal:
         library_file_factory,
         db_session,
     ):
-        from backend.app.models.pipeline_run import PipelineRun
-
         printer = await printer_factory()
         pipeline = await pipeline_factory(target_printer_id=printer.id)
         src = await library_file_factory()
@@ -1124,7 +986,6 @@ class TestCancelTerminal:
         )
         db_session.add(run)
         await db_session.commit()
-        await db_session.refresh(run)
         resp = await async_client.post(f"/api/v1/pipeline-runs/{run.id}/cancel")
         assert resp.status_code == 200
         assert resp.json()["status"] == "completed"  # unchanged
@@ -1170,51 +1031,6 @@ class TestRunViaApiKey:
         await db_session.commit()
         return admin, full_key
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_a_scoped_key_runs_the_pipeline(
-        self,
-        async_client: AsyncClient,
-        pipeline_factory,
-        printer_factory,
-        library_file_factory,
-        db_session,
-    ):
-        from dataclasses import dataclass
-
-        @dataclass
-        class _FakeSliceJob:
-            id: int = 7777
-
-        printer = await printer_factory()
-        pipeline = await pipeline_factory(target_printer_id=printer.id)
-        src = await library_file_factory()
-        # Auth goes on only now: the factories above post as an anonymous
-        # caller, which is how every other test in this file works.
-        _, key = await self._admin_and_key(
-            async_client, db_session, can_read_status=True, can_queue=True, can_manage_library=True
-        )
-
-        live_status = {"connected": True, "raw_data": {"ams": []}}
-        with (
-            patch(
-                "backend.app.api.routes.pipeline_runs._load_printer_status",
-                new=AsyncMock(return_value=live_status),
-            ),
-            patch(
-                "backend.app.services.slice_dispatch.slice_dispatch.enqueue",
-                new=AsyncMock(return_value=_FakeSliceJob()),
-            ),
-        ):
-            resp = await async_client.post(
-                f"/api/v1/slicer-pipelines/{pipeline['id']}/run",
-                json={"source_library_file_id": src.id, "copies": 1, "force": True},
-                headers={"X-API-Key": key},
-            )
-
-        assert resp.status_code == 202, resp.text
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_run_a_key_starts_is_its_owners(
         self,
@@ -1225,11 +1041,6 @@ class TestRunViaApiKey:
         db_session,
     ):
         """Without the cloud scope too: whose the run is decides who may cancel it."""
-        from dataclasses import dataclass
-
-        @dataclass
-        class _FakeSliceJob:
-            id: int = 7778
 
         printer = await printer_factory()
         pipeline = await pipeline_factory(target_printer_id=printer.id)
@@ -1246,7 +1057,7 @@ class TestRunViaApiKey:
             ),
             patch(
                 "backend.app.services.slice_dispatch.slice_dispatch.enqueue",
-                new=AsyncMock(return_value=_FakeSliceJob()),
+                new=AsyncMock(return_value=SimpleNamespace(id=7778)),
             ) as enqueue,
         ):
             resp = await async_client.post(
@@ -1259,7 +1070,6 @@ class TestRunViaApiKey:
         assert resp.json()["created_by"] == admin.id
         assert enqueue.await_args.kwargs["owner_id"] == admin.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_key_without_manage_library_is_refused(
         self,
@@ -1286,7 +1096,6 @@ class TestRunViaApiKey:
         assert resp.status_code == 403
         assert "can_manage_library" in resp.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_cloud_scoped_key_slices_as_its_owner(
         self,
@@ -1302,11 +1111,6 @@ class TestRunViaApiKey:
         the key's owner such a pipeline would have nobody to resolve against
         and would fail at slice time — the same fallback the direct slice route
         makes."""
-        from dataclasses import dataclass
-
-        @dataclass
-        class _FakeSliceJob:
-            id: int = 7778
 
         printer = await printer_factory()
         pipeline = await pipeline_factory(target_printer_id=printer.id)
@@ -1320,7 +1124,7 @@ class TestRunViaApiKey:
             can_access_cloud=True,
         )
 
-        enqueue = AsyncMock(return_value=_FakeSliceJob())
+        enqueue = AsyncMock(return_value=SimpleNamespace(id=7778))
         live_status = {"connected": True, "raw_data": {"ams": []}}
         with (
             patch(
@@ -1338,7 +1142,6 @@ class TestRunViaApiKey:
         assert resp.status_code == 202, resp.text
         assert enqueue.await_args.kwargs["owner_id"] == admin.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_key_without_cloud_scope_stays_anonymous(
         self,
@@ -1351,11 +1154,6 @@ class TestRunViaApiKey:
         """The fallback is the cloud scope's own opt-in, not a general identity
         for API keys: a key without it resolves no cloud presets as anyone. The
         run and its output are still its owner's."""
-        from dataclasses import dataclass
-
-        @dataclass
-        class _FakeSliceJob:
-            id: int = 7779
 
         printer = await printer_factory()
         pipeline = await pipeline_factory(target_printer_id=printer.id)
@@ -1368,7 +1166,7 @@ class TestRunViaApiKey:
 
         from backend.app.api.routes import pipeline_runs
 
-        enqueue = AsyncMock(return_value=_FakeSliceJob())
+        enqueue = AsyncMock(return_value=SimpleNamespace(id=7779))
         live_status = {"connected": True, "raw_data": {"ams": []}}
         orchestration = MagicMock(wraps=pipeline_runs._make_orchestration_callable)
         with (
@@ -1403,13 +1201,10 @@ class TestJobKeepsItsFinalStatus:
         db_session.expire_all()
         return (await db_session.execute(select(PipelineJob).where(PipelineJob.pipeline_run_id == run_id))).scalar_one()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_printed_copy_stays_completed_after_its_entry_is_deleted(
         self, async_client: AsyncClient, pipeline_factory, printer_factory, library_file_factory, db_session
     ):
-        from backend.app.models.print_queue import PrintQueueItem
-
         run_id, item_id, _ = await TestPolishFollowUp._dispatched_run(
             db_session, pipeline_factory, printer_factory, library_file_factory
         )
@@ -1424,7 +1219,6 @@ class TestJobKeepsItsFinalStatus:
         assert (body["jobs"][0]["status"], body["status"]) == ("completed", "completed")
         assert retry.status_code == 400, retry.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         ("bulk", "expected"), [("cancel", "cancelled"), ("delete", "cancelled"), ("fail", "failed")]
@@ -1433,8 +1227,6 @@ class TestJobKeepsItsFinalStatus:
         self, pipeline_factory, printer_factory, library_file_factory, db_session, bulk, expected
     ):
         from sqlalchemy import delete, update
-
-        from backend.app.models.print_queue import PrintQueueItem
 
         run_id, item_id, _ = await TestPolishFollowUp._dispatched_run(
             db_session, pipeline_factory, printer_factory, library_file_factory
@@ -1451,13 +1243,10 @@ class TestJobKeepsItsFinalStatus:
 
         assert (await self._job(db_session, run_id)).status == expected
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_job_whose_entry_vanished_earlier_is_unknown_not_retried(
         self, async_client: AsyncClient, pipeline_factory, printer_factory, library_file_factory, db_session
     ):
-        from backend.app.models.pipeline_run import PipelineJob, PipelineRun
-
         printer = await printer_factory()
         pipe = await pipeline_factory(target_printer_id=printer.id)
         src = await library_file_factory()
@@ -1474,7 +1263,6 @@ class TestJobKeepsItsFinalStatus:
         assert (body["jobs"][0]["status"], body["status"]) == ("unknown", "completed")
         assert retry.status_code == 400, retry.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_startup_stores_the_status_of_entries_that_ended_before(
         self, pipeline_factory, printer_factory, library_file_factory, db_session
@@ -1495,19 +1283,13 @@ class TestJobKeepsItsFinalStatus:
 
         assert (await self._job(db_session, run_id)).status == "failed"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cancelling_a_run_leaves_an_unknown_copy_unknown(
         self, async_client: AsyncClient, pipeline_factory, printer_factory, library_file_factory, db_session
     ):
         """Cancelled would make retry print a copy that may have printed already."""
-        from dataclasses import dataclass
 
         from backend.app.models.pipeline_run import PipelineJob
-
-        @dataclass
-        class _FakeSliceJob:
-            id: int = 6668
 
         run_id, _, _ = await TestPolishFollowUp._dispatched_run(
             db_session, pipeline_factory, printer_factory, library_file_factory
@@ -1522,7 +1304,7 @@ class TestJobKeepsItsFinalStatus:
             patch("backend.app.api.routes.pipeline_runs._load_printer_status", new=AsyncMock(return_value=live_status)),
             patch(
                 "backend.app.services.slice_dispatch.slice_dispatch.enqueue",
-                new=AsyncMock(return_value=_FakeSliceJob()),
+                new=AsyncMock(return_value=SimpleNamespace(id=6668)),
             ),
         ):
             retry = await async_client.post(f"/api/v1/pipeline-runs/{run_id}/retry-failed")

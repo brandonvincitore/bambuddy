@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import ssl
 from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock, patch
+from io import BytesIO
+from unittest.mock import patch
+from urllib.request import HTTPSHandler
 
 import certifi
 import pytest
@@ -65,24 +67,12 @@ def _write_test_ca(path) -> str:
     return common_name
 
 
-class _FakeResponse:
-    """Stand-in for the ``http.client.HTTPResponse`` urllib hands back."""
+class _FakeResponse(BytesIO):
+    """An in-memory response body with an HTTP status."""
 
     def __init__(self, body: bytes, status: int = 200):
+        super().__init__(body)
         self.status = status
-        self._body = body
-        self._offset = 0
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def read(self, size: int) -> bytes:
-        chunk = self._body[self._offset : self._offset + size]
-        self._offset += len(chunk)
-        return chunk
 
 
 class _OpenerCapture:
@@ -97,11 +87,9 @@ class _OpenerCapture:
 
     def build_opener(self, *handlers):
         self.handlers = handlers
-        opener = MagicMock()
-        opener.open = self._open
-        return opener
+        return self
 
-    def _open(self, request, timeout=None):
+    def open(self, request, timeout=None):
         self.request = request
         if self._raises is not None:
             raise self._raises
@@ -109,15 +97,9 @@ class _OpenerCapture:
 
     def https_handler(self):
         for handler in self.handlers:
-            if isinstance(handler, mw_https_handler_type()):
+            if isinstance(handler, HTTPSHandler):
                 return handler
         return None
-
-
-def mw_https_handler_type():
-    from urllib.request import HTTPSHandler
-
-    return HTTPSHandler
 
 
 def _patched_opener(capture: _OpenerCapture):
@@ -129,7 +111,6 @@ def _patched_opener(capture: _OpenerCapture):
 class TestS3TrustStore:
     """The regression under test: urllib must not fall back to the OS CA store."""
 
-    @pytest.mark.asyncio
     async def test_opener_gets_an_https_handler(self):
         """Without an explicit HTTPSHandler, urllib builds its own from the OS
         trust store — which is exactly what fails on Windows (#2562)."""
@@ -141,7 +122,6 @@ class TestS3TrustStore:
         assert handler is not None, "opener was built without an HTTPSHandler — falls back to the OS trust store"
         assert isinstance(handler._context, ssl.SSLContext)
 
-    @pytest.mark.asyncio
     async def test_context_is_loaded_from_certifi(self, tmp_path, monkeypatch):
         """Point certifi at a bundle holding one throwaway root; the opener's
         context must trust exactly that root and nothing else. Proves the CAs
@@ -159,7 +139,6 @@ class TestS3TrustStore:
         subject_values = [value for rdn in loaded[0]["subject"] for _, value in rdn]
         assert common_name in subject_values
 
-    @pytest.mark.asyncio
     async def test_context_verifies_and_checks_hostname(self):
         """certifi swaps the CA source, not the verification policy — a context
         with verification off would 'fix' #2562 by disabling TLS security."""
@@ -182,7 +161,6 @@ class TestS3TrustStore:
 class TestS3DownloadUnchanged:
     """Properties the TLS fix must not regress."""
 
-    @pytest.mark.asyncio
     async def test_redirects_are_still_refused(self):
         """The host allowlist is only enforced on the initial URL, so following
         a 302 off S3 would bypass it. The no-redirect handler must survive."""
@@ -202,7 +180,6 @@ class TestS3DownloadUnchanged:
                     blockers.append(instance)
         assert blockers, "no redirect-blocking handler passed to build_opener"
 
-    @pytest.mark.asyncio
     async def test_url_reaches_the_transport_verbatim(self):
         """The whole reason this path uses urllib: S3 signs the exact
         query-string bytes. Any normalisation yields SignatureDoesNotMatch."""
@@ -212,7 +189,6 @@ class TestS3DownloadUnchanged:
 
         assert capture.request.full_url == S3_URL
 
-    @pytest.mark.asyncio
     async def test_returns_body_and_filename(self):
         capture = _OpenerCapture(response=_FakeResponse(b"PK\x03\x04payload"))
         with _patched_opener(capture):
@@ -221,20 +197,17 @@ class TestS3DownloadUnchanged:
         assert data == b"PK\x03\x04payload"
         assert filename == "benchy.3mf"
 
-    @pytest.mark.asyncio
     async def test_non_200_raises_unavailable(self):
         capture = _OpenerCapture(response=_FakeResponse(b"", status=403))
         with _patched_opener(capture), pytest.raises(mw.MakerWorldUnavailableError, match="HTTP 403"):
             await mw._download_s3_urllib(S3_URL, "benchy.3mf")
 
-    @pytest.mark.asyncio
     async def test_size_cap_enforced(self, monkeypatch):
         monkeypatch.setattr(mw, "_MAX_3MF_BYTES", 1024)
         capture = _OpenerCapture(response=_FakeResponse(b"x" * 4096))
         with _patched_opener(capture), pytest.raises(mw.MakerWorldUnavailableError, match="exceeds"):
             await mw._download_s3_urllib(S3_URL, "benchy.3mf")
 
-    @pytest.mark.asyncio
     async def test_tls_failure_still_surfaces_as_s3_download_failed(self):
         """If verification fails for a genuine reason (expired cert, MITM proxy),
         the user must still get the actionable wrapped error — the fix removes

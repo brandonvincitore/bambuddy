@@ -7,44 +7,23 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from backend.app.core.database import run_migrations
+from backend.app.core.database import load_all_models, run_migrations
+
+pytestmark = pytest.mark.usefixtures("force_sqlite_dialect")
 
 
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    from backend.app.core import database as database_module, db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
-
-
-@pytest.mark.asyncio
 async def test_slots_of_archived_spools_are_released_and_others_kept():
     from datetime import datetime, timezone
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    import backend.app.models  # noqa: F401
-    from backend.app.core.database import Base
-    from backend.app.models import (  # noqa: F401
-        external_link,
-        location,
-        print_log,
-        print_queue,
-        project_bom,
-        slot_preset,
-        spoolman_k_profile,
-        spoolman_slot_assignment,
-        virtual_printer,
-    )
     from backend.app.models.printer import Printer
     from backend.app.models.spool import Spool
     from backend.app.models.spool_assignment import SpoolAssignment
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(load_all_models().create_all)
     async with AsyncSession(engine) as db:
         printer = Printer(name="P", serial_number="S", ip_address="1.2.3.4", access_code="x")
         archived = Spool(material="PLA", label_weight=1000, archived_at=datetime(2026, 1, 1, tzinfo=timezone.utc))

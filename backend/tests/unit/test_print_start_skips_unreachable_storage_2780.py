@@ -22,56 +22,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.app.main import (
-    _active_prints,
-    _expected_print_creators,
-    _expected_print_registered_at,
-    _expected_prints,
-    _print_ams_mappings,
-    _timelapse_baselines,
+from backend.tests.unit.test_print_start_no_second_download_3308 import (
+    _clear_dicts,  # noqa: F401 - requested by usefixtures
+    _printer,
+    _printer_session,
 )
 
-pytestmark = pytest.mark.unit
-
-
-@pytest.fixture(autouse=True)
-def _clear_dicts():
-    for d in (
-        _expected_prints,
-        _expected_print_registered_at,
-        _expected_print_creators,
-        _print_ams_mappings,
-        _active_prints,
-        _timelapse_baselines,
-    ):
-        d.clear()
-    yield
-    for d in (
-        _expected_prints,
-        _expected_print_registered_at,
-        _expected_print_creators,
-        _print_ams_mappings,
-        _active_prints,
-        _timelapse_baselines,
-    ):
-        d.clear()
-
-
-def _printer():
-    printer = MagicMock()
-    printer.id = 1
-    printer.auto_archive = True
-    printer.external_camera_enabled = False
-    printer.external_camera_url = None
-    # Spell this one out: every unset MagicMock attribute is truthy, so leaving
-    # it implicit runs the plate-detection camera grab and each test waits out
-    # its 10s timeout against a printer that does not exist.
-    printer.plate_detection_enabled = False
-    printer.name = "H2C"
-    printer.model = "H2C"
-    printer.ip_address = "192.168.1.210"
-    printer.access_code = "12345678"
-    return printer
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("_clear_dicts")]
 
 
 def _state(current_project_url, sdcard=True, sdcard_reported=True):
@@ -82,53 +39,20 @@ def _state(current_project_url, sdcard=True, sdcard_reported=True):
     )
 
 
-async def _run_print_start(state, added, probe_hit=None, download_fails_in_transit=False):
+async def _run_print_start(state, added):
     """Drive on_print_start for a print with no matching archive, capturing
     whatever rows it adds and whether it reached the FTP layer.
 
-    ``probe_hit`` is the path the bounded internal-storage probe serves the
-    file from (#2856), or None for the #2780 case where the file really is out
-    of reach.
-
-    ``download_fails_in_transit`` picks which kind of empty-handed sweep to
-    model. The default is the honest "the file is not on this card": the FTP
-    server answers 550 and the client raises FileNotOnPrinterError. True instead
-    returns falsy from every attempt, which is what a timeout looks like from
-    here -- the printer had the file and the transfer ran out of time (#3063).
-    The two now lead to different reasons on the archive, so a test that means
-    one must not mock the other.
+    The honest FTP 550 and the missed bounded probe model a missing file,
+    as opposed to a transfer that timed out after the file was found.
     """
-    printer = _printer()
-
-    def execute_router(stmt, *args, **kwargs):
-        sql = str(stmt).lower()
-        if "from printers" in sql or "from printer " in sql:
-            return MagicMock(
-                scalar_one_or_none=MagicMock(return_value=printer),
-                scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[printer]))),
-            )
-        # No existing / expected archive anywhere: the fallback path is the
-        # one under test.
-        return MagicMock(
-            scalar_one_or_none=MagicMock(return_value=None),
-            scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[]))),
-        )
-
-    session = AsyncMock()
-    session.__aenter__ = AsyncMock(return_value=session)
-    session.__aexit__ = AsyncMock()
-    session.execute = AsyncMock(side_effect=execute_router)
-    session.commit = AsyncMock()
-    session.refresh = AsyncMock()
-    session.add = MagicMock(side_effect=added.append)
-
     from backend.app.services.bambu_ftp import FileNotOnPrinterError
 
-    if download_fails_in_transit:
-        download = AsyncMock(return_value=False)
-    else:
-        download = AsyncMock(side_effect=FileNotOnPrinterError("550"))
-    probe = AsyncMock(return_value=probe_hit)
+    printer = _printer(printer_id=1, model="H2C", ip_address="192.168.1.210")
+    session = _printer_session(printer)
+    session.add = MagicMock(side_effect=added.append)
+    download = AsyncMock(side_effect=FileNotOnPrinterError("550"))
+    probe = AsyncMock(return_value=None)
     schedule = MagicMock()
 
     with (
@@ -187,7 +111,6 @@ def _fallback(added):
     return None
 
 
-@pytest.mark.asyncio
 async def test_a_print_on_internal_storage_probes_once_instead_of_sweeping():
     """The sweep stays off, but the claim gets checked (#2856): one connection
     walking the five known directories for the one name the dispatch gave,
@@ -212,7 +135,6 @@ async def test_a_print_on_internal_storage_probes_once_instead_of_sweeping():
     assert archive.extra_data["no_3mf_reason"] == "internal_storage"
 
 
-@pytest.mark.asyncio
 async def test_an_empty_slot_never_touches_ftp():
     """No URL, no card: nothing to probe with and nothing to serve it, so this
     one stays a pure short-circuit."""
@@ -226,7 +148,6 @@ async def test_an_empty_slot_never_touches_ftp():
     assert _fallback(added).extra_data["no_3mf_reason"] == "no_external_storage"
 
 
-@pytest.mark.asyncio
 async def test_a_print_on_external_storage_still_sweeps():
     """The regression guard: every install whose archives work today reaches
     the download exactly as it did before the gate existed."""
@@ -237,7 +158,6 @@ async def test_a_print_on_external_storage_still_sweeps():
     download.assert_called()
 
 
-@pytest.mark.asyncio
 async def test_a_printer_that_said_nothing_still_sweeps():
     """Silence is not evidence. A printer whose broker refuses the request
     topic never gives us a URL, and its firmware may never publish `sdcard`
@@ -251,7 +171,6 @@ async def test_a_printer_that_said_nothing_still_sweeps():
     download.assert_called()
 
 
-@pytest.mark.asyncio
 async def test_a_sweep_that_simply_found_nothing_records_no_reason():
     """The original cause -- the slicer left no file on a card that is present
     and working -- is still reported with the original wording, because that

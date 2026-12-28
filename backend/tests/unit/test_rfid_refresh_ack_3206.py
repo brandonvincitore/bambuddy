@@ -45,7 +45,6 @@ REFUSE = {"result": "FAIL", "reason": "ERROR STATE"}
 
 
 class TestRfidRefreshAck:
-    @pytest.mark.asyncio
     async def test_accepted_sends_only_ams_get_rfid(self):
         client, sent = _client({"ams_get_rfid": ACCEPT})
 
@@ -56,7 +55,6 @@ class TestRfidRefreshAck:
         assert [c["command"] for c in sent] == ["ams_get_rfid"]
         assert sent[0]["ams_id"] == 0 and sent[0]["slot_id"] == 3
 
-    @pytest.mark.asyncio
     async def test_refused_falls_back_to_m620_with_the_global_tray(self):
         client, sent = _client({"ams_get_rfid": REFUSE, "gcode_line": ACCEPT})
 
@@ -67,7 +65,6 @@ class TestRfidRefreshAck:
         assert [c["command"] for c in sent] == ["ams_get_rfid", "gcode_line"]
         assert sent[1]["param"] == "M620 R9\n"
 
-    @pytest.mark.asyncio
     async def test_both_refused_reports_the_printer_reason(self):
         client, _ = _client({"ams_get_rfid": REFUSE, "gcode_line": REFUSE})
 
@@ -76,7 +73,6 @@ class TestRfidRefreshAck:
         assert not ok
         assert "ERROR STATE" in message
 
-    @pytest.mark.asyncio
     async def test_no_fallback_for_units_without_a_legacy_index(self):
         # AMS-HT (128+) has no M620 R index; only firmware with ams_get_rfid has one.
         client, sent = _client({"ams_get_rfid": REFUSE})
@@ -87,7 +83,6 @@ class TestRfidRefreshAck:
         assert "ERROR STATE" in message
         assert [c["command"] for c in sent] == ["ams_get_rfid"]
 
-    @pytest.mark.asyncio
     async def test_no_fallback_on_a_newer_protocol_model(self):
         # Bambu Studio never sends M620 R to these; a refusal there is reported.
         client, sent = _client({"ams_get_rfid": REFUSE}, model="H2D")
@@ -98,7 +93,6 @@ class TestRfidRefreshAck:
         assert "ERROR STATE" in message
         assert [c["command"] for c in sent] == ["ams_get_rfid"]
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("state", ["RUNNING", "PAUSE", "PREPARE", "SLICING"])
     async def test_no_fallback_during_a_job(self, state):
         # A gcode_line would be executed inside the running print.
@@ -110,7 +104,6 @@ class TestRfidRefreshAck:
         assert not ok
         assert [c["command"] for c in sent] == ["ams_get_rfid"]
 
-    @pytest.mark.asyncio
     async def test_no_answer_counts_as_accepted(self):
         client, sent = _client({})
 
@@ -121,7 +114,6 @@ class TestRfidRefreshAck:
         assert [c["command"] for c in sent] == ["ams_get_rfid"]
         assert client._pending_rfid_acks == {}
 
-    @pytest.mark.asyncio
     async def test_unrelated_gcode_line_ack_is_not_taken_for_ours(self):
         client, _ = _client({"ams_get_rfid": REFUSE})
         client._process_message({"print": {"command": "gcode_line", "sequence_id": "0", **REFUSE}})
@@ -134,7 +126,6 @@ class TestRfidRefreshAck:
 
 
 class TestRefreshRoute:
-    @pytest.mark.asyncio
     async def test_refused_refresh_is_400_and_schedules_no_pa_reapply(self):
         from fastapi import HTTPException
 

@@ -5,6 +5,9 @@ follows the same pattern.
 """
 
 import ssl
+from dataclasses import FrozenInstanceError
+
+import pytest
 
 from backend.app.services.ftp_profiles import (
     DEFAULT_PROFILE,
@@ -94,12 +97,8 @@ def test_non_capped_models_still_default():
 def test_profile_is_frozen():
     """FTPProfile is a frozen dataclass — runtime mutation should raise.
     Same guarantee CameraProfile has."""
-    try:
+    with pytest.raises(FrozenInstanceError):
         DEFAULT_PROFILE.cap_tls_v1_2 = True  # type: ignore[misc]
-    except Exception as e:
-        assert "frozen" in str(e).lower() or "FrozenInstanceError" in type(e).__name__
-        return
-    raise AssertionError("FTPProfile should be frozen but assignment succeeded")
 
 
 def test_cap_tls_v1_2_actually_applied_to_ssl_context():

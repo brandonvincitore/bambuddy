@@ -109,7 +109,6 @@ class TestTheGeneratedTables:
 
 
 class TestTheCloudListCarriesTheId:
-    @pytest.mark.asyncio
     async def test_filament_id_is_passed_through(self):
         cloud = MagicMock()
         cloud.is_authenticated = True
@@ -151,26 +150,22 @@ class TestOrcaProfiles:
         ):
             return await lookup_orca_filament_id(MagicMock(), None, self.ORCA_ID)
 
-    @pytest.mark.asyncio
     async def test_inheriting_a_sunlu_system_preset(self):
         child = {"id": self.ORCA_ID, "name": "My SUNLU", "content": {"inherits": "SUNLU PLA+ @BBL A1"}}
         found = await self._lookup(child)
         assert (found.filament_id, found.source) == ("GFSNL03", "inherited")
         assert filament_id_to_setting_id(found.filament_id) == "GFSNLS03"
 
-    @pytest.mark.asyncio
     async def test_an_orca_id_of_its_own_is_translated(self):
         profile = {"id": self.ORCA_ID, "name": "Mine", "content": {"filament_id": "OFMUWNkp"}}
         found = await self._lookup(profile)
         assert (found.filament_id, found.source) == ("GFSNL03", "own")
 
-    @pytest.mark.asyncio
     async def test_an_unknown_orca_id_never_reaches_the_printer(self):
         profile = {"id": self.ORCA_ID, "name": "Mine", "content": {"filament_id": "OFzzzzzz"}}
         found = await self._lookup(profile)
         assert (found.filament_id, found.reason) == ("", "no_filament_id")
 
-    @pytest.mark.asyncio
     async def test_an_unknown_orca_id_still_lets_a_parent_answer(self):
         child = {"id": self.ORCA_ID, "name": "C", "content": {"filament_id": "OFzzzzzz", "inherits": "P"}}
         parent = {"id": "p", "name": "P", "content": {"filament_id": "OF2GCW1l"}}
@@ -201,7 +196,6 @@ class TestSpoolAssignmentSignedIn:
                 material="PLA",
             )
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("slicer_filament", ["GFSA05_07", "GFSA05"])
     async def test_a_silk_spool_stays_silk(self, slicer_filament):
         idx, sid, brand, ftype = await self._resolve(slicer_filament, self.MATTE_X1)
@@ -209,12 +203,10 @@ class TestSpoolAssignmentSignedIn:
         # Matte's name and type are another filament's.
         assert (brand, ftype) == (None, None)
 
-    @pytest.mark.asyncio
     async def test_the_p1p_matte_spool_gets_matte(self):
         idx, _sid, brand, ftype = await self._resolve("GFSA05_10", self.MATTE_X1)
         assert (idx, brand, ftype) == ("GFA01", "Bambu PLA Matte", "PLA")
 
-    @pytest.mark.asyncio
     async def test_a_spool_picked_as_the_legacy_bare_preset_gets_bambus_id(self):
         """Picked in the spool form, the spool carries the preset's own name;
         the bare id is then Bambu's preset, not one Bambuddy built."""
@@ -222,7 +214,6 @@ class TestSpoolAssignmentSignedIn:
         idx, _sid, brand, ftype = await self._resolve("GFSU00", detail, name="Bambu TPU 95A @BBL X1C")
         assert (idx, brand, ftype) == ("GFU01", "Bambu TPU 95A", "TPU")
 
-    @pytest.mark.asyncio
     async def test_a_silk_spool_named_silk_stays_silk(self):
         idx, *_ = await self._resolve("GFSA05", self.MATTE_X1, name="Bambu PLA Silk")
         assert idx == "GFA05"

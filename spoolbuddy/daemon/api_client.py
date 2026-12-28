@@ -90,26 +90,15 @@ class APIClient:
                 if e.response.status_code == 404 and path.endswith("/heartbeat") and _says_unregistered(e.response):
                     self.unregistered = True
                 return None
-            if self._connected:
-                logger.warning("Backend connection lost: %s", e)
-                self._connected = False
-            self._buffer.append({"path": path, "data": data})
-            return None
+            error = e
         except Exception as e:
-            if self._connected:
-                logger.warning("Backend connection lost: %s", e)
-                self._connected = False
-            self._buffer.append({"path": path, "data": data})
-            return None
+            error = e
 
-    async def _get(self, path: str) -> dict | None:
-        try:
-            resp = await self._client.get(f"{self._base}{path}")
-            resp.raise_for_status()
-            return resp.json()
-        except Exception as e:
-            logger.warning("GET %s failed: %s", path, e)
-            return None
+        if self._connected:
+            logger.warning("Backend connection lost: %s", error)
+            self._connected = False
+        self._buffer.append({"path": path, "data": data})
+        return None
 
     def has_buffered(self, path: str) -> bool:
         """Whether a POST to *path* is still waiting in the buffer to be sent."""

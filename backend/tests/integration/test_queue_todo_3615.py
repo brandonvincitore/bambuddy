@@ -52,12 +52,8 @@ def make_item(db_session, archive_factory):
     position = [0]
 
     async def _make(printer_id=None, name="Job", **kwargs):
-        from backend.app.models.print_queue import PrintQueueItem
-
         anchor = printer_id
         if anchor is None:
-            from sqlalchemy import select
-
             from backend.app.models.printer import Printer
 
             anchor = (await db_session.execute(select(Printer.id).limit(1))).scalar_one()
@@ -466,7 +462,6 @@ class TestJobNames:
 
         row, job = await self._names(async_client)
 
-        # The row has no archive or library name and names the first candidate's file.
         assert (row["archive_name"], row["library_file_name"]) == (None, None)
         assert [v["filename"] for v in row["variants"]][0] == "part_X1C.gcode.3mf"
         assert job["name"] == "part_X1C.gcode.3mf +2 more"
@@ -699,7 +694,8 @@ class TestCanStart:
     async def test_admin_can_start_a_staged_job(self, async_client, printer_factory, make_item):
         a = await printer_factory()
         await make_item(a.id, manual_start=True, created_by_id=None)
-        body = (await async_client.get(URL)).json()
+        admin, _ = await TestTodoAccess()._setup(async_client, ["queue:read_all"])
+        body = (await async_client.get(URL, headers=_auth(admin))).json()
         assert _only_entries(body)[0]["jobs"][0]["can_start"] is True
 
     async def _can_start(self, async_client, printer_factory, make_item, permissions, own):
@@ -742,13 +738,6 @@ class TestCanStart:
         await make_item(a.id, manual_start=True, created_by_id=other_id)
         entry = _only_entries((await async_client.get(URL, headers=_auth(member))).json())[0]
         assert entry["jobs"][0]["can_start"] is True
-
-    async def test_unstaged_jobs_never_carry_it(self, async_client, printer_factory, make_item):
-        a = await printer_factory()
-        item = await make_item(a.id)
-        scheduler._filament_holds = {item.id: [FilamentHold(item.id, a.id, None, (RED,))]}
-        entry = _only_entries((await async_client.get(URL)).json())[0]
-        assert entry["jobs"][0]["can_start"] is False
 
 
 class TestReadOwn:

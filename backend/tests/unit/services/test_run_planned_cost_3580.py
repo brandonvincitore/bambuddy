@@ -135,22 +135,10 @@ async def test_a_run_is_priced_for_the_plate_it_prints(
         db_session, printer.id, archive.id, _printer_manager(), ams_mapping=[0], plate_id=start_plate
     )
 
-    assert await _planned(db_session, run_id) == (0.60, 20.0)
-
-
-async def test_the_card_of_a_print_whose_start_names_no_plate_stays_the_whole_files(
-    db_session, printer_factory, archive_factory, two_plates, ws
-):
-    """The run's own figure is worked out beside the card's, not in its place."""
-    printer, archive = await _setup(db_session, printer_factory, archive_factory, grams=100.0)
-    archive.plate_id = 2
-    run_id = await _open_run(db_session, archive, printer.id, plate_id=2)
-    await _assign_spool(db_session, printer.id, 0, 0, cost_per_kg=30)
-
-    await estimate_archive_cost_at_start(db_session, printer.id, archive.id, _printer_manager(), ams_mapping=[0])
-
-    await db_session.refresh(archive)
-    assert archive.cost == 3.00
+    if start_plate is None:
+        # The card keeps the whole-file cost even when the run prices plate 2.
+        await db_session.refresh(archive)
+        assert archive.cost == 3.00
     assert await _planned(db_session, run_id) == (0.60, 20.0)
 
 
@@ -199,12 +187,8 @@ async def test_a_queued_reprint_reserves_what_its_run_will_be_charged(
     assert (await _planned(db_session, run_id))[0] == reserved
 
 
-async def test_a_queued_reprint_on_a_spool_priced_zero_reserves_what_it_is_charged(
-    db_session, printer_factory, archive_factory, ws, tmp_path, monkeypatch
-):
-    """A built-in spool priced 0 is free to the start estimate, where the
-    reservation put it at the default rate: 15 g on a 30/kg spool and 5 g on
-    a free one reserved 0.45 + 0.02 and were charged 0.45."""
+@pytest.fixture
+def two_slot_archive_file(tmp_path, monkeypatch):
     monkeypatch.setattr(archive_cost_estimate.app_settings, "base_dir", tmp_path)
     (tmp_path / "archive").mkdir()
     with zipfile.ZipFile(tmp_path / "archive" / "print.3mf", "w") as zf:
@@ -214,6 +198,14 @@ async def test_a_queued_reprint_on_a_spool_priced_zero_reserves_what_it_is_charg
             <filament id="1" type="PLA" color="#FFFFFF" used_g="15"/>
             <filament id="2" type="PLA" color="#000000" used_g="5"/></plate></config>""",
         )
+
+
+async def test_a_queued_reprint_on_a_spool_priced_zero_reserves_what_it_is_charged(
+    db_session, printer_factory, archive_factory, ws, two_slot_archive_file
+):
+    """A built-in spool priced 0 is free to the start estimate, where the
+    reservation put it at the default rate: 15 g on a 30/kg spool and 5 g on
+    a free one reserved 0.45 + 0.02 and were charged 0.45."""
     printer, archive = await _setup(db_session, printer_factory, archive_factory, with_run=True, grams=20.0)
     run_id = await _open_run(db_session, archive, printer.id, plate_id=1)
     await _assign_spool(db_session, printer.id, 0, 0, cost_per_kg=30)
@@ -231,44 +223,37 @@ async def test_a_queued_reprint_on_a_spool_priced_zero_reserves_what_it_is_charg
     assert (await _planned(db_session, run_id))[0] == reserved
 
 
-async def test_a_reprint_only_on_free_spools_is_priced_and_reserves_zero(
-    db_session, printer_factory, archive_factory, two_plates, ws
-):
-    """A spool priced 0 is free, so a run only on such spools costs 0: that is
-    kept on the run and reserved. It got no price and was charged the
-    archive's first-run cost (2.84 for the plate), which it also reserved."""
-    printer, archive = await _setup(db_session, printer_factory, archive_factory, with_run=True, grams=100.0)
-    run_id = await _open_run(db_session, archive, printer.id, plate_id=2)
-    await _assign_spool(db_session, printer.id, 0, 0, cost_per_kg=0)
-
-    reserved = await estimate_queue_source_cost(
-        db_session, archive=archive, plate_id=2, ams_mapping="[0]", printer_id=printer.id
-    )
-    await estimate_archive_cost_at_start(
-        db_session, printer.id, archive.id, _printer_manager(), ams_mapping=[0], plate_id=2
-    )
-
-    assert reserved == 0.0
-    assert await _planned(db_session, run_id) == (0.0, 20.0)
-
-
 async def _default_rate(db_session, value: str) -> None:
     setting = await db_session.scalar(select(Settings).where(Settings.key == "default_filament_cost"))
     setting.value = value
     await db_session.commit()
 
 
-async def test_a_spool_without_a_price_is_not_free_at_a_default_rate_of_zero(
-    db_session, printer_factory, archive_factory, two_plates, ws
+@pytest.mark.parametrize(
+    ("spool_price", "default_rate", "expected_reserved", "expected_planned"),
+    [
+        pytest.param(0, None, 0.0, (0.0, 20.0), id="free-spool"),
+        pytest.param(None, "0", 2.84, (None, None), id="unpriced-zero-default-falls-back-to-archive"),
+        pytest.param(0, "0", 0.0, (0.0, 20.0), id="free-spool-zero-default"),
+        pytest.param(None, None, 68.0, (68.0, 20.0), id="unpriced-uses-default"),
+    ],
+)
+async def test_reprint_reservation_and_planned_cost_use_spool_and_default_prices(
+    db_session,
+    printer_factory,
+    archive_factory,
+    two_plates,
+    ws,
+    spool_price,
+    default_rate,
+    expected_reserved,
+    expected_planned,
 ):
-    """A built-in spool with no price is at the default rate. With that set
-    to 0 it got the rate 0, a free spool's: the run was priced 0 and reserved
-    0. It has no price, so the run has none and is charged from the archive's
-    cost, which is what the queue reserves: 14.18 x 20/100."""
     printer, archive = await _setup(db_session, printer_factory, archive_factory, with_run=True, grams=100.0)
-    await _default_rate(db_session, "0")
+    if default_rate is not None:
+        await _default_rate(db_session, default_rate)
     run_id = await _open_run(db_session, archive, printer.id, plate_id=2)
-    await _assign_spool(db_session, printer.id, 0, 0, cost_per_kg=None)
+    await _assign_spool(db_session, printer.id, 0, 0, cost_per_kg=spool_price)
 
     reserved = await estimate_queue_source_cost(
         db_session, archive=archive, plate_id=2, ams_mapping="[0]", printer_id=printer.id
@@ -277,48 +262,8 @@ async def test_a_spool_without_a_price_is_not_free_at_a_default_rate_of_zero(
         db_session, printer.id, archive.id, _printer_manager(), ams_mapping=[0], plate_id=2
     )
 
-    assert reserved == 2.84
-    assert await _planned(db_session, run_id) == (None, None)
-
-
-async def test_a_spool_priced_zero_is_free_at_a_default_rate_of_zero_too(
-    db_session, printer_factory, archive_factory, two_plates, ws
-):
-    """A price of 0 is a price, whatever the default rate."""
-    printer, archive = await _setup(db_session, printer_factory, archive_factory, with_run=True, grams=100.0)
-    await _default_rate(db_session, "0")
-    run_id = await _open_run(db_session, archive, printer.id, plate_id=2)
-    await _assign_spool(db_session, printer.id, 0, 0, cost_per_kg=0)
-
-    reserved = await estimate_queue_source_cost(
-        db_session, archive=archive, plate_id=2, ams_mapping="[0]", printer_id=printer.id
-    )
-    await estimate_archive_cost_at_start(
-        db_session, printer.id, archive.id, _printer_manager(), ams_mapping=[0], plate_id=2
-    )
-
-    assert reserved == 0.0
-    assert await _planned(db_session, run_id) == (0.0, 20.0)
-
-
-async def test_a_spool_without_a_price_is_at_the_default_rate(
-    db_session, printer_factory, archive_factory, two_plates, ws
-):
-    """With a default rate above 0 nothing changes: 20 g at 3400/kg, run and
-    reservation alike."""
-    printer, archive = await _setup(db_session, printer_factory, archive_factory, with_run=True, grams=100.0)
-    run_id = await _open_run(db_session, archive, printer.id, plate_id=2)
-    await _assign_spool(db_session, printer.id, 0, 0, cost_per_kg=None)
-
-    reserved = await estimate_queue_source_cost(
-        db_session, archive=archive, plate_id=2, ams_mapping="[0]", printer_id=printer.id
-    )
-    await estimate_archive_cost_at_start(
-        db_session, printer.id, archive.id, _printer_manager(), ams_mapping=[0], plate_id=2
-    )
-
-    assert reserved == 68.0
-    assert await _planned(db_session, run_id) == (68.0, 20.0)
+    assert reserved == expected_reserved
+    assert await _planned(db_session, run_id) == expected_planned
 
 
 async def test_a_queued_reprint_reserves_the_grams_no_slot_accounts_for_at_the_default_rate(
@@ -516,19 +461,10 @@ async def test_a_queued_reprint_on_a_tag_matched_spoolman_spool_reserves_what_it
 
 
 async def test_the_reservation_matches_every_tag_against_one_list_of_spools(
-    db_session, printer_factory, archive_factory, ws, tmp_path, monkeypatch, spoolman_by_tag
+    db_session, printer_factory, archive_factory, ws, two_slot_archive_file, spoolman_by_tag
 ):
     """It runs on every queue add and dispatch: two tagged trays are one
     request for the spools, not one per tray. 15 g at 90/kg and 5 g at 40/kg."""
-    monkeypatch.setattr(archive_cost_estimate.app_settings, "base_dir", tmp_path)
-    (tmp_path / "archive").mkdir()
-    with zipfile.ZipFile(tmp_path / "archive" / "print.3mf", "w") as zf:
-        zf.writestr(
-            "Metadata/slice_info.config",
-            """<config><plate><metadata key="index" value="1"/>
-            <filament id="1" type="PLA" color="#FFFFFF" used_g="15"/>
-            <filament id="2" type="PLA" color="#000000" used_g="5"/></plate></config>""",
-        )
     client, _state = spoolman_by_tag
     printer, archive = await _setup(
         db_session, printer_factory, archive_factory, spoolman=True, with_run=True, grams=20.0

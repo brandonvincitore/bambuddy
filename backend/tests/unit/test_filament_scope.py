@@ -188,18 +188,12 @@ async def _resolve_id(user, *, auth_enabled: bool = True, user_id: int | None = 
 
 
 def _restricted_user(**fields):
-    group = SimpleNamespace(
-        name="Friends",
-        restrict_filaments=True,
-        filament_rule_mode="block",
-        filament_rules=[{"match": "filament_id", "value": "GFG03"}],
-    )
+    group = _group("Friends", True, rules=[{"match": "filament_id", "value": "GFG03"}])
     values = {"is_admin": False, "is_active": True, "groups": [group]}
     values.update(fields)
     return SimpleNamespace(**values)
 
 
-@pytest.mark.asyncio
 class TestResolveUserId:
     """The scheduler and the queue route read a scope by user id (#3522)."""
 

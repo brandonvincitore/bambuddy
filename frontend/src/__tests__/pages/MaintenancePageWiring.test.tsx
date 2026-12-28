@@ -222,15 +222,14 @@ describe('MaintenancePage wiring: status tab', () => {
     await user.click(await within(beta).findByRole('button', { name: 'Reset' }));
     const dialog = await resetDialog('Nozzle Task');
     const comment = within(dialog).getByLabelText('Comment (optional)');
-    const backdrop = screen.getByRole('heading', { name: 'Reset "Nozzle Task"?' }).closest('.fixed') as HTMLElement;
     await user.type(comment, 'Half-written note');
-    await user.click(backdrop);
+    await user.click(dialog);
 
     expect(screen.getByRole('heading', { name: 'Reset "Nozzle Task"?' })).toBeInTheDocument();
     expect(comment).toHaveValue('Half-written note');
 
     await user.clear(comment);
-    await user.click(backdrop);
+    await user.click(dialog);
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Reset "Nozzle Task"?' })).not.toBeInTheDocument());
     expect(writes()).toEqual([]);
   });
@@ -507,9 +506,7 @@ describe('MaintenancePage wiring: maintenance log', () => {
     const user = userEvent.setup();
     render(<MaintenancePage />);
 
-    await user.click(within(await printerCard('Beta Printer')).getByRole('button', { name: 'Log' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Maintenance log: Beta Printer' });
-    await within(dialog).findByText('Clean Nozzle');
+    const dialog = await openBetaLog(user);
     await user.click(within(dialog).getByRole('button', { name: 'Export CSV' }));
 
     await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));

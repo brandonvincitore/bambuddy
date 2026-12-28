@@ -37,6 +37,15 @@ function backStorage() {
   });
 }
 
+function setupCameraHandlers() {
+  backStorage();
+  server.use(
+    http.get('/api/v1/printers/', () => HttpResponse.json(PRINTERS)),
+    http.post('/api/v1/printers/:id/camera/stop', () => HttpResponse.json({ success: true })),
+    http.get('/api/v1/printers/:id/camera/status', () => HttpResponse.json({ active: true, stalled: false })),
+  );
+}
+
 function SomeOtherPage() {
   return <h1>Archives</h1>;
 }
@@ -54,16 +63,13 @@ beforeAll(async () => {
 
 describe('EmbeddedCameraProvider', () => {
   beforeEach(() => {
-    backStorage();
+    setupCameraHandlers();
     server.use(
-      http.get('/api/v1/printers/', () => HttpResponse.json(PRINTERS)),
       http.get('/api/v1/printers/:id', ({ params }) =>
         HttpResponse.json(PRINTERS.find(p => p.id === Number(params.id)) ?? null, {
           status: PRINTERS.some(p => p.id === Number(params.id)) ? 200 : 404,
         }),
       ),
-      http.post('/api/v1/printers/:id/camera/stop', () => HttpResponse.json({ success: true })),
-      http.get('/api/v1/printers/:id/camera/status', () => HttpResponse.json({ active: true, stalled: false })),
     );
   });
 
@@ -315,14 +321,11 @@ describe('EmbeddedCameraProvider', () => {
 
 describe('CameraLauncher', () => {
   beforeEach(() => {
-    backStorage();
+    setupCameraHandlers();
     server.use(
-      http.get('/api/v1/printers/', () => HttpResponse.json(PRINTERS)),
       http.get('/api/v1/printers/:id', ({ params }) =>
         HttpResponse.json(PRINTERS.find(p => p.id === Number(params.id))),
       ),
-      http.post('/api/v1/printers/:id/camera/stop', () => HttpResponse.json({ success: true })),
-      http.get('/api/v1/printers/:id/camera/status', () => HttpResponse.json({ active: true, stalled: false })),
     );
   });
 
@@ -445,14 +448,11 @@ describe('CameraLauncher', () => {
 
 describe('Where an overlay is shown, by where it was opened', () => {
   beforeEach(() => {
-    backStorage();
+    setupCameraHandlers();
     server.use(
-      http.get('/api/v1/printers/', () => HttpResponse.json(PRINTERS)),
       http.get('/api/v1/printers/:id', ({ params }) =>
         HttpResponse.json(PRINTERS.find(p => p.id === Number(params.id)) ?? null),
       ),
-      http.post('/api/v1/printers/:id/camera/stop', () => HttpResponse.json({ success: true })),
-      http.get('/api/v1/printers/:id/camera/status', () => HttpResponse.json({ active: true, stalled: false })),
     );
     window.history.pushState({}, '', '/');
   });

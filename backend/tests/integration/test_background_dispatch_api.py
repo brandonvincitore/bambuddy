@@ -5,9 +5,6 @@ from httpx import AsyncClient
 
 
 class TestLegacyArchivePrintAPI:
-    """Tests for the removed archive reprint dispatch endpoint."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reprint_route_returns_410_and_does_not_dispatch(self, async_client: AsyncClient):
         """Legacy direct reprint endpoint is gone; callers must create queue items."""
@@ -21,9 +18,6 @@ class TestLegacyArchivePrintAPI:
 
 
 class TestLegacyLibraryPrintAPI:
-    """Tests for the removed library print dispatch endpoint."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_library_print_route_returns_410_and_does_not_dispatch(self, async_client: AsyncClient):
         """Legacy direct library print endpoint is gone; callers must create queue items."""

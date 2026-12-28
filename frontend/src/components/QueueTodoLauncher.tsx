@@ -11,10 +11,8 @@ import { QueueTodoList } from './QueueTodoList';
 // panel, anchored top-right under the compact header or beside the sidebar.
 // Renders nothing while the list is empty.
 export function QueueTodoLauncher({
-  className = '',
   sidebarExpanded = false,
 }: {
-  className?: string;
   /** The sidebar is open (w-64) rather than the icon rail (w-16); the panel sits beside it. */
   sidebarExpanded?: boolean;
 }) {
@@ -53,7 +51,7 @@ export function QueueTodoLauncher({
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={() => setOpen((o) => !o)}
-        className={`relative p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white ${className}`}
+        className={`relative p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white`}
         title={t('queueTodo.title')}
         aria-label={t('queueTodo.badgeLabel', { count })}
       >

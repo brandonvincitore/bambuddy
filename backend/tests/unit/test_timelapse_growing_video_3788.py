@@ -16,8 +16,6 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import AsyncMock
 
-import pytest
-
 from backend.app.models.archive import PrintArchive
 from backend.app.utils.timelapse_baseline import baseline_names_now
 from backend.tests.unit.test_timelapse_unread_baseline_3412 import (
@@ -51,7 +49,6 @@ async def _reread_during_print(main, maker, printer, archive_id, card):
     return names
 
 
-@pytest.mark.asyncio
 class TestTheReporterChain:
     async def test_the_video_still_being_written_is_attached_once_it_has_grown(
         self, test_engine, tmp_path, monkeypatch
@@ -132,7 +129,6 @@ class TestTheReporterChain:
         assert await _attached(maker, archive_id) is None
 
 
-@pytest.mark.asyncio
 class TestABaselineReadAtStart:
     async def test_has_no_sizes_and_is_unchanged(self, test_engine, tmp_path, monkeypatch):
         """A video on the card before the print stays old whatever its size."""
@@ -170,7 +166,6 @@ class TestABaselineReadAtStart:
             assert archive.timelapse_baseline_sizes is None
 
 
-@pytest.mark.asyncio
 class TestManualScan:
     async def test_scan_for_timelapse_counts_a_grown_video_as_new(self):
         from backend.tests.unit.test_timelapse_scan_2704 import TestManualScanUsesTheBaseline, _video

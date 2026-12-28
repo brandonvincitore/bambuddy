@@ -24,7 +24,7 @@ from __future__ import annotations
 import inspect
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import FastAPI
@@ -212,9 +212,7 @@ class RouteTool:
     slash_params: tuple[str, ...] = ()
     query_params: tuple[str, ...] = ()
     body_arg: str | None = None
-    body_required: bool = False
     endpoint: Any = None
-    extra: dict[str, Any] = field(default_factory=dict)
 
     def visible_to(self, permissions: frozenset[str] | None) -> bool:
         """Whether a caller holding ``permissions`` gets this tool listed.
@@ -500,7 +498,6 @@ def _build_tool(
         (path_params if where == "path" else query_params).append(param["name"])
 
     body_arg: str | None = None
-    body_required = False
     body_fields: list[str] = []
     request_body = operation.get("requestBody")
     if request_body:
@@ -513,8 +510,7 @@ def _build_tool(
         body_schema = _rewrite_refs(dict(raw_body_schema), refs)
         body_schema.setdefault("description", "JSON request body")
         properties[body_arg] = body_schema
-        body_required = bool(request_body.get("required"))
-        if body_required:
+        if request_body.get("required"):
             required.append(body_arg)
 
     if any(_CREDENTIAL_FIELD.search(name) for name in [*path_params, *query_params, *body_fields]):
@@ -541,7 +537,6 @@ def _build_tool(
         slash_params=tuple(re.findall(r"\{(\w+):path\}", route.path)),
         query_params=tuple(query_params),
         body_arg=body_arg,
-        body_required=body_required,
         endpoint=route.endpoint,
     )
 

@@ -127,7 +127,6 @@ async def _run(ctx, scheduler, *, connected=True, plugs=None, power_on=None, pen
 
 
 class TestLoadPlateChangers:
-    @pytest.mark.asyncio
     async def test_null_capacity_is_ignored(self, ctx):
         await _add_printer(ctx, 1)
         await _add_printer(ctx, 2, capacity=5, remaining=3)
@@ -137,7 +136,6 @@ class TestLoadPlateChangers:
         assert scheduler._plate_changer_ids == {2}
         assert scheduler._plate_changer_empty == {}
 
-    @pytest.mark.asyncio
     async def test_zero_and_null_remaining_are_empty(self, ctx):
         await _add_printer(ctx, 1, capacity=5, remaining=0)
         await _add_printer(ctx, 2, capacity=5, remaining=None)
@@ -148,7 +146,6 @@ class TestLoadPlateChangers:
         assert scheduler._plate_changer_ids == {1, 2, 3}
         assert scheduler._plate_changer_empty == {1: "X1C-01", 2: "X1C-02"}
 
-    @pytest.mark.asyncio
     async def test_a_refilled_printer_is_dropped_on_the_next_load(self, ctx):
         await _add_printer(ctx, 1, capacity=5, remaining=5)
         scheduler = PrintScheduler()
@@ -160,9 +157,9 @@ class TestLoadPlateChangers:
 
 
 class TestPinnedItem:
-    @pytest.mark.asyncio
-    async def test_empty_printer_holds_the_item_with_its_reason(self, ctx):
-        await _add_printer(ctx, 1, capacity=5, remaining=0)
+    @pytest.mark.parametrize("remaining", [0, None], ids=["empty", "unknown"])
+    async def test_empty_printer_holds_the_item_with_its_reason(self, ctx, remaining):
+        await _add_printer(ctx, 1, capacity=5, remaining=remaining)
         item_id = await _add_item(ctx, printer_id=1)
 
         launched = await _run(ctx, PrintScheduler())
@@ -172,7 +169,6 @@ class TestPinnedItem:
         assert row.status == "pending"
         assert row.waiting_reason == "Plate changer empty: X1C-01"
 
-    @pytest.mark.asyncio
     async def test_no_smart_plug_power_on_for_an_empty_printer(self, ctx):
         await _add_printer(ctx, 1, capacity=5, remaining=0)
         await _add_item(ctx, printer_id=1)
@@ -184,17 +180,6 @@ class TestPinnedItem:
         power_on.assert_not_called()
         launched.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_null_remaining_with_capacity_is_held_too(self, ctx):
-        await _add_printer(ctx, 1, capacity=5, remaining=None)
-        item_id = await _add_item(ctx, printer_id=1)
-
-        launched = await _run(ctx, PrintScheduler())
-
-        launched.assert_not_called()
-        assert (await _item(ctx, item_id)).waiting_reason == "Plate changer empty: X1C-01"
-
-    @pytest.mark.asyncio
     async def test_printer_with_plates_left_dispatches(self, ctx):
         await _add_printer(ctx, 1, capacity=5, remaining=1)
         item_id = await _add_item(ctx, printer_id=1)
@@ -204,7 +189,6 @@ class TestPinnedItem:
         assert launched.call_args[0][0] == [item_id]
         assert (await _item(ctx, item_id)).waiting_reason is None
 
-    @pytest.mark.asyncio
     async def test_printer_without_capacity_is_unaffected(self, ctx):
         await _add_printer(ctx, 1)
         item_id = await _add_item(ctx, printer_id=1)
@@ -216,7 +200,6 @@ class TestPinnedItem:
         assert scheduler._plate_changer_ids == set()
         assert scheduler._plate_changer_empty == {}
 
-    @pytest.mark.asyncio
     async def test_refill_releases_the_item_on_the_next_pass(self, ctx):
         await _add_printer(ctx, 1, capacity=5, remaining=0)
         item_id = await _add_item(ctx, printer_id=1)
@@ -233,7 +216,6 @@ class TestPinnedItem:
         assert launched.call_args[0][0] == [item_id]
         assert (await _item(ctx, item_id)).waiting_reason is None
 
-    @pytest.mark.asyncio
     async def test_a_printer_still_closing_out_its_print_sits_the_pass_out(self, ctx):
         await _add_printer(ctx, 1, capacity=5, remaining=3)
         await _add_item(ctx, printer_id=1)
@@ -242,7 +224,6 @@ class TestPinnedItem:
 
         launched.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_a_printer_without_capacity_closing_out_is_not_marked_busy(self, ctx):
         await _add_printer(ctx, 1)
         item_id = await _add_item(ctx, printer_id=1)
@@ -253,7 +234,6 @@ class TestPinnedItem:
 
 
 class TestModelBasedItem:
-    @pytest.mark.asyncio
     async def test_skips_the_empty_printer_for_a_sibling(self, ctx):
         await _add_printer(ctx, 1, capacity=5, remaining=0)
         await _add_printer(ctx, 2, capacity=5, remaining=2)
@@ -264,7 +244,6 @@ class TestModelBasedItem:
         launched.assert_called_once()
         assert (await _item(ctx, item_id)).printer_id == 2
 
-    @pytest.mark.asyncio
     async def test_only_an_empty_printer_exists(self, ctx):
         await _add_printer(ctx, 1, capacity=5, remaining=0)
         item_id = await _add_item(ctx, target_model="X1C")
@@ -277,7 +256,6 @@ class TestModelBasedItem:
         assert "Plate changer empty: X1C-01" in (row.waiting_reason or "")
         assert "Busy" not in (row.waiting_reason or "")
 
-    @pytest.mark.asyncio
     async def test_find_idle_reports_every_empty_printer(self, ctx):
         await _add_printer(ctx, 1, capacity=5, remaining=0)
         await _add_printer(ctx, 2, capacity=5, remaining=None)
@@ -293,7 +271,6 @@ class TestModelBasedItem:
         assert found is None
         assert reason == "Plate changer empty: X1C-01, X1C-02"
 
-    @pytest.mark.asyncio
     async def test_find_idle_without_capacity_is_unchanged(self, ctx):
         await _add_printer(ctx, 1)
         scheduler = PrintScheduler()
@@ -332,18 +309,15 @@ class TestFilamentWaitReservation:
             )
         return reserved.id if reserved else None
 
-    @pytest.mark.asyncio
     async def test_an_empty_plate_changer_is_not_kept_free(self):
         assert await self._reserved({}) == 1
         assert await self._reserved({1: "X1C-01"}) == 2
 
-    @pytest.mark.asyncio
     async def test_no_printer_is_kept_free_when_every_plate_changer_is_empty(self):
         assert await self._reserved({1: "X1C-01", 2: "X1C-02"}) is None
 
 
 class TestWake:
-    @pytest.mark.asyncio
     async def test_wake_skips_the_empty_printer(self, ctx):
         await _add_printer(ctx, 1, capacity=5, remaining=0)
         scheduler = PrintScheduler()
@@ -397,14 +371,12 @@ class TestKeepWarm:
             await scheduler._apply_keep_warm(AsyncMock(), [item], [], {7}, True)
         return client
 
-    @pytest.mark.asyncio
     async def test_an_empty_plate_changer_is_not_kept_warm(self):
         scheduler = PrintScheduler()
         client = await self._warm(scheduler, empty=True)
         client.set_bed_temperature.assert_not_called()
         assert 7 not in scheduler._keep_warm
 
-    @pytest.mark.asyncio
     async def test_a_plate_changer_with_plates_left_is_kept_warm(self):
         scheduler = PrintScheduler()
         client = await self._warm(scheduler, empty=False)
@@ -433,7 +405,6 @@ class TestStartPrintGuard:
                 await scheduler._start_print(db, item)
         return upload
 
-    @pytest.mark.asyncio
     async def test_defers_when_the_printer_ran_out_since_the_pass(self, ctx):
         await _add_printer(ctx, 1, capacity=5, remaining=0)
         item_id = await _add_item(ctx, printer_id=1)
@@ -443,9 +414,9 @@ class TestStartPrintGuard:
         upload = await self._start(ctx, scheduler, item_id)
 
         upload.assert_not_called()
-        assert (await _item(ctx, item_id)).status == "pending"
+        item = await _item(ctx, item_id)
+        assert (item.status, item.printer_id) == ("pending", 1)
 
-    @pytest.mark.asyncio
     async def test_defers_while_the_count_is_pending(self, ctx):
         await _add_printer(ctx, 1, capacity=5, remaining=3)
         item_id = await _add_item(ctx, printer_id=1)
@@ -457,7 +428,6 @@ class TestStartPrintGuard:
         upload.assert_not_called()
         assert (await _item(ctx, item_id)).status == "pending"
 
-    @pytest.mark.asyncio
     async def test_a_model_matched_item_goes_back_to_the_pool(self, ctx):
         await _add_printer(ctx, 1, capacity=5, remaining=0)
         item_id = await _add_item(ctx, printer_id=1, target_model="X1C")
@@ -470,18 +440,6 @@ class TestStartPrintGuard:
         item = await _item(ctx, item_id)
         assert (item.status, item.printer_id) == ("pending", None)
 
-    @pytest.mark.asyncio
-    async def test_a_pinned_item_keeps_its_printer(self, ctx):
-        await _add_printer(ctx, 1, capacity=5, remaining=0)
-        item_id = await _add_item(ctx, printer_id=1)
-        scheduler = PrintScheduler()
-        scheduler._plate_changer_ids = {1}
-
-        await self._start(ctx, scheduler, item_id)
-
-        assert (await _item(ctx, item_id)).printer_id == 1
-
-    @pytest.mark.asyncio
     async def test_blocks_dispatch_truth_table(self, ctx):
         await _add_printer(ctx, 1)  # no capacity
         await _add_printer(ctx, 2, capacity=5, remaining=2)
@@ -499,7 +457,6 @@ class TestStartPrintGuard:
                 assert await scheduler._plate_changer_blocks_dispatch(db, 1) is False
                 assert await scheduler._plate_changer_blocks_dispatch(db, 2) is True
 
-    @pytest.mark.asyncio
     async def test_an_unbooked_count_blocks_dispatch(self, ctx):
         await _add_printer(ctx, 2, capacity=5, remaining=2)
         from backend.app.services import plate_changer
@@ -510,7 +467,6 @@ class TestStartPrintGuard:
 
 
 class TestCountUnknown:
-    @pytest.mark.asyncio
     async def test_an_unbooked_count_reads_as_empty(self, ctx):
         from backend.app.services import plate_changer
 
@@ -524,7 +480,6 @@ class TestCountUnknown:
 
         assert scheduler._plate_changer_empty == {1: "X1C-01"}
 
-    @pytest.mark.asyncio
     async def test_it_holds_the_queue_item(self, ctx):
         from backend.app.services import plate_changer
 
@@ -539,7 +494,6 @@ class TestCountUnknown:
 
 
 class TestPostUploadGuard:
-    @pytest.mark.asyncio
     async def test_a_count_that_ran_out_during_the_upload_defers_and_deletes_the_file(self, ctx, tmp_path):
         from backend.app.models.archive import PrintArchive
 

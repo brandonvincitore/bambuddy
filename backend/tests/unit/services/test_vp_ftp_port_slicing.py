@@ -85,9 +85,7 @@ class TestFTPServerHonoursPerInstanceRange:
         from backend.app.services.virtual_printer.ftp_server import VirtualPrinterFTPServer
 
         cert = tmp_path / "cert.pem"
-        cert.write_text("not a real cert")
         key = tmp_path / "key.pem"
-        key.write_text("not a real key")
 
         a = VirtualPrinterFTPServer(
             upload_dir=tmp_path,
@@ -119,9 +117,7 @@ class TestFTPServerHonoursPerInstanceRange:
         from backend.app.services.virtual_printer.ftp_server import VirtualPrinterFTPServer
 
         cert = tmp_path / "cert.pem"
-        cert.write_text("x")
         key = tmp_path / "key.pem"
-        key.write_text("x")
 
         server = VirtualPrinterFTPServer(
             upload_dir=tmp_path,

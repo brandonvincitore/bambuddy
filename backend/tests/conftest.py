@@ -143,18 +143,8 @@ if settings.base_dir != _TEST_DATA_DIR or settings.archive_dir.parent != _TEST_D
         f"and tests would write into it."
     )
 
-# Use a temp directory for plate calibration to avoid deleting real calibration files
-_test_plate_cal_dir = Path(tempfile.mkdtemp(prefix="bambuddy_test_plate_cal_"))
-settings.plate_calibration_dir = _test_plate_cal_dir
-
-
-# Clean up temp directory when tests finish
-def _cleanup_test_plate_cal_dir():
-    if _test_plate_cal_dir.exists():
-        shutil.rmtree(_test_plate_cal_dir, ignore_errors=True)
-
-
-atexit.register(_cleanup_test_plate_cal_dir)
+settings.plate_calibration_dir = _TEST_DATA_DIR / "plate_calibration"
+settings.plate_calibration_dir.mkdir(exist_ok=True)
 
 from backend.app.core.database import Base, engine as _app_engine  # noqa: E402
 
@@ -314,23 +304,26 @@ def reset_usage_tracker_sessions():
 
 
 @pytest.fixture(autouse=True)
-def reset_user_stopped_printers():
-    """Drop the printers marked as stopped from the queue between tests.
-
-    ``main._user_stopped_printers`` is a module-level set, emptied only when the
-    marked printer's print completes. A test that marks printer 1 and ends there
-    leaves it set, and a later test on the same worker that reports a failed
-    print for printer 1 sees it turned into "cancelled". Only cleared when main
-    is already imported, so tests that never load it don't pay for the import."""
+def reset_print_state():
+    """Each test database reuses printer and archive IDs. A leftover dispatch
+    can make an unrelated archive look busy or turn a failure into a cancellation."""
     import sys
 
-    main = sys.modules.get("backend.app.main")
-    if main is not None:
-        main._user_stopped_printers.clear()
+    def clear():
+        main = sys.modules.get("backend.app.main")
+        if main is not None:
+            main._user_stopped_printers.clear()
+            main._active_prints.clear()
+            main._expected_prints.clear()
+            main._expected_print_registered_at.clear()
+            main._expected_print_creators.clear()
+            main._print_ams_mappings.clear()
+            main._print_plate_ids.clear()
+            main._print_cost_center_ids.clear()
+
+    clear()
     yield
-    main = sys.modules.get("backend.app.main")
-    if main is not None:
-        main._user_stopped_printers.clear()
+    clear()
 
 
 @pytest.fixture(autouse=True)
@@ -589,10 +582,32 @@ async def _create_sqlite_schema(conn, metadata):
 
 
 @pytest.fixture
+def force_sqlite_dialect(monkeypatch):
+    from backend.app.core import database, db_dialect
+
+    # Migration branches read the configured dialect, even when their
+    # connection is SQLite and the wider suite is running on PostgreSQL.
+    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
+    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
+    monkeypatch.setattr(database, "is_sqlite", lambda: True)
+
+
+@pytest.fixture
+async def sqlite_engine(force_sqlite_dialect):
+    from backend.app.core.database import load_all_models
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(load_all_models().create_all)
+        yield engine
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture
 async def test_engine():
     """Create a test database engine."""
-    engine = create_async_engine(TEST_DATABASE_URL, echo=False)
-
     # Every model, as the app's schema has them: a hand-kept list here fell
     # behind and left four tables out of the SQLite test database.
     from backend.app.core.database import load_all_models
@@ -604,7 +619,6 @@ async def test_engine():
         # made naive), on this worker's own database, emptied for each test.
         from backend.app.core.database import _create_engine
 
-        await engine.dispose()
         engine = _create_engine(TEST_PG_URL)
         async with engine.begin() as conn:
             await _reset_pg_test_schema(conn)
@@ -613,6 +627,7 @@ async def test_engine():
         await engine.dispose()
         return
 
+    engine = create_async_engine(TEST_DATABASE_URL, echo=False)
     template = os.environ.get("BAMBUDDY_SQLITE_TEMPLATE") == "1" and TEST_DATABASE_URL == "sqlite+aiosqlite:///:memory:"
     try:
         async with engine.begin() as conn:
@@ -623,10 +638,6 @@ async def test_engine():
         yield engine
         await _release_app_engine()
 
-        # Closing the only connection discards an in-memory database.
-        if not template:
-            async with engine.begin() as conn:
-                await conn.run_sync(Base.metadata.drop_all)
     finally:
         await engine.dispose()
         # Allow aiosqlite's background thread to finish processing the close
@@ -645,26 +656,9 @@ async def db_session(test_engine) -> AsyncGenerator[AsyncSession, None]:
 @pytest.fixture
 async def async_client(test_engine, db_session) -> AsyncGenerator[AsyncClient, None]:
     """Create an async test client."""
-    from backend.app.core.database import async_session, get_db
     from backend.app.main import app
 
-    # Create a new session maker for the test engine
     test_async_session = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
-
-    async def override_get_db():
-        # Mirror production get_db (core/database.py): commit on success,
-        # rollback on error. Endpoints that rely on the request-scoped
-        # implicit commit (e.g. create_project, which only flushes) would
-        # otherwise silently lose their writes in tests (#1897).
-        async with test_async_session() as session:
-            try:
-                yield session
-                await session.commit()
-            except BaseException:
-                await session.rollback()
-                raise
-
-    app.dependency_overrides[get_db] = override_get_db
 
     # Mock init_printer_connections to prevent MQTT connection attempts during tests
     async def mock_init_printer_connections(db):
@@ -681,7 +675,6 @@ async def async_client(test_engine, db_session) -> AsyncGenerator[AsyncClient, N
         patch("backend.app.services.octoeverywhere_detection.async_session", test_async_session),
         patch("backend.app.main.init_printer_connections", mock_init_printer_connections),
     ):
-        # Seed default groups for tests that need them
         from backend.app.core.database import seed_default_groups
 
         await seed_default_groups()
@@ -689,9 +682,6 @@ async def async_client(test_engine, db_session) -> AsyncGenerator[AsyncClient, N
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             yield client
 
-        # The app lifespan called init_db() which used the module-level engine
-        # (not the test engine), creating aiosqlite connections. Close those,
-        # and stop background work still using them, before the loop closes.
         await _release_app_engine()
 
     app.dependency_overrides.clear()
@@ -706,9 +696,10 @@ async def async_client(test_engine, db_session) -> AsyncGenerator[AsyncClient, N
 def mock_tasmota_service():
     """Mock the Tasmota service for smart plug tests."""
     # Patch both the module where it's defined and where it's imported
+    mock = MagicMock()
     with (
-        patch("backend.app.services.tasmota.tasmota_service") as mock,
-        patch("backend.app.api.routes.smart_plugs.tasmota_service") as mock2,
+        patch("backend.app.services.tasmota.tasmota_service", new=mock),
+        patch("backend.app.api.routes.smart_plugs.tasmota_service", new=mock),
     ):
         mock.turn_on = AsyncMock(return_value=True)
         mock.turn_off = AsyncMock(return_value=True)
@@ -725,13 +716,6 @@ def mock_tasmota_service():
             }
         )
         mock.test_connection = AsyncMock(return_value={"success": True, "state": "ON", "device_name": "Test Plug"})
-        # Copy mocks to second patch target
-        mock2.turn_on = mock.turn_on
-        mock2.turn_off = mock.turn_off
-        mock2.toggle = mock.toggle
-        mock2.get_status = mock.get_status
-        mock2.get_energy = mock.get_energy
-        mock2.test_connection = mock.test_connection
         yield mock
 
 
@@ -739,9 +723,10 @@ def mock_tasmota_service():
 def mock_homeassistant_service():
     """Mock the Home Assistant service for smart plug tests."""
     # Patch both the module where it's defined and where it's imported
+    mock = MagicMock()
     with (
-        patch("backend.app.services.homeassistant.homeassistant_service") as mock,
-        patch("backend.app.api.routes.smart_plugs.homeassistant_service") as mock2,
+        patch("backend.app.services.homeassistant.homeassistant_service", new=mock),
+        patch("backend.app.api.routes.smart_plugs.homeassistant_service", new=mock),
     ):
         mock.turn_on = AsyncMock(return_value=True)
         mock.turn_off = AsyncMock(return_value=True)
@@ -761,27 +746,6 @@ def mock_homeassistant_service():
             ]
         )
         mock.configure = MagicMock()
-        # Copy mocks to second patch target
-        mock2.turn_on = mock.turn_on
-        mock2.turn_off = mock.turn_off
-        mock2.toggle = mock.toggle
-        mock2.get_status = mock.get_status
-        mock2.get_energy = mock.get_energy
-        mock2.test_connection = mock.test_connection
-        mock2.list_entities = mock.list_entities
-        mock2.configure = mock.configure
-        yield mock
-
-
-@pytest.fixture
-def mock_mqtt_client():
-    """Mock the MQTT client for printer communication tests."""
-    with patch("backend.app.services.bambu_mqtt.BambuMQTTClient") as mock:
-        instance = MagicMock()
-        instance.state = MagicMock(connected=True, state="IDLE", progress=0, temperatures={"nozzle": 25, "bed": 25})
-        instance.connect = MagicMock()
-        instance.disconnect = MagicMock()
-        mock.return_value = instance
         yield mock
 
 
@@ -789,7 +753,6 @@ def mock_mqtt_client():
 def mock_mqtt_smart_plug_service():
     """Mock the MQTT smart plug service for MQTT plug tests."""
     with patch("backend.app.api.routes.smart_plugs.mqtt_relay") as mock:
-        # Create a mock smart_plug_service
         mock_service = MagicMock()
         mock_service.is_configured = MagicMock(return_value=True)
         mock_service.configure = AsyncMock(return_value=True)
@@ -800,18 +763,6 @@ def mock_mqtt_smart_plug_service():
 
         mock.smart_plug_service = mock_service
         yield mock
-
-
-@pytest.fixture
-def mock_ftp_client():
-    """Mock the FTP client for file transfer tests."""
-    with (
-        patch("backend.app.services.bambu_ftp.download_file_async") as download_mock,
-        patch("backend.app.services.bambu_ftp.list_files_async") as list_mock,
-    ):
-        download_mock.return_value = True
-        list_mock.return_value = []
-        yield {"download": download_mock, "list": list_mock}
 
 
 @pytest.fixture
@@ -864,7 +815,6 @@ def smart_plug_factory(db_session):
     async def _create_plug(**kwargs):
         from backend.app.models.smart_plug import SmartPlug
 
-        # Determine defaults based on plug_type
         plug_type = kwargs.get("plug_type", "tasmota")
 
         defaults = {
@@ -880,35 +830,22 @@ def smart_plug_factory(db_session):
             "power_alert_enabled": False,
         }
 
-        # Set required fields based on plug_type
         if plug_type == "homeassistant":
             defaults["ha_entity_id"] = "switch.test"
-            defaults["ip_address"] = None
         elif plug_type == "mqtt":
             # Legacy fields (for backward compatibility tests)
             defaults["mqtt_topic"] = kwargs.get("mqtt_topic", "test/topic")
             defaults["mqtt_multiplier"] = kwargs.get("mqtt_multiplier", 1.0)
             # New separate topic/path/multiplier fields
-            defaults["mqtt_power_topic"] = kwargs.get("mqtt_power_topic")
             defaults["mqtt_power_path"] = kwargs.get("mqtt_power_path", "power")
             defaults["mqtt_power_multiplier"] = kwargs.get("mqtt_power_multiplier", 1.0)
-            defaults["mqtt_energy_topic"] = kwargs.get("mqtt_energy_topic")
-            defaults["mqtt_energy_path"] = kwargs.get("mqtt_energy_path")
             defaults["mqtt_energy_multiplier"] = kwargs.get("mqtt_energy_multiplier", 1.0)
-            defaults["mqtt_state_topic"] = kwargs.get("mqtt_state_topic")
-            defaults["mqtt_state_path"] = kwargs.get("mqtt_state_path")
-            defaults["mqtt_state_on_value"] = kwargs.get("mqtt_state_on_value")
-            defaults["ip_address"] = None
-            defaults["ha_entity_id"] = None
         elif plug_type == "rest":
             defaults["rest_on_url"] = kwargs.get("rest_on_url", "http://192.168.1.100/api/plug/on")
             defaults["rest_off_url"] = kwargs.get("rest_off_url", "http://192.168.1.100/api/plug/off")
             defaults["rest_method"] = kwargs.get("rest_method", "POST")
-            defaults["ip_address"] = None
-            defaults["ha_entity_id"] = None
         else:
             defaults["ip_address"] = "192.168.1.100"
-            defaults["ha_entity_id"] = None
 
         defaults.update(kwargs)
 
@@ -1115,56 +1052,6 @@ def archive_factory(db_session):
 
 
 # ============================================================================
-# Sample Data Fixtures
-# ============================================================================
-
-
-@pytest.fixture
-def sample_mqtt_print_start():
-    """Sample MQTT message for print start."""
-    return {
-        "print": {
-            "command": "project_file",
-            "param": "/sdcard/test.gcode.3mf",
-            "subtask_name": "test_print",
-            "gcode_state": "RUNNING",
-            "mc_percent": 0,
-        }
-    }
-
-
-@pytest.fixture
-def sample_mqtt_print_complete():
-    """Sample MQTT message for print complete."""
-    return {
-        "print": {
-            "gcode_state": "FINISH",
-            "mc_percent": 100,
-            "subtask_name": "test_print",
-        }
-    }
-
-
-@pytest.fixture
-def sample_printer_status():
-    """Sample printer status data."""
-    return {
-        "connected": True,
-        "state": "IDLE",
-        "progress": 0,
-        "layer_num": 0,
-        "total_layers": 0,
-        "temperatures": {
-            "nozzle": 25.0,
-            "bed": 25.0,
-            "chamber": 25.0,
-        },
-        "remaining_time": 0,
-        "filename": None,
-    }
-
-
-# ============================================================================
 # Log Capture Fixtures for Error Detection
 # ============================================================================
 
@@ -1218,26 +1105,9 @@ def capture_logs():
     handler = LogCapture()
     handler.setLevel(logging.DEBUG)
 
-    # Attach to root logger to capture all logs
     root_logger = logging.getLogger()
     root_logger.addHandler(handler)
 
     yield handler
 
     root_logger.removeHandler(handler)
-
-
-@pytest.fixture
-def assert_no_log_errors(capture_logs):
-    """Fixture that automatically asserts no errors were logged.
-
-    Usage:
-        def test_something(assert_no_log_errors):
-            # If any ERROR logs occur during this test, it will fail
-            some_function()
-    """
-    yield capture_logs
-
-    errors = capture_logs.get_errors()
-    if errors:
-        pytest.fail(f"Unexpected log errors:\n{capture_logs.format_errors()}")

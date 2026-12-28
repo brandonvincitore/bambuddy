@@ -34,7 +34,6 @@ export function SpoolBuddyTopBar({ selectedPrinterId, onPrinterChange, deviceOnl
     return printers.filter((_: Printer, i: number) => statusQueries[i]?.data?.connected);
   }, [printers, statusQueries]);
 
-  // Auto-select first online printer
   useEffect(() => {
     const currentStillOnline = onlinePrinters.some((p: Printer) => p.id === selectedPrinterId);
     if ((!selectedPrinterId || !currentStillOnline) && onlinePrinters.length > 0) {
@@ -52,12 +51,10 @@ export function SpoolBuddyTopBar({ selectedPrinterId, onPrinterChange, deviceOnl
 
   return (
     <div className="h-12 bg-bambu-dark-secondary border-b border-bambu-dark-tertiary flex items-center px-3 gap-4 shrink-0">
-      {/* Logo */}
       <div className="flex items-center shrink-0">
         <img src="/img/spoolbuddy_logo_dark_small.png" alt="SpoolBuddy" width={113} height={28} className="h-7 w-auto" />
       </div>
 
-      {/* Printer selector - centered */}
       <div className="flex-1 flex justify-center">
         <select
           value={selectedPrinterId ?? ''}
@@ -76,7 +73,6 @@ export function SpoolBuddyTopBar({ selectedPrinterId, onPrinterChange, deviceOnl
         </select>
       </div>
 
-      {/* Right side indicators */}
       <div className="flex items-center gap-3 shrink-0">
         {/* WiFi signal bars */}
         <div className="flex items-center" title={deviceOnline ? t('spoolbuddy.status.backend', 'Backend') : t('spoolbuddy.status.offline', 'Offline')}>
@@ -95,13 +91,11 @@ export function SpoolBuddyTopBar({ selectedPrinterId, onPrinterChange, deviceOnl
           )}
         </div>
 
-        {/* Device LED */}
         <div className="flex items-center gap-1.5">
           <div className={`w-3 h-3 rounded-full ${deviceOnline ? 'bg-bambu-green shadow-[0_0_6px_rgba(34,197,94,0.5)]' : 'bg-bambu-gray'}`} />
           <span className="text-sm text-white/50">{deviceOnline ? t('spoolbuddy.status.backend', 'Backend') : t('spoolbuddy.status.offline', 'Offline')}</span>
         </div>
 
-        {/* Clock */}
         <span className="text-white/50 text-base font-mono min-w-[50px] text-right">
           {formatTimeOnly(currentTime, settings?.time_format || 'system')}
         </span>

@@ -4,7 +4,7 @@ Bambuddy defaults to SQLite (zero-config). When DATABASE_URL points to PostgreSQ
 these helpers ensure dialect-specific operations use the correct SQL.
 """
 
-from sqlalchemy import func, text
+from sqlalchemy import func
 
 
 def is_postgres() -> bool:
@@ -24,25 +24,13 @@ def is_sqlite() -> bool:
 async def upsert_setting(db, model, key: str, value: str):
     """Dialect-aware INSERT ... ON CONFLICT UPDATE for the Settings table."""
     if is_postgres():
-        from sqlalchemy.dialects.postgresql import insert as pg_insert
-
-        stmt = pg_insert(model).values(key=key, value=value)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["key"],
-            set_={"value": value, "updated_at": func.now()},
-        )
+        from sqlalchemy.dialects.postgresql import insert
     else:
-        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+        from sqlalchemy.dialects.sqlite import insert
 
-        stmt = sqlite_insert(model).values(key=key, value=value)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["key"],
-            set_={"value": value, "updated_at": func.now()},
-        )
+    stmt = insert(model).values(key=key, value=value)
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["key"],
+        set_={"value": value, "updated_at": func.now()},
+    )
     await db.execute(stmt)
-
-
-async def run_pragma(conn, pragma_sql: str):
-    """Run a PRAGMA statement only on SQLite (no-op on PostgreSQL)."""
-    if is_sqlite():
-        await conn.execute(text(pragma_sql))

@@ -340,12 +340,7 @@ def _checked_setting(key: str, value: object) -> tuple[bool | None, str]:
     return None, ""
 
 
-# There used to be an ``_is_skipped_setting_key`` here, the union of the two
-# predicates above, shared by the preview and the restore so neither could drift
-# from the other. It is gone because a name is no longer enough to decide: the
-# third refusal below depends on the payload's *other* values and on local
-# database state. ``_plan_settings`` is the shared classifier now, and it covers
-# all three reasons.
+# Preview and restore share _plan_settings because refusals can depend on payload values and local state.
 
 
 # Toggles whose *safety* depends on a companion credential that the blocklist
@@ -2780,7 +2775,6 @@ class GitHubRestoreService:
         return available[0] if len(candidates) == 1 else None
 
 
-# Singleton instance
 github_restore_service = GitHubRestoreService()
 
 

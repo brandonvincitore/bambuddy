@@ -45,5 +45,4 @@ async def test_creating_a_virtual_printer_for_printer_0_is_refused(async_client:
     assert response.status_code == 400, response.text
     assert response.json()["detail"] == "Printer with ID 0 not found"
     listed = (await async_client.get("/api/v1/virtual-printers")).json()
-    printers = listed if isinstance(listed, list) else listed.get("printers", [])
-    assert printers == []
+    assert listed["printers"] == []

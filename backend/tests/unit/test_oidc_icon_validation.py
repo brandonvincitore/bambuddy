@@ -29,44 +29,6 @@ def test_icon_url_valid_https_accepted():
     OIDCProviderCreate(**_make_payload("https://example.com/icon.png"))
 
 
-def test_icon_url_http_rejected():
-    with pytest.raises(ValueError, match="icon_url must start with https"):
-        OIDCProviderCreate(**_make_payload("http://example.com/icon.png"))
-
-
-def test_icon_url_empty_string_rejected():
-    # Pydantic doesn't coerce "" to None — the validator runs on the raw value.
-    with pytest.raises(ValueError, match="icon_url must start with https"):
-        OIDCProviderCreate(**_make_payload(""))
-
-
-@pytest.mark.parametrize(
-    "url",
-    [
-        "https://192.168.1.1/icon.png",
-        "https://10.0.0.5/icon.png",
-        "https://172.16.0.1/icon.png",
-    ],
-)
-def test_icon_url_private_ip_rejected(url):
-    with pytest.raises(ValueError, match="private"):
-        OIDCProviderCreate(**_make_payload(url))
-
-
-def test_icon_url_loopback_ip_rejected():
-    with pytest.raises(ValueError, match="loopback"):
-        OIDCProviderCreate(**_make_payload("https://127.0.0.1/icon.png"))
-
-
-def test_icon_url_link_local_or_cloud_metadata_rejected():
-    # 169.254.169.254 is BOTH link-local AND a cloud-metadata IP — the guard
-    # checks cloud-metadata first (per intentional ordering), so either
-    # rejection message is correct. Mirrors the same pattern in
-    # test_oidc_icon_helpers.test_rejects_link_local.
-    with pytest.raises(ValueError, match="cloud metadata|link-local"):
-        OIDCProviderCreate(**_make_payload("https://169.254.169.254/icon.png"))
-
-
 def test_icon_url_hostname_accepted_no_dns():
     # "localhost" is a hostname, not a bare IP — DNS resolution is deliberately
     # not performed here (matches _validate_issuer_url policy). The runtime
@@ -75,40 +37,28 @@ def test_icon_url_hostname_accepted_no_dns():
     OIDCProviderCreate(**_make_payload("https://idp.internal.corp/icon.png"))
 
 
-# ─── I1: schema now delegates to runtime SSRF guard ──────────────────────
-# Verifies that the wider allowlist (numeric IPs, cloud-meta, multicast,
-# IPv4-mapped IPv6) is enforced at Pydantic-parse-time too, not just at
-# fetch time.
-
-
 @pytest.mark.parametrize(
-    "url",
+    ("url", "pattern"),
     [
-        "https://2130706433/icon.png",  # decimal-encoded 127.0.0.1
-        "https://0x7f000001/icon.png",  # hex-encoded 127.0.0.1
+        pytest.param("http://example.com/icon.png", "icon_url must start with https", id="http"),
+        # Pydantic passes the empty string to the validator without coercing it to None.
+        pytest.param("", "icon_url must start with https", id="empty"),
+        pytest.param("https://192.168.1.1/icon.png", "private", id="private-192"),
+        pytest.param("https://10.0.0.5/icon.png", "private", id="private-10"),
+        pytest.param("https://172.16.0.1/icon.png", "private", id="private-172"),
+        pytest.param("https://127.0.0.1/icon.png", "loopback", id="loopback"),
+        # This address qualifies as both cloud metadata and link-local.
+        pytest.param("https://169.254.169.254/icon.png", "cloud metadata|link-local", id="link-local-metadata"),
+        # The schema applies the same checks as the fetch-time guard.
+        pytest.param("https://2130706433/icon.png", "numeric-encoded", id="decimal-ip"),
+        pytest.param("https://0x7f000001/icon.png", "numeric-encoded", id="hex-ip"),
+        pytest.param("https://100.100.100.200/icon.png", "cloud metadata", id="alibaba-metadata"),
+        pytest.param("https://0.0.0.0/icon.png", "unspecified", id="unspecified"),
+        pytest.param("https://224.0.0.1/icon.png", "multicast", id="multicast"),
+        # Unwraps to private IPv4.
+        pytest.param("https://[::ffff:192.168.1.1]/icon.png", "private", id="mapped-private"),
     ],
 )
-def test_icon_url_numeric_encoded_ip_rejected(url):
-    with pytest.raises(ValueError, match="numeric-encoded"):
+def test_icon_url_rejects_unsafe_values(url, pattern):
+    with pytest.raises(ValueError, match=pattern):
         OIDCProviderCreate(**_make_payload(url))
-
-
-def test_icon_url_cloud_metadata_alibaba_rejected():
-    with pytest.raises(ValueError, match="cloud metadata"):
-        OIDCProviderCreate(**_make_payload("https://100.100.100.200/icon.png"))
-
-
-def test_icon_url_unspecified_rejected():
-    with pytest.raises(ValueError, match="unspecified"):
-        OIDCProviderCreate(**_make_payload("https://0.0.0.0/icon.png"))
-
-
-def test_icon_url_multicast_rejected():
-    with pytest.raises(ValueError, match="multicast"):
-        OIDCProviderCreate(**_make_payload("https://224.0.0.1/icon.png"))
-
-
-def test_icon_url_ipv4_mapped_ipv6_private_rejected():
-    # ::ffff:192.168.1.1 unwraps to 192.168.1.1 → private
-    with pytest.raises(ValueError, match="private"):
-        OIDCProviderCreate(**_make_payload("https://[::ffff:192.168.1.1]/icon.png"))

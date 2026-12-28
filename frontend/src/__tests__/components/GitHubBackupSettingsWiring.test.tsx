@@ -48,8 +48,6 @@ function record(request: Request) {
   captured.push({ method: request.method, path: url.pathname, search: url.search });
 }
 
-const writes = () => captured.filter((c) => c.method !== 'GET');
-
 function fileRow(filename: string): HTMLElement {
   return screen.getByText(filename).closest('div.flex.items-center.justify-between') as HTMLElement;
 }
@@ -121,11 +119,11 @@ describe('GitHubBackupSettings wiring', () => {
 
     await screen.findByText('bambuddy backup #2.zip');
     await user.click(within(fileRow('bambuddy backup #2.zip')).getByTitle('Restore'));
-    expect(writes()).toHaveLength(0);
+    expect(captured).toHaveLength(0);
     await user.click(screen.getByRole('button', { name: /^restore backup$/i }));
 
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]).toMatchObject({
+    await waitFor(() => expect(captured).toHaveLength(1));
+    expect(captured[0]).toMatchObject({
       method: 'POST',
       path: '/api/v1/local-backup/backups/bambuddy%20backup%20%232.zip/restore',
     });
@@ -140,7 +138,7 @@ describe('GitHubBackupSettings wiring', () => {
     await user.click(screen.getByRole('button', { name: /^cancel$/i }));
 
     await waitFor(() => expect(screen.queryByRole('button', { name: /^restore backup$/i })).not.toBeInTheDocument());
-    expect(writes()).toHaveLength(0);
+    expect(captured).toHaveLength(0);
   });
 
   it('delete of a local backup asks first, then DELETEs the clicked file; cancel sends nothing', async () => {
@@ -150,15 +148,15 @@ describe('GitHubBackupSettings wiring', () => {
     await screen.findByText('bambuddy-backup-2026-10-01.zip');
     await user.click(within(fileRow('bambuddy-backup-2026-10-01.zip')).getByTitle('Delete'));
     await user.click(screen.getByRole('button', { name: /^cancel$/i }));
-    expect(writes()).toHaveLength(0);
+    expect(captured).toHaveLength(0);
 
     await user.click(within(fileRow('bambuddy-backup-2026-10-01.zip')).getByTitle('Delete'));
     // The confirm modal's button (the row button has a title, the modal's does not)
     const confirm = screen.getAllByRole('button', { name: /^delete$/i }).find((b) => !b.hasAttribute('title'));
     await user.click(confirm as HTMLElement);
 
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]).toMatchObject({
+    await waitFor(() => expect(captured).toHaveLength(1));
+    expect(captured[0]).toMatchObject({
       method: 'DELETE',
       path: '/api/v1/local-backup/backups/bambuddy-backup-2026-10-01.zip',
     });
@@ -169,8 +167,8 @@ describe('GitHubBackupSettings wiring', () => {
     render(<GitHubBackupSettings />);
 
     await user.click(await screen.findByRole('button', { name: /run now/i }));
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]).toMatchObject({ method: 'POST', path: '/api/v1/local-backup/run' });
+    await waitFor(() => expect(captured).toHaveLength(1));
+    expect(captured[0]).toMatchObject({ method: 'POST', path: '/api/v1/local-backup/run' });
   });
 
   it('Backup Now triggers the Git backup', async () => {
@@ -178,8 +176,8 @@ describe('GitHubBackupSettings wiring', () => {
     render(<GitHubBackupSettings />);
 
     await user.click(await screen.findByRole('button', { name: /backup now/i }));
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]).toMatchObject({ method: 'POST', path: '/api/v1/github-backup/run' });
+    await waitFor(() => expect(captured).toHaveLength(1));
+    expect(captured[0]).toMatchObject({ method: 'POST', path: '/api/v1/github-backup/run' });
   });
 
   it('Test with the token field blank uses the stored token', async () => {
@@ -216,13 +214,13 @@ describe('GitHubBackupSettings wiring', () => {
     const dialog = () => screen.getByText('Clear backup history?').closest('div.fixed') as HTMLElement;
     await user.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByText('Clear backup history?')).toBeNull();
-    expect(writes()).toEqual([]);
+    expect(captured).toEqual([]);
 
     await user.click(within(history).getByRole('button', { name: /^clear$/i }));
     await user.click(within(dialog()).getByRole('button', { name: /^clear$/i }));
 
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/github-backup/logs', search: '?keep_last=0' });
+    await waitFor(() => expect(captured).toHaveLength(1));
+    expect(captured[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/github-backup/logs', search: '?keep_last=0' });
   });
 
   it.each([

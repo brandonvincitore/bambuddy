@@ -298,10 +298,7 @@ async def unregister_device(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_DELETE),
 ):
     """Unregister a SpoolBuddy device. The daemon can re-register via heartbeat later."""
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, device_id)
 
     await db.delete(device)
     await db.commit()
@@ -374,10 +371,7 @@ async def device_heartbeat(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ):
     """Daemon heartbeat — updates status and returns pending commands."""
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, device_id)
 
     was_offline = not _is_online(device)
     now = datetime.now(timezone.utc)
@@ -404,16 +398,11 @@ async def device_heartbeat(
     queued = _queued_write(device)
     expired = _end_queued_write(device) if queued is not None and _write_expired(queued) else None
 
-    # Return and clear pending command
     pending = device.pending_command
     pending_write = None
     pending_system = None
     if pending == "write_tag" and device.pending_write_payload:
-        # Parse the stored JSON payload to include in response
-        try:
-            pending_write = json.loads(device.pending_write_payload)
-        except (json.JSONDecodeError, TypeError):
-            pending_write = None
+        pending_write = queued
         # Don't clear write_tag command — it gets cleared by write-result
     elif pending == "apply_system_config" and device.pending_system_payload:
         try:
@@ -680,14 +669,7 @@ async def nfc_tag_scanned(
     # and the built-in table must not answer.
     client = await _get_spoolman_client_or_none(db)
     if client is None and await _spoolman_mode(db):
-        await ws_manager.broadcast(
-            {
-                "type": "spoolman_unavailable",
-                "device_id": req.device_id,
-                "context": "nfc_tag_scanned",
-            }
-        )
-        return {"status": "ok", "matched": False, "spool_id": None}
+        return await _spoolman_scan_unavailable(req.device_id)
 
     if client is not None:
         # Spoolman mode — exclusive lookup, no local-DB fallback.
@@ -782,16 +764,7 @@ async def nfc_tag_scanned(
                 "Spoolman unreachable during tag lookup for %s",
                 req.tag_uid,
             )
-            # Broadcast a diagnostic event so the UI can surface "Spoolman down" to the user.
-            # Use a distinct type from spoolbuddy_unknown_tag — Spoolman outage != unregistered spool.
-            await ws_manager.broadcast(
-                {
-                    "type": "spoolman_unavailable",
-                    "device_id": req.device_id,
-                    "context": "nfc_tag_scanned",
-                }
-            )
-            return {"status": "ok", "matched": False, "spool_id": None}
+            return await _spoolman_scan_unavailable(req.device_id)
         except Exception as exc:
             logger.error(
                 "Spoolman tag lookup failed unexpectedly for %s: %s",
@@ -934,7 +907,6 @@ async def nfc_write_tag(
     otherwise Bambuddy's own. Built-in spools are kept after switching to
     Spoolman, so one with the same id must not stand in for the Spoolman spool.
     """
-    from backend.app.models.spool import Spool
     from backend.app.services.opentag3d import (
         encode_opentag3d,
         encode_opentag3d_from_mapped,
@@ -943,10 +915,7 @@ async def nfc_write_tag(
     )
 
     # Find the device first (required regardless of spool source)
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == req.device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, req.device_id)
 
     sm_client = await _get_spoolman_client_or_none(db)
     if sm_client is None and await _spoolman_mode(db):
@@ -1026,7 +995,6 @@ async def nfc_write_tag(
                 "; ".join(nfc_warnings),
             )
 
-    # Store write payload and set pending command
     device.pending_write_payload = json.dumps(
         {
             "spool_id": req.spool_id,
@@ -1064,11 +1032,7 @@ async def nfc_write_result(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ):
     """Handle NFC tag write result from SpoolBuddy daemon."""
-    # Find the device
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == req.device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, req.device_id)
 
     # Only the result of the write that is queued counts. One that was
     # cancelled, replaced or expired has no payload left to say which
@@ -1193,14 +1157,7 @@ async def nfc_write_result(
             # elsewhere hold a tag -> spool map that changed (#3402).
             await ws_manager.broadcast({"type": "inventory_changed"})
             if _tag_link_ok:
-                await ws_manager.broadcast(
-                    {
-                        "type": "spoolbuddy_tag_written",
-                        "device_id": req.device_id,
-                        "spool_id": req.spool_id,
-                        "tag_uid": req.tag_uid,
-                    }
-                )
+                await _broadcast_tag_written(req)
             else:
                 await ws_manager.broadcast(
                     {
@@ -1219,9 +1176,6 @@ async def nfc_write_result(
                     detail="Tag written to NFC but Spoolman link failed",
                 )
         else:
-            # Link the tag to the local DB spool
-            from backend.app.models.spool import Spool
-
             result = await db.execute(select(Spool).where(Spool.id == req.spool_id))
             spool = result.scalar_one_or_none()
             if spool is None:
@@ -1258,14 +1212,7 @@ async def nfc_write_result(
             logger.info("Tag written and linked: spool %d -> tag %s", spool.id, req.tag_uid)
 
             await db.commit()
-            await ws_manager.broadcast(
-                {
-                    "type": "spoolbuddy_tag_written",
-                    "device_id": req.device_id,
-                    "spool_id": req.spool_id,
-                    "tag_uid": req.tag_uid,
-                }
-            )
+            await _broadcast_tag_written(req)
     else:
         await db.commit()
         await ws_manager.broadcast(
@@ -1288,10 +1235,7 @@ async def cancel_write(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ):
     """Cancel a pending write-tag command."""
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, device_id)
 
     if device.pending_command == "write_tag":
         device.pending_command = None
@@ -1306,6 +1250,29 @@ async def cancel_write(
 
 
 # ── Pending load (#3756) ─────────────────────────────────────────────────────
+
+
+async def _spoolman_scan_unavailable(device_id: str) -> dict:
+    # The reader reports a lookup outage separately from an unregistered tag.
+    await ws_manager.broadcast(
+        {
+            "type": "spoolman_unavailable",
+            "device_id": device_id,
+            "context": "nfc_tag_scanned",
+        }
+    )
+    return {"status": "ok", "matched": False, "spool_id": None}
+
+
+async def _broadcast_tag_written(req: WriteTagResultRequest) -> None:
+    await ws_manager.broadcast(
+        {
+            "type": "spoolbuddy_tag_written",
+            "device_id": req.device_id,
+            "spool_id": req.spool_id,
+            "tag_uid": req.tag_uid,
+        }
+    )
 
 
 async def _registered_device(db: AsyncSession, device_id: str) -> SpoolBuddyDevice:
@@ -1460,7 +1427,6 @@ async def update_spool_weight(
     unchanged (#1530). Mirrors the routing already used by ``nfc/tag-scanned``.
     """
     from backend.app.api.routes._spoolman_helpers import _safe_float, spoolman_net_weight, spoolman_tare
-    from backend.app.models.spool import Spool
 
     sm_client = await _get_spoolman_client_or_none(db)
     if sm_client is None and await _spoolman_mode(db):
@@ -1540,10 +1506,7 @@ async def tare_scale(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ):
     """Set pending tare command for the device to pick up."""
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, device_id)
 
     replaced = _end_queued_write(device)
     device.pending_command = "tare"
@@ -1560,10 +1523,7 @@ async def set_tare_offset(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ):
     """Store tare offset reported by the daemon after executing a tare."""
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, device_id)
 
     device.tare_offset = req.tare_offset
     device.last_calibrated_at = datetime.now(timezone.utc)
@@ -1584,10 +1544,7 @@ async def set_calibration_factor(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ):
     """Calculate and store calibration factor from a known weight."""
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, device_id)
 
     tare = req.tare_raw_adc if req.tare_raw_adc is not None else device.tare_offset
     raw_delta = req.raw_adc - tare
@@ -1621,10 +1578,7 @@ async def get_calibration(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_READ),
 ):
     """Get current calibration values for a device."""
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, device_id)
 
     return CalibrationResponse(
         tare_offset=device.tare_offset,
@@ -1647,10 +1601,7 @@ async def get_display_settings(
     swayidle with the same timeout the user picked in the UI, without having
     to wait for the daemon heartbeat to arrive first.
     """
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, device_id)
     return {
         "brightness": device.display_brightness,
         "blank_timeout": device.display_blank_timeout,
@@ -1665,10 +1616,7 @@ async def update_display_settings(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ):
     """Update display brightness and screen blank timeout for a device."""
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, device_id)
 
     device.display_brightness = req.brightness
     device.display_blank_timeout = req.blank_timeout
@@ -1691,10 +1639,7 @@ async def queue_system_config_update(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ):
     """Queue update of SpoolBuddy .env config on the device."""
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, device_id)
 
     parsed = urlparse(req.backend_url.strip())
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
@@ -1743,10 +1688,7 @@ async def queue_system_command(
             detail=f"Invalid command. Must be one of: {', '.join(sorted(VALID_SYSTEM_COMMANDS))}",
         )
 
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, device_id)
 
     if not _is_online(device):
         raise HTTPException(status_code=409, detail="Device is offline")
@@ -1768,10 +1710,7 @@ async def system_command_result(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ):
     """Receive completion status for queued system command from daemon."""
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, device_id)
 
     if not device.pending_command:
         logger.info("System command result from %s with no pending command: %s", device_id, req.command)
@@ -1820,10 +1759,7 @@ async def queue_diagnostic(
     if diagnostic not in ("scale", "nfc", "read_tag"):
         raise HTTPException(status_code=400, detail="Unknown diagnostic. Must be 'scale', 'nfc', or 'read_tag'")
 
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, device_id)
 
     replaced = _end_queued_write(device)
     device.pending_command = f"run_{diagnostic}_diag"
@@ -1854,10 +1790,7 @@ async def get_diagnostic_result(
     if diagnostic not in ("scale", "nfc", "read_tag"):
         raise HTTPException(status_code=400, detail="Unknown diagnostic. Must be 'scale', 'nfc', or 'read_tag'")
 
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    await _registered_device(db, device_id)
 
     diag_result = _diagnostic_results.get((device_id, diagnostic))
     if not diag_result:
@@ -1873,10 +1806,7 @@ async def report_diagnostic_result(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
 ):
     """Report diagnostic result from SpoolBuddy device."""
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, device_id)
 
     if req.diagnostic not in ("nfc", "scale", "read_tag"):
         raise HTTPException(status_code=400, detail="Unknown diagnostic. Must be 'scale', 'nfc', or 'read_tag'")
@@ -1908,10 +1838,7 @@ async def check_daemon_update(
     from backend.app.api.routes.updates import is_newer_version
     from backend.app.core.config import APP_VERSION
 
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, device_id)
 
     current = device.firmware_version or "0.0.0"
 
@@ -1943,10 +1870,7 @@ async def trigger_daemon_update(
     """
     from backend.app.services.spoolbuddy_ssh import perform_ssh_update
 
-    result = await db.execute(select(SpoolBuddyDevice).where(SpoolBuddyDevice.device_id == device_id))
-    device = result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not registered")
+    device = await _registered_device(db, device_id)
 
     if not _is_online(device):
         raise HTTPException(status_code=409, detail="Device is offline")

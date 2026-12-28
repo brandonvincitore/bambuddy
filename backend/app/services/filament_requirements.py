@@ -24,6 +24,7 @@ from backend.app.utils.threemf_tools import (
     extract_nozzle_mapping_from_3mf,
     extract_rack_plan_from_3mf,
     slice_filament_is_used,
+    slice_plate_index,
 )
 
 logger = logging.getLogger(__name__)
@@ -59,21 +60,10 @@ def extract_filament_requirements(file_path: Path, plate_id: int | None = None) 
 
             if plate_id is not None:
                 for plate_elem in root.findall("./plate"):
-                    plate_index = None
-                    for meta in plate_elem.findall("metadata"):
-                        if meta.get("key") == "index":
-                            try:
-                                plate_index = int(meta.get("value", "0"))
-                            except ValueError:
-                                pass
-                            break
-                    if plate_index == plate_id:
+                    if slice_plate_index(plate_elem) == plate_id:
                         _collect_filaments(plate_elem, filaments)
                         break
             else:
-                # Modern BambuStudio format wraps filaments inside <plate> elements.
-                # When no plate filter is requested, collect from every plate and
-                # deduplicate by slot_id (first occurrence wins after sort).
                 plate_elems = root.findall("./plate")
                 if plate_elems:
                     for plate_elem in plate_elems:

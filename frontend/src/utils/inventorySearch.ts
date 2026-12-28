@@ -13,10 +13,6 @@ export function exactSpoolIdQuery(query: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
-/**
- * Return true when spool matches the search query across all searchable text fields.
- * Case-insensitive. Empty query always returns true.
- */
 export function spoolMatchesQuery(spool: InventorySpool, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
@@ -51,7 +47,6 @@ export function spoolMatchesQuery(spool: InventorySpool, query: string): boolean
   );
 }
 
-/** Filter a spool list by a free-text search query. */
 export function filterSpoolsByQuery(spools: InventorySpool[], query: string): InventorySpool[] {
   if (!query) return spools;
   return spools.filter((spool) => spoolMatchesQuery(spool, query));

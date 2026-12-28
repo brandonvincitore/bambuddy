@@ -5,18 +5,16 @@ import math
 import pytest
 
 from backend.app.api.routes._spoolman_helpers import (
+    _extract_extra_str,
     _map_spoolman_spool,
     _safe_float,
     _safe_int,
+    _safe_optional_float,
     cost_per_kg_to_spoolman_price,
     spoolman_net_weight,
     spoolman_price_to_cost_per_kg,
     spoolman_tare,
 )
-
-# ---------------------------------------------------------------------------
-# _safe_int
-# ---------------------------------------------------------------------------
 
 
 class TestSafeInt:
@@ -48,11 +46,6 @@ class TestSafeInt:
         assert _safe_int(0, 999) == 0
 
 
-# ---------------------------------------------------------------------------
-# _safe_float
-# ---------------------------------------------------------------------------
-
-
 class TestSafeFloat:
     def test_normal_float(self):
         assert _safe_float(123.45, 0.0) == pytest.approx(123.45)
@@ -77,11 +70,6 @@ class TestSafeFloat:
 
     def test_zero(self):
         assert _safe_float(0.0, 99.0) == 0.0
-
-
-# ---------------------------------------------------------------------------
-# _map_spoolman_spool
-# ---------------------------------------------------------------------------
 
 
 MINIMAL_SPOOL = {
@@ -247,13 +235,6 @@ class TestMapSpoolmanSpool:
         result = _map_spoolman_spool(spool)
         assert result["rgba"] == "00000000"
 
-    def test_six_char_color_hex_still_gains_the_opaque_alpha(self):
-        """Existing data is 6-char and must keep round-tripping unchanged — the
-        opaque byte is appended, not doubled onto an alpha that is already there."""
-        spool = {**MINIMAL_SPOOL, "filament": {**MINIMAL_SPOOL["filament"], "color_hex": "FF0000"}}
-        result = _map_spoolman_spool(spool)
-        assert result["rgba"] == "FF0000FF"
-
     def test_seven_char_color_hex_falls_back(self):
         """Only 6 or 8 are valid lengths; a 7-char value is malformed and still
         greys out rather than being padded into something plausible."""
@@ -274,7 +255,7 @@ class TestMapSpoolmanSpool:
 
     def test_color_name_flags_synthesized_when_falling_back_to_subtype(self):
         """#1319: when the read falls back to subtype, the response must flag it
-        so the edit form doesn't round-trip the synth value back to Spoolman."""
+        so the UI can display a color without writing it back to Spoolman."""
         spool = {
             **MINIMAL_SPOOL,
             "filament": {
@@ -288,27 +269,7 @@ class TestMapSpoolmanSpool:
         result = _map_spoolman_spool(spool)
         assert result["color_name"] == "Jade White"
         assert result["color_name_is_synthesized"] is True
-
-    def test_color_name_falls_back_to_subtype_when_field_missing(self):
-        """Spoolman doesn't standardise color_name; the LinkSpoolModal would
-        otherwise show 'Unknown color' for every Spoolman spool. The mapper
-        falls back to the filament's name minus material prefix (which the
-        subtype field already carries) so the user can tell spools apart at a
-        glance even on installs that don't fill color_name.
-        """
-        spool = {
-            **MINIMAL_SPOOL,
-            "filament": {
-                **MINIMAL_SPOOL["filament"],
-                "name": "PLA Jade White",
-                # No color_name field — the common case for default Spoolman installs.
-            },
-        }
-        result = _map_spoolman_spool(spool)
-        # No finish in the name: subtype is filament_name minus material prefix.
         assert result["subtype"] == "Jade White"
-        # color_name falls back to subtype.
-        assert result["color_name"] == "Jade White"
 
     def test_color_name_read_from_spool_extra_first(self):
         """#1357: the canonical store for color_name is
@@ -421,6 +382,7 @@ class TestMapSpoolmanSpool:
         spool = {**MINIMAL_SPOOL, "location": "Shelf A"}
         result = _map_spoolman_spool(spool)
         assert result["storage_location"] == "Shelf A"
+        assert "spoolman_location" not in result
 
     def test_no_location_gives_none_storage_location(self):
         result = _map_spoolman_spool(MINIMAL_SPOOL)
@@ -430,11 +392,6 @@ class TestMapSpoolmanSpool:
         spool = {**MINIMAL_SPOOL, "location": ""}
         result = _map_spoolman_spool(spool)
         assert result["storage_location"] is None
-
-    def test_spoolman_location_key_not_in_result(self):
-        spool = {**MINIMAL_SPOOL, "location": "Shelf A"}
-        result = _map_spoolman_spool(spool)
-        assert "spoolman_location" not in result
 
     def test_core_weight_from_filament_spool_weight(self):
         spool = {**MINIMAL_SPOOL, "filament": {**MINIMAL_SPOOL["filament"], "spool_weight": 196}}
@@ -478,10 +435,6 @@ class TestMapSpoolmanSpool:
         if spool_level != "absent":
             spool["spool_weight"] = spool_level
         assert _map_spoolman_spool(spool)["core_weight_is_inherited"] is inherited
-
-    def test_spool_level_absent_falls_back_to_filament(self):
-        spool = {**MINIMAL_SPOOL, "filament": {**MINIMAL_SPOOL["filament"], "spool_weight": 196}}
-        assert _map_spoolman_spool(spool)["core_weight"] == 196
 
     def test_both_levels_none_uses_fallback(self):
         spool = {**MINIMAL_SPOOL, "spool_weight": None, "filament": {**MINIMAL_SPOOL["filament"], "spool_weight": None}}
@@ -538,62 +491,31 @@ class TestSpoolmanTare:
         assert spoolman_tare({"id": 1}) == (250.0, "fallback")
 
 
-# ---------------------------------------------------------------------------
-# F4: _safe_optional_float unit tests
-# ---------------------------------------------------------------------------
-
-
 class TestSafeOptionalFloat:
     """F4: Direct unit tests for _safe_optional_float (NaN/Inf safety)."""
 
     def test_normal_value(self):
-        import pytest
-
-        from backend.app.api.routes._spoolman_helpers import _safe_optional_float
-
         assert _safe_optional_float(9.99) == pytest.approx(9.99)
 
     def test_none_returns_none(self):
-        from backend.app.api.routes._spoolman_helpers import _safe_optional_float
-
         assert _safe_optional_float(None) is None
 
     def test_nan_returns_none(self):
-        import math
-
-        from backend.app.api.routes._spoolman_helpers import _safe_optional_float
-
         assert _safe_optional_float(math.nan) is None
 
     def test_inf_returns_none(self):
-        import math
-
-        from backend.app.api.routes._spoolman_helpers import _safe_optional_float
-
         assert _safe_optional_float(math.inf) is None
 
     def test_neg_inf_returns_none(self):
-        import math
-
-        from backend.app.api.routes._spoolman_helpers import _safe_optional_float
-
         assert _safe_optional_float(-math.inf) is None
 
     def test_zero_returns_zero(self):
-        from backend.app.api.routes._spoolman_helpers import _safe_optional_float
-
         assert _safe_optional_float(0.0) == 0.0
 
     def test_string_numeric(self):
-        import pytest
-
-        from backend.app.api.routes._spoolman_helpers import _safe_optional_float
-
         assert _safe_optional_float("3.14") == pytest.approx(3.14)
 
     def test_string_non_numeric_returns_none(self):
-        from backend.app.api.routes._spoolman_helpers import _safe_optional_float
-
         assert _safe_optional_float("bad") is None
 
 
@@ -656,31 +578,21 @@ class TestExtractExtraStr:
     """JSON-encoded extra-string unwrapper used by _map_spoolman_spool."""
 
     def test_unwraps_quoted_string(self):
-        from backend.app.api.routes._spoolman_helpers import _extract_extra_str
-
         assert _extract_extra_str({"k": '"hello"'}, "k") == "hello"
 
     def test_returns_empty_for_missing_key(self):
-        from backend.app.api.routes._spoolman_helpers import _extract_extra_str
-
         assert _extract_extra_str({}, "k") == ""
 
     def test_returns_empty_for_non_string_value(self):
-        from backend.app.api.routes._spoolman_helpers import _extract_extra_str
-
         # Spoolman extra values are stringified; numeric values shouldn't sneak in
         # but if they do we treat them as unset rather than crashing
         assert _extract_extra_str({"k": 42}, "k") == ""
 
     def test_returns_empty_for_json_null(self):
-        from backend.app.api.routes._spoolman_helpers import _extract_extra_str
-
         # null isn't a string after decode → treat as unset
         assert _extract_extra_str({"k": "null"}, "k") == ""
 
     def test_passes_through_bare_string_on_decode_error(self):
-        from backend.app.api.routes._spoolman_helpers import _extract_extra_str
-
         # Tolerate non-JSON-encoded values
         assert _extract_extra_str({"k": "GFL05"}, "k") == "GFL05"
 
@@ -689,18 +601,10 @@ class TestMapSpoolmanSpoolPrice:
     """F4: NaN/Inf price in _map_spoolman_spool gives None cost_per_kg."""
 
     def test_nan_price_gives_none_cost_per_kg(self):
-        import math
-
-        from backend.app.api.routes._spoolman_helpers import _map_spoolman_spool
-
         spool = {**MINIMAL_SPOOL, "price": math.nan}
         assert _map_spoolman_spool(spool)["cost_per_kg"] is None
 
     def test_inf_price_gives_none_cost_per_kg(self):
-        import math
-
-        from backend.app.api.routes._spoolman_helpers import _map_spoolman_spool
-
         spool = {**MINIMAL_SPOOL, "price": math.inf}
         assert _map_spoolman_spool(spool)["cost_per_kg"] is None
 

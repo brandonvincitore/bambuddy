@@ -3,82 +3,13 @@
  * shopping list, status changes, "received" creating spools via
  * bulkCreateSpools, remove / clear, and per-SKU settings upserts.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { mockedForecastApi as mocked, resetForecastMocks, spool } from './fixtures/forecastPanel';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { render } from '../utils';
 import { ForecastPanel } from '../../components/ForecastPanel';
-import { api } from '../../api/client';
-import type { InventorySpool, ShoppingListItem } from '../../api/client';
-
-vi.mock('../../contexts/AuthContext', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../contexts/AuthContext')>();
-  return {
-    ...actual,
-    useAuth: () => ({ hasPermission: () => true, hasAnyPermission: () => true, authEnabled: false, user: null }),
-  };
-});
-
-vi.mock('../../api/client', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../api/client')>();
-  return {
-    ...actual,
-    api: {
-      ...actual.api,
-      getSettings: vi.fn(),
-      getUiSettings: vi.fn(),
-      getAuthStatus: vi.fn(),
-      getSkuSettings: vi.fn(),
-      getAllUsageHistory: vi.fn(),
-      getShoppingList: vi.fn(),
-      addToShoppingList: vi.fn(),
-      removeFromShoppingList: vi.fn(),
-      clearShoppingList: vi.fn(),
-      updateShoppingListStatus: vi.fn(),
-      bulkCreateSpools: vi.fn(),
-      upsertSkuSettings: vi.fn(),
-      updateSettings: vi.fn(),
-    },
-  };
-});
-
-const mocked = api as unknown as Record<string, ReturnType<typeof vi.fn>>;
-
-const spool = (id: number, over: Partial<InventorySpool> = {}): InventorySpool => ({
-  id,
-  material: 'PLA',
-  subtype: 'Matte',
-  brand: 'Polymaker',
-  color_name: 'Red',
-  rgba: 'FF0000FF',
-  label_weight: 750,
-  core_weight: 250,
-  core_weight_catalog_id: null,
-  weight_used: 100,
-  slicer_filament: null,
-  slicer_filament_name: null,
-  nozzle_temp_min: null,
-  nozzle_temp_max: null,
-  note: null,
-  added_full: null,
-  last_used: null,
-  encode_time: null,
-  tag_uid: null,
-  tray_uuid: null,
-  data_origin: 'manual',
-  tag_type: null,
-  archived_at: null,
-  created_at: '2025-01-01T00:00:00Z',
-  updated_at: '2025-01-01T00:00:00Z',
-  k_profiles: [],
-  cost_per_kg: null,
-  last_scale_weight: null,
-  last_weighed_at: null,
-  weight_locked: false,
-  category: 'Active',
-  low_stock_threshold_pct: null,
-  ...over,
-});
+import type { ShoppingListItem } from '../../api/client';
 
 const spools = [spool(1), spool(2)];
 
@@ -103,12 +34,7 @@ async function openShoppingList(user: ReturnType<typeof userEvent.setup>) {
 
 describe('ForecastPanel wiring', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    mocked.getSettings.mockResolvedValue({ forecast_global_lead_time_days: 0 });
-    mocked.getUiSettings.mockResolvedValue({ forecast_global_lead_time_days: 0 });
-    mocked.getAuthStatus.mockResolvedValue({ auth_enabled: false, requires_setup: false });
-    mocked.getSkuSettings.mockResolvedValue([]);
-    mocked.getAllUsageHistory.mockResolvedValue([]);
+    resetForecastMocks();
     mocked.getShoppingList.mockResolvedValue([listItem()]);
     mocked.addToShoppingList.mockResolvedValue({});
     mocked.removeFromShoppingList.mockResolvedValue({ status: 'ok' });

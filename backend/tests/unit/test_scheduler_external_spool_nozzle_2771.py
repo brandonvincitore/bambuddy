@@ -172,7 +172,6 @@ class TestUnmappableWithoutAmsGuard:
             pm.get_status.return_value = status
             return await scheduler._ensure_ams_mapping(AsyncMock(), 4, self._item())
 
-    @pytest.mark.asyncio
     async def test_reports_when_nothing_matches_and_there_is_no_ams(self, scheduler):
         status = _status({"ams": [], "ams_extruder_map": {}, "vt_tray": DUAL_EXTERNAL}, REAL_NOZZLES)
 
@@ -181,7 +180,6 @@ class TestUnmappableWithoutAmsGuard:
         assert message is not None
         assert "no AMS" in message
 
-    @pytest.mark.asyncio
     async def test_silent_when_an_ams_is_attached(self, scheduler):
         """With an AMS the user can load a spool and press Resume, so the
         firmware's own error is worth reaching — behaviour is unchanged."""
@@ -196,7 +194,6 @@ class TestUnmappableWithoutAmsGuard:
 
         assert await self._ensure(scheduler, [-1], status) is None
 
-    @pytest.mark.asyncio
     async def test_silent_when_the_ams_field_has_not_arrived_yet(self, scheduler):
         """Absence of an AMS report is not a report of no AMS.
 
@@ -208,7 +205,6 @@ class TestUnmappableWithoutAmsGuard:
 
         assert await self._ensure(scheduler, [-1], status) is None
 
-    @pytest.mark.asyncio
     async def test_silent_when_the_matcher_never_ran(self, scheduler):
         """A None mapping means no requirements parsed or nothing loaded — not
         evidence of a mismatch. Fail-safe: dispatch as before."""
@@ -216,7 +212,6 @@ class TestUnmappableWithoutAmsGuard:
 
         assert await self._ensure(scheduler, None, status) is None
 
-    @pytest.mark.asyncio
     async def test_silent_when_the_mapping_resolves(self, scheduler):
         status = _status({"ams": [], "ams_extruder_map": {}, "vt_tray": DUAL_EXTERNAL}, REAL_NOZZLES)
         item = self._item()
@@ -228,7 +223,6 @@ class TestUnmappableWithoutAmsGuard:
 
         assert json.loads(item.ams_mapping) == [254]
 
-    @pytest.mark.asyncio
     async def test_silent_when_the_printer_status_is_gone(self, scheduler):
         assert await self._ensure(scheduler, [-1], None) is None
 
@@ -236,7 +230,6 @@ class TestUnmappableWithoutAmsGuard:
 class TestFailUnmappableItem:
     """The guard fails the item instead of spending an upload on it."""
 
-    @pytest.mark.asyncio
     async def test_marks_failed_with_the_message(self, scheduler):
         db = AsyncMock()
         item = MagicMock()

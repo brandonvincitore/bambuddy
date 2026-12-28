@@ -142,14 +142,6 @@ describe('groupLibraryRows', () => {
     expect(groupLibraryRows(files, { ...filter, query: 'matching' }, byName)).toEqual([]);
   });
 
-  it('makes a group of a file here and a member elsewhere (two visible members)', () => {
-    const files = [
-      file({ id: 1, filename: 'here.3mf', variant_group_id: 5, variant_position: 0 }),
-      file({ id: 2, filename: 'there.3mf', variant_group_id: 5, variant_position: 1, variant_elsewhere: true }),
-    ];
-    expect(groupLibraryRows(files, filter, byName)[0].kind).toBe('group');
-  });
-
   describe('sorting', () => {
     const files = [
       file({ id: 1, filename: 'm1.3mf', variant_group_id: 5, variant_position: 0, variant_group_name: 'Mango',

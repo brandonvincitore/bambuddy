@@ -410,8 +410,11 @@ describe('EditPrinterModal plate changer capacity', () => {
     expect(saved).not.toHaveProperty('plates_remaining');
   });
 
-  it('leaves plate_capacity out when it did not change', async () => {
-    mockPrinter(basePrinter);
+  it.each([
+    { initial: 'unset', printer: basePrinter },
+    { initial: 'set', printer: { ...basePrinter, plate_capacity: 4, plates_remaining: 2 } },
+  ])('omits capacity and remaining count when the $initial capacity is unchanged', async ({ printer }) => {
+    mockPrinter(printer);
     await openEditModal();
 
     await userEvent.click(screen.getByRole('button', { name: /save changes/i }));
@@ -419,16 +422,6 @@ describe('EditPrinterModal plate changer capacity', () => {
     await waitFor(() => expect(saved).not.toBeNull());
     expect(saved).not.toHaveProperty('plate_capacity');
     expect(saved).not.toHaveProperty('plates_remaining');
-  });
-
-  it('leaves plate_capacity out when a set value is unchanged', async () => {
-    mockPrinter({ ...basePrinter, plate_capacity: 4, plates_remaining: 2 });
-    await openEditModal();
-
-    await userEvent.click(screen.getByRole('button', { name: /save changes/i }));
-
-    await waitFor(() => expect(saved).not.toBeNull());
-    expect(saved).not.toHaveProperty('plate_capacity');
   });
 
   it('treats a negative value as off', async () => {

@@ -1,11 +1,7 @@
-/**
- * Tests for the API client auth token handling.
- */
-
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
-import { setAuthToken, getAuthToken, api, setMediaToken } from '../../api/client';
+import { setAuthToken, getAuthToken, api, ApiError, setMediaToken } from '../../api/client';
 
 // Mock sessionStorage (H-5: tokens are stored in sessionStorage, not localStorage)
 const sessionStorageMock = {
@@ -26,16 +22,17 @@ Object.defineProperty(window, 'sessionStorage', {
   value: sessionStorageMock,
 });
 
-// Create MSW server
 const server = setupServer();
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'bypass' }));
 afterEach(() => {
   server.resetHandlers();
+  setAuthToken(null);
   sessionStorageMock.clear();
+  sessionStorageMock.setItem.mockClear();
+  sessionStorageMock.removeItem.mockClear();
   vi.mocked(localStorage.setItem).mockClear();
   vi.mocked(localStorage.removeItem).mockClear();
-  setAuthToken(null);
 });
 afterAll(() => server.close());
 
@@ -68,7 +65,6 @@ describe('Auth Token Management', () => {
 
   it('setAuthToken(null) removes from both storages regardless of previous persistence', () => {
     setAuthToken('some-token', 'persistent');
-    vi.mocked(localStorage.setItem).mockClear();
     setAuthToken(null);
     expect(sessionStorageMock.removeItem).toHaveBeenCalledWith('auth_token');
     expect(vi.mocked(localStorage.removeItem)).toHaveBeenCalledWith('auth_token');
@@ -79,9 +75,7 @@ describe('Auth Token Management', () => {
     sessionStorageMock.setItem.mockImplementationOnce(() => {
       throw new DOMException('QuotaExceededError');
     });
-    // Should not throw even when storage is unavailable
     expect(() => setAuthToken('fallback-token')).not.toThrow();
-    // In-memory token must still be set
     expect(getAuthToken()).toBe('fallback-token');
   });
 
@@ -198,11 +192,10 @@ describe('API Client Auth Header', () => {
     setAuthToken('expired-token');
     expect(getAuthToken()).toBe('expired-token');
 
-    try {
-      await api.getSpoolmanSettings();
-    } catch {
-      // Expected to throw
-    }
+    await expect(api.getSpoolmanSettings()).rejects.toMatchObject({
+      status: 401,
+      message: 'Could not validate credentials',
+    });
 
     expect(getAuthToken()).toBeNull();
     expect(sessionStorageMock.removeItem).toHaveBeenCalledWith('auth_token');
@@ -221,11 +214,10 @@ describe('API Client Auth Header', () => {
     setAuthToken('valid-token');
     expect(getAuthToken()).toBe('valid-token');
 
-    try {
-      await api.getSpoolmanSettings();
-    } catch {
-      // Expected to throw
-    }
+    await expect(api.getSpoolmanSettings()).rejects.toMatchObject({
+      status: 401,
+      message: 'Authentication required',
+    });
 
     // Token should NOT be cleared for generic auth errors (might be timing issue)
     expect(getAuthToken()).toBe('valid-token');
@@ -246,13 +238,14 @@ describe('API Client Auth Header', () => {
     window.addEventListener('auth:expired', listener);
 
     try {
-      await api.getSpoolmanSettings();
-    } catch {
-      // Expected to throw
+      await expect(api.getSpoolmanSettings()).rejects.toMatchObject({
+        status: 401,
+        message: 'Token has expired',
+      });
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('auth:expired', listener);
     }
-
-    expect(listener).toHaveBeenCalledTimes(1);
-    window.removeEventListener('auth:expired', listener);
   });
 
   it("does not dispatch 'auth:expired' on 401 with generic auth error (#1698)", async () => {
@@ -270,18 +263,26 @@ describe('API Client Auth Header', () => {
     window.addEventListener('auth:expired', listener);
 
     try {
-      await api.getSpoolmanSettings();
-    } catch {
-      // Expected to throw
+      await expect(api.getSpoolmanSettings()).rejects.toMatchObject({
+        status: 401,
+        message: 'Authentication required',
+      });
+      expect(listener).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('auth:expired', listener);
     }
-
-    // Generic 401s might be timing issues, not real expiries — must NOT redirect.
-    expect(listener).not.toHaveBeenCalled();
-    window.removeEventListener('auth:expired', listener);
   });
 });
 
 describe('Slicer download URLs', () => {
+  it('keeps uppercase 3MF extensions in archive handoff URLs', () => {
+    const filename = 'folder/Model?#.3MF';
+    expect(api.getArchiveForSlicer(7, filename)).toBe('/api/v1/archives/7/file/folder_Model__.3MF');
+    expect(api.getArchiveSlicerDownloadUrl(7, 'token', filename)).toBe('/api/v1/archives/7/dl/token/folder_Model__.3MF');
+    expect(api.getSource3mfForSlicer(7, filename)).toBe('/api/v1/archives/7/source/folder_Model__.3MF');
+    expect(api.getSourceSlicerDownloadUrl(7, 'token', filename)).toBe('/api/v1/archives/7/source-dl/token/folder_Model__.3MF');
+  });
+
   it('keeps library slicer URLs ending in .3mf when the display name has no extension', () => {
     const path = api.getLibrarySlicerDownloadUrl(12, 'token-abc', 'Mecha Mewtwo No AMS Multi Color Parted Statue');
 
@@ -320,46 +321,57 @@ describe('Slicer download URLs', () => {
 });
 
 describe('FormData requests include auth header', () => {
-  it('importProjectFile includes Authorization header', async () => {
-    // Mock fetch directly for FormData requests (MSW can be flaky with multipart in some environments)
-    const originalFetch = global.fetch;
-    let capturedHeaders: Headers | null = null;
-
-    global.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
-      if (url.includes('/projects/import/file')) {
-        capturedHeaders = new Headers(init?.headers);
-        return Promise.resolve(new Response(JSON.stringify({
-          id: 1,
-          name: 'Test Project',
-          description: '',
-          total_cost: 0,
-          total_print_time_seconds: 0,
-          total_prints: 0,
-          total_quantity: 0,
-          status: 'active',
-          due_date: null,
-          created_at: '2026-01-01T00:00:00Z',
-          updated_at: '2026-01-01T00:00:00Z',
-          archives: [],
-          bom_items: [],
-        }), { status: 200 }));
-      }
-      return originalFetch(url, init);
-    });
-
+  it('importProjectFile posts file data with bearer authorization and default fetch options', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({}));
     try {
       setAuthToken('test-token');
       const file = new File(['test content'], 'test.zip', { type: 'application/zip' });
       await api.importProjectFile(file);
 
-      expect(capturedHeaders).not.toBeNull();
-      expect(capturedHeaders!.get('Authorization')).toBe('Bearer test-token');
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('/api/v1/projects/import/file');
+      expect(init).toEqual({
+        method: 'POST',
+        headers: { Authorization: 'Bearer test-token' },
+        body: expect.any(FormData),
+      });
+      expect((init?.body as FormData).get('file')).toBe(file);
     } finally {
-      global.fetch = originalFetch;
+      fetchMock.mockRestore();
     }
   });
 
-  it('exportProjectZip includes Authorization header', async () => {
+  it('uploadArchivesBulk posts repeated files fields and keeps the printer scope', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ uploaded: 2 }));
+    try {
+      const files = ['first.3mf', 'second.3mf'].map(name => new File(['payload'], name));
+
+      await expect(api.uploadArchivesBulk(files, 12)).resolves.toEqual({ uploaded: 2 });
+
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('/api/v1/archives/upload-bulk?printer_id=12');
+      expect(Array.from((init?.body as FormData).entries())).toEqual([
+        ['files', files[0]],
+        ['files', files[1]],
+      ]);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+});
+
+describe('File exports', () => {
+  it('keeps the basic filename for archive exports', async () => {
+    server.use(http.get('/api/v1/archives/export', () => new HttpResponse('name\nmodel', {
+      headers: { 'Content-Disposition': "attachment; filename=\"archives.csv\"; filename*=UTF-8''export.csv" },
+    })));
+
+    const { filename } = await api.exportArchives();
+
+    expect(filename).toBe('archives.csv');
+  });
+
+  it('exportProjectZip sends Authorization and prefers the encoded filename', async () => {
     let capturedHeaders: Headers | null = null;
 
     server.use(
@@ -370,15 +382,17 @@ describe('FormData requests include auth header', () => {
           status: 200,
           headers: {
             'Content-Type': 'application/zip',
-            'Content-Disposition': 'attachment; filename="project.zip"',
+            'Content-Disposition': "attachment; filename=project.zip; filename*=UTF-8''project%20name.zip",
           },
         });
       })
     );
 
     setAuthToken('test-token');
-    await api.exportProjectZip(1);
+    const { blob, filename } = await api.exportProjectZip(1);
 
+    expect(filename).toBe('project name.zip');
+    expect(blob.size).toBe(4);
     expect(capturedHeaders).not.toBeNull();
     expect(capturedHeaders!.get('Authorization')).toBe('Bearer test-token');
   });
@@ -459,5 +473,33 @@ describe('Project cover image URL (#1155)', () => {
     const params = new URL(api.getProjectCoverImageUrl(42, 'v9'), 'http://x').searchParams;
     expect(params.get('token')).toBe('abc123');
     expect(params.get('v')).toBe('v9');
+  });
+});
+
+describe('Archive attachment uploads', () => {
+  it.each([
+    ['source', api.uploadSource3mf],
+    ['f3d', api.uploadF3d],
+  ] as const)('shows the backup conflict when uploading %s', async (route, upload) => {
+    let contentType: string | null = null;
+    server.use(
+      http.post(`/api/v1/archives/17/${route}`, ({ request }) => {
+        contentType = request.headers.get('Content-Type');
+        return HttpResponse.json(
+          { detail: { code: 'backup_running', message: 'A backup is already running' } },
+          { status: 409 },
+        );
+      }),
+    );
+
+    const result = upload(17, new File(['test'], 'model.' + route));
+    await expect(result).rejects.toBeInstanceOf(ApiError);
+    await expect(result).rejects.toMatchObject({
+      message: 'A backup is already running',
+      status: 409,
+      code: 'backup_running',
+      detail: { code: 'backup_running', message: 'A backup is already running' },
+    });
+    expect(contentType).toMatch(/^multipart\/form-data; boundary=/);
   });
 });

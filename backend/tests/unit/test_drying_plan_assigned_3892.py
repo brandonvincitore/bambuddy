@@ -233,7 +233,6 @@ class TestBypassFedSlots:
         assert bypass_trays(unit, [vt(255, tray_type="TPU"), vt(254, tray_type="PLA")]) == {}
         assert bypass_trays(ams_ht(NO_SPOOL), [vt(255, tray_type="TPU")]) == {}
 
-    @pytest.mark.asyncio
     async def test_it_beats_a_spool_assigned_to_the_slot(self, db_session, printer_factory):
         """The printer's report over what the user last told Bambuddy."""
         printer = await printer_factory(model="H3C")
@@ -276,7 +275,6 @@ async def assigned_printer(db_session, printer_factory):
 
 
 class TestAssignedTrays:
-    @pytest.mark.asyncio
     async def test_the_built_in_inventory_answers_for_blank_slots(self, db_session, assigned_printer):
         found = await assigned_trays(db_session, assigned_printer.id, ams2pro(PETG, EMPTY, EMPTY, EMPTY))
         ht = await assigned_trays(db_session, assigned_printer.id, ams_ht(EMPTY))
@@ -284,7 +282,6 @@ class TestAssignedTrays:
         assert {slot: tray["tray_info_idx"] for slot, tray in found.items()} == {3: "GFA01"}
         assert {slot: tray["tray_info_idx"] for slot, tray in ht.items()} == {0: "GFU02"}
 
-    @pytest.mark.asyncio
     async def test_spoolman_mode_ignores_the_built_in_rows(self, db_session, assigned_printer):
         db_session.add(Settings(key="spoolman_enabled", value="true"))
         await db_session.commit()
@@ -293,12 +290,10 @@ class TestAssignedTrays:
             assert await assigned_trays(db_session, assigned_printer.id, ams_ht(EMPTY)) == {}
         client.get_spool.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_no_blank_slot_or_no_dryer_reads_nothing(self, db_session, assigned_printer):
         assert await assigned_trays(db_session, assigned_printer.id, ams2pro(PETG, PLA, PETG, PLA)) == {}
         assert await assigned_trays(db_session, assigned_printer.id, ams2pro(EMPTY, module_type="ams")) == {}
 
-    @pytest.mark.asyncio
     async def test_an_archived_spool_is_not_in_the_dryer(self, db_session, assigned_printer):
         from datetime import datetime
 
@@ -350,7 +345,6 @@ class TestSpoolmanAssignedTrays:
     """Spoolman keeps a blank slot's row while the presence bit says a spool is there
     (main._expire_spoolman_empty_slots), so the plan reads the spool from Spoolman."""
 
-    @pytest.mark.asyncio
     async def test_a_blank_slots_spoolman_spool_is_planned(self, db_session, spoolman_printer):
         client = spoolman_client(
             spoolman_spool(55, "PLA", "GFSA01_02", name="Matte Scarlet Red"),
@@ -369,7 +363,6 @@ class TestSpoolmanAssignedTrays:
         plan = plan_drying(unit, DEFAULT_MATERIAL_TABLE, printing=False, assigned=found)
         assert (plan.temp, plan.limiting_slots, plan.trays[3].name) == (45, (3,), "Bambu PLA Matte")
 
-    @pytest.mark.asyncio
     async def test_an_unreadable_or_archived_spool_is_left_out(self, db_session, spoolman_printer, caplog):
         client = spoolman_client(spoolman_spool(56, "PETG", archived=True), failing=(55,))
         unit = ams2pro(PETG, PLA, EMPTY, EMPTY)
@@ -380,12 +373,10 @@ class TestSpoolmanAssignedTrays:
             assert await assigned_trays(db_session, spoolman_printer.id, unit) == {}
         assert "Spoolman spool 55" in caplog.text
 
-    @pytest.mark.asyncio
     async def test_spoolman_not_connected_plans_from_the_printer_alone(self, db_session, spoolman_printer):
         with patch("backend.app.services.spoolman.get_spoolman_client", new=AsyncMock(return_value=None)):
             assert await assigned_trays(db_session, spoolman_printer.id, ams2pro(PETG, PLA, EMPTY, EMPTY)) == {}
 
-    @pytest.mark.asyncio
     async def test_a_bypass_fed_slot_still_wins(self, db_session, printer_factory):
         printer = await printer_factory(model="H3C")
         db_session.add_all(

@@ -241,7 +241,6 @@ class NotifyLiveActivityService(NotifyWorkerLifecycle):
         self._progress_resets: dict[int, tuple[float, datetime]] = {}
         self._finished: list[tuple[int, str | None, str]] = []
         self._lock = asyncio.Lock()
-        self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._init_worker()
         self._status_grace_until: datetime | None = None
@@ -340,7 +339,6 @@ class NotifyLiveActivityService(NotifyWorkerLifecycle):
             # it, but a delayed event must never end the printer's next job.
             return
         self._finished.append((printer_id, key, str(data.get("status", "completed")).upper()))
-        snapshot = self._snapshots.get(printer_id)
         if snapshot and key in (snapshot.key, snapshot.job_key):
             self._snapshots[printer_id] = replace(snapshot, state=self._finished[-1][2], remaining_seconds=0)
         self._wake.set()
@@ -428,7 +426,6 @@ class NotifyLiveActivityService(NotifyWorkerLifecycle):
                     if row.state == "ending":
                         await self._end(row, config, row.end_reason or "STOPPED")
                         continue
-                    snapshot = snapshots.get(row.printer_id)
                     final = next(
                         (
                             status
@@ -437,7 +434,6 @@ class NotifyLiveActivityService(NotifyWorkerLifecycle):
                         ),
                         None,
                     )
-                    selected = provider.printer_id is None or provider.printer_id == row.printer_id
                     same_print = snapshot and self._matches(row, snapshot, row.printer_id)
                     if final or not enabled or not selected or row.printer_id not in names:
                         await self._end(
@@ -469,7 +465,6 @@ class NotifyLiveActivityService(NotifyWorkerLifecycle):
                                 snapshot
                                 and snapshot.connected
                                 and snapshot.state in _RUNNING
-                                and enabled
                                 and not self._quiet(provider)
                             ),
                         )

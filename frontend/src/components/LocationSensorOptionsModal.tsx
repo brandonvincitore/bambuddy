@@ -69,6 +69,21 @@ function CategorySection({
   const unit = CATEGORY_UNITS[category];
   const hasAlertCondition = state.alertAbove !== '' || state.alertBelow !== '';
 
+  const alertBelowInput = (
+    <div>
+      <span className="block text-xs text-bambu-gray mb-1">
+        {t('haSensors.alertBelow')} {unit}
+      </span>
+      <input
+        type="number"
+        step="any"
+        value={state.alertBelow}
+        onChange={(e) => onChange({ alertBelow: e.target.value })}
+        className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white"
+      />
+    </div>
+  );
+
   return (
     <div className="p-3 border border-bambu-dark-tertiary rounded-lg space-y-3">
       <div className="flex items-center gap-1.5 text-sm text-white font-medium">
@@ -76,20 +91,7 @@ function CategorySection({
         {t(`inventory.${category}`)}
       </div>
 
-      {category === 'battery' ? (
-        <div>
-          <span className="block text-xs text-bambu-gray mb-1">
-            {t('haSensors.alertBelow')} {unit}
-          </span>
-          <input
-            type="number"
-            step="any"
-            value={state.alertBelow}
-            onChange={(e) => onChange({ alertBelow: e.target.value })}
-            className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white"
-          />
-        </div>
-      ) : (
+      {category === 'battery' ? alertBelowInput : (
         <div className="grid grid-cols-2 gap-3">
           <div>
             <span className="block text-xs text-bambu-gray mb-1">
@@ -103,18 +105,7 @@ function CategorySection({
               className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white"
             />
           </div>
-          <div>
-            <span className="block text-xs text-bambu-gray mb-1">
-              {t('haSensors.alertBelow')} {unit}
-            </span>
-            <input
-              type="number"
-              step="any"
-              value={state.alertBelow}
-              onChange={(e) => onChange({ alertBelow: e.target.value })}
-              className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white"
-            />
-          </div>
+          {alertBelowInput}
         </div>
       )}
 

@@ -22,7 +22,6 @@ def slot_assignments_from_the_test_database(test_engine):
         yield
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("price,expected", [(60.0, 6.0), (None, 2.5)])
 async def test_a_slot_is_priced_from_its_spoolman_spool(db_session, printer_factory, price, expected):
@@ -51,7 +50,6 @@ async def test_a_slot_is_priced_from_its_spoolman_spool(db_session, printer_fact
     assert cost == expected
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_only_the_spools_the_job_uses_are_asked_for(db_session, printer_factory):
     """Runs on queue add and at dispatch: no spool outside the mapped trays,

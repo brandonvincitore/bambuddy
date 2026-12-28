@@ -10,6 +10,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor, fireEvent } from '@testing-library/react';
+import { makeUsedPlaSpool } from './fixtures/spoolFormSpools';
 import { render } from '../utils';
 import { SpoolFormModal } from '../../components/SpoolFormModal';
 import { api } from '../../api/client';
@@ -57,37 +58,7 @@ const mApi = api as unknown as Record<string, ReturnType<typeof vi.fn>>;
 
 // The product fields a create starts from; handed in as `spool` so the test
 // does not have to type them into the comboboxes.
-const product = {
-  id: 1,
-  material: 'PLA',
-  subtype: 'Basic',
-  brand: 'Polymaker',
-  color_name: 'Red',
-  rgba: 'FF0000FF',
-  extra_colors: null,
-  effect_type: null,
-  label_weight: 1000,
-  core_weight: 250,
-  core_weight_catalog_id: null,
-  weight_used: 0,
-  slicer_filament: 'GFL99',
-  slicer_filament_name: 'Generic PLA',
-  nozzle_temp_min: null,
-  nozzle_temp_max: null,
-  note: null,
-  added_full: null,
-  last_used: null,
-  encode_time: null,
-  tag_uid: null,
-  tray_uuid: null,
-  data_origin: null,
-  tag_type: null,
-  archived_at: null,
-  created_at: '2025-01-01T00:00:00Z',
-  updated_at: '2025-01-01T00:00:00Z',
-  k_profiles: [],
-  cost_per_kg: null,
-} as InventorySpool;
+const product = makeUsedPlaSpool({ weight_used: 0, cost_per_kg: null });
 
 const resolved = {
   slicer_filament: 'PFUS01',

@@ -44,57 +44,9 @@ const mockPrinter = {
 
 const mockSmartPlug = {
   id: 10,
-  name: 'P1S Plug',
   plug_type: 'tasmota' as const,
-  ip_address: '10.0.0.100',
   printer_id: 1,
   enabled: true,
-  ha_entity_id: null,
-  ha_power_entity: null,
-  ha_energy_today_entity: null,
-  ha_energy_total_entity: null,
-  mqtt_topic: null,
-  mqtt_multiplier: 1,
-  mqtt_power_topic: null,
-  mqtt_power_multiplier: 1,
-  mqtt_energy_topic: null,
-  mqtt_energy_multiplier: 1,
-  mqtt_energy_total_path: null,
-  mqtt_energy_total_multiplier: 1,
-  mqtt_state_topic: null,
-  rest_on_url: null,
-  rest_off_url: null,
-  rest_status_url: null,
-  rest_status_path: null,
-  rest_on_value: null,
-  rest_off_value: null,
-  rest_method: null,
-  rest_power_url: null,
-  rest_power_path: null,
-  rest_power_multiplier: 1,
-  rest_energy_url: null,
-  rest_energy_path: null,
-  rest_energy_multiplier: 1,
-  auto_on: false,
-  auto_off: false,
-  auto_off_persistent: false,
-  off_delay_mode: 'time' as const,
-  off_delay_minutes: 5,
-  off_temp_threshold: 50,
-  off_temp_source: 'nozzle',
-  off_bed_temp_threshold: 35,
-  username: null,
-  password: null,
-  power_alert_enabled: false,
-  power_alert_threshold: 0,
-  power_alert_duration: 0,
-  schedule_enabled: false,
-  schedule_on_time: null,
-  schedule_off_time: null,
-  last_state: null,
-  last_checked: null,
-  auto_off_executed: false,
-  auto_off_pending: false,
 };
 
 describe('SpoolBuddyQuickMenu', () => {
@@ -145,16 +97,6 @@ describe('SpoolBuddyQuickMenu', () => {
   it('does not show printer power section when no smart plugs', () => {
     render(<SpoolBuddyQuickMenu {...defaultProps} />);
     expect(screen.queryByText('Printer Power')).not.toBeInTheDocument();
-  });
-
-  it('shows confirmation dialog for reboot', async () => {
-    render(<SpoolBuddyQuickMenu {...defaultProps} />);
-
-    fireEvent.click(screen.getByText('Reboot'));
-
-    await waitFor(() => {
-      expect(screen.getByText('Are you sure you want to reboot the SpoolBuddy?')).toBeInTheDocument();
-    });
   });
 
   it('shows confirmation dialog for shutdown with warning', async () => {

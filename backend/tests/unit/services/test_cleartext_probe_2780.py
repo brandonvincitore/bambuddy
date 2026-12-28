@@ -33,17 +33,6 @@ LOGGER = "backend.app.services.bambu_ftp"
 REFUSAL = b"421 Too many connections. Try again later.\r\n"
 
 
-@pytest.fixture(autouse=True)
-def _clean_state():
-    BambuFTPClient._handshake_blocked_until.clear()
-    BambuFTPClient._handshake_skip_logged.clear()
-    BambuFTPClient._mode_cache.clear()
-    yield
-    BambuFTPClient._handshake_blocked_until.clear()
-    BambuFTPClient._handshake_skip_logged.clear()
-    BambuFTPClient._mode_cache.clear()
-
-
 class _Listener:
     """A socket on an ephemeral port that answers however the test says.
 
@@ -142,7 +131,7 @@ def test_a_cleartext_banner_is_what_produces_wrong_version_number(cleartext_prin
     assert caught.value.reason == "WRONG_VERSION_NUMBER"
 
 
-def test_a_version_mismatch_produces_a_different_error(tmp_path):
+def test_a_version_mismatch_produces_a_different_error(ftp_certs):
     """So "cap the TLS version" cannot be the fix for WRONG_VERSION_NUMBER.
 
     Two of the cap_tls_v1_2 profile entries were written on the belief that it
@@ -150,30 +139,8 @@ def test_a_version_mismatch_produces_a_different_error(tmp_path):
     server that only speaks 1.2 negotiates fine against our own context without
     any cap -- so neither half of that reasoning holds.
     """
-    import subprocess  # nosec B404 -- generating a throwaway cert for a local server
-
-    subprocess.run(  # nosec B603 B607
-        [
-            "openssl",
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-keyout",
-            str(tmp_path / "k.pem"),
-            "-out",
-            str(tmp_path / "c.pem"),
-            "-days",
-            "1",
-            "-nodes",
-            "-subj",
-            "/CN=printer",
-        ],
-        check=True,
-        capture_output=True,
-    )
     server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    server_ctx.load_cert_chain(str(tmp_path / "c.pem"), str(tmp_path / "k.pem"))
+    server_ctx.load_cert_chain(*ftp_certs)
     server_ctx.maximum_version = ssl.TLSVersion.TLSv1_2
 
     listener = socket.socket()
@@ -212,7 +179,6 @@ def test_a_version_mismatch_produces_a_different_error(tmp_path):
                 # wrap_socket takes over raw's descriptor: close the TLS socket.
                 with ctx.wrap_socket(raw, server_hostname="printer") as tls:
                     tls.do_handshake()
-                return None
             finally:
                 try:
                     raw.close()
@@ -225,7 +191,7 @@ def test_a_version_mismatch_produces_a_different_error(tmp_path):
         assert "PROTOCOL_VERSION" in caught.value.reason
 
         # And the half that makes the caps no-ops: a 1.2-only peer needs no help.
-        assert attempt(force_tls13=False) is None
+        attempt(force_tls13=False)
     finally:
         listener.close()
         thread.join(timeout=2)

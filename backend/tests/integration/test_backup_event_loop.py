@@ -178,7 +178,6 @@ async def postgres_export(monkeypatch, tmp_path):
     await source.dispose()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_event_loop_keeps_running_while_the_backup_copies_files(
     async_client, backup_env, monkeypatch, tmp_path
@@ -221,7 +220,6 @@ async def test_the_event_loop_keeps_running_while_the_backup_copies_files(
         zip_path.unlink(missing_ok=True)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.sqlite_only
 async def test_the_database_copy_is_consistent_while_the_app_keeps_writing(
@@ -307,7 +305,6 @@ def test_the_database_copy_finds_a_path_that_needs_escaping(tmp_path):
         conn.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_event_loop_keeps_running_through_the_postgres_export(
     backup_env, postgres_export, monkeypatch, tmp_path
@@ -349,7 +346,6 @@ async def test_the_event_loop_keeps_running_through_the_postgres_export(
     assert rows == [{"colour": "red"}, [1, 2]]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_failed_postgres_export_closes_its_database(backup_env, postgres_export, monkeypatch):
     from backend.app.api.routes import settings as settings_routes
@@ -375,7 +371,6 @@ async def test_a_failed_postgres_export_closes_its_database(backup_env, postgres
     assert list(backup_env.temp.iterdir()) == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_cancelled_postgres_export_lets_its_insert_finish_before_closing(
     backup_env, postgres_export, monkeypatch
@@ -408,7 +403,6 @@ async def test_a_cancelled_postgres_export_lets_its_insert_finish_before_closing
     assert list(backup_env.temp.iterdir()) == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("step", ["copytree", "zip", "rename"])
 @pytest.mark.parametrize("shutdown", [False, True], ids=["cancel", "shutdown"])
@@ -468,7 +462,6 @@ async def test_a_cancelled_backup_waits_for_its_copy_then_removes_the_staging_fo
     assert settings_routes._backup_claims == 0
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_zip_being_written_is_out_of_reach_until_it_is_complete(async_client, backup_env, monkeypatch):
     """The list, Download, Restore and Delete can all run while the ZIP is written."""
@@ -514,7 +507,6 @@ async def test_a_zip_being_written_is_out_of_reach_until_it_is_complete(async_cl
         assert zf.testzip() is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_staged_folder_that_cannot_be_listed_never_produces_a_backup(async_client, backup_env, monkeypatch):
     from backend.app.api.routes.settings import create_backup_zip
@@ -532,7 +524,6 @@ async def test_a_staged_folder_that_cannot_be_listed_never_produces_a_backup(asy
     assert list(backup_env.out.iterdir()) == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_failed_zip_leaves_nothing_in_the_backup_folder(async_client, backup_env, monkeypatch):
     from backend.app.api.routes import settings as settings_routes
@@ -550,7 +541,6 @@ async def test_a_failed_zip_leaves_nothing_in_the_backup_folder(async_client, ba
     assert list(backup_env.out.iterdir()) == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_local_backup_that_lost_a_file_is_not_a_clean_success(async_client, backup_env, monkeypatch):
     from backend.app.services.local_backup import LocalBackupService
@@ -585,7 +575,6 @@ async def test_a_local_backup_that_lost_a_file_is_not_a_clean_success(async_clie
     assert status["last_missing_files"] == 0
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_download_that_lost_a_file_says_so(async_client, backup_env, monkeypatch):
     with monkeypatch.context() as patched:
@@ -615,7 +604,6 @@ def test_a_folder_that_could_not_be_read_counts_as_missing(monkeypatch, tmp_path
     assert settings_routes._copy_backup_dirs([("archive", source)], tmp_path / "stage") == ([], ["archive/"])
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_download_during_a_local_backup_is_refused_with_409(async_client, backup_env, monkeypatch):
     from backend.app.api.routes import settings as settings_routes
@@ -641,7 +629,6 @@ async def test_a_download_during_a_local_backup_is_refused_with_409(async_client
     assert list(backup_env.temp.iterdir()) == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_local_backup_waits_for_a_running_download(async_client, backup_env, monkeypatch):
     from backend.app.api.routes import settings as settings_routes
@@ -672,7 +659,6 @@ async def test_a_local_backup_waits_for_a_running_download(async_client, backup_
     assert len(list(backup_env.out.glob("bambuddy-backup-*.zip"))) == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_failed_backup_lets_the_next_one_run(async_client, backup_env, monkeypatch):
     from backend.app.api.routes import settings as settings_routes
@@ -817,7 +803,6 @@ def _restore_upload():
     return {"file": ("bambuddy-backup-20260412-120000.zip", b"PK", "application/zip")}
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_restore_during_a_backup_is_refused_with_409(async_client, backup_env, monkeypatch):
     from backend.app.api.routes import settings as settings_routes
@@ -849,7 +834,6 @@ async def test_a_restore_during_a_backup_is_refused_with_409(async_client, backu
     assert settings_routes._restore_running is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_backup_waits_for_a_running_restore(async_client, backup_env, monkeypatch):
     from backend.app.api.routes import settings as settings_routes
@@ -889,7 +873,6 @@ async def test_a_backup_waits_for_a_running_restore(async_client, backup_env, mo
     assert restore.calls == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("local", [False, True], ids=["download", "local"])
 async def test_a_cancel_during_the_last_clean_up_leaves_no_zip(backup_env, monkeypatch, local):
@@ -925,7 +908,6 @@ async def test_a_cancel_during_the_last_clean_up_leaves_no_zip(backup_env, monke
     assert settings_routes._backup_claims == 0
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("fails_at", ["zip", "rename"])
 async def test_a_failed_backup_in_the_same_second_keeps_the_complete_one(backup_env, monkeypatch, fails_at):
@@ -956,7 +938,6 @@ async def test_a_failed_backup_in_the_same_second_keeps_the_complete_one(backup_
     assert sorted(f.name for f in backup_env.out.iterdir()) == [first.name]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_running_backup_keeps_the_last_status_and_its_count_together(async_client, backup_env, monkeypatch):
     from backend.app.api.routes import settings as settings_routes

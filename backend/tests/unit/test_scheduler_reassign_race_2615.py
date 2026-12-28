@@ -16,7 +16,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-import backend.app.models  # noqa: F401 - populate Base.metadata
 import backend.app.services.print_scheduler as scheduler_module
 from backend.app.core.database import Base
 from backend.app.models.print_queue import PrintQueueItem
@@ -51,7 +50,6 @@ async def _get(ctx, item_id=None):
         return await db.get(PrintQueueItem, item_id or ctx.item_id)
 
 
-@pytest.mark.asyncio
 async def test_claim_stamps_pending_row_and_is_exclusive(ctx):
     sched = PrintScheduler()
     async with ctx.sm() as db:
@@ -63,7 +61,6 @@ async def test_claim_stamps_pending_row_and_is_exclusive(ctx):
         assert await sched._claim_for_dispatch(db, ctx.item_id) is False
 
 
-@pytest.mark.asyncio
 async def test_claim_fails_on_non_pending_row(ctx):
     sched = PrintScheduler()
     async with ctx.sm() as db:
@@ -75,7 +72,6 @@ async def test_claim_fails_on_non_pending_row(ctx):
     assert (await _get(ctx)).dispatching_at is None
 
 
-@pytest.mark.asyncio
 async def test_clear_releases_the_claim(ctx):
     sched = PrintScheduler()
     async with ctx.sm() as db:
@@ -85,7 +81,6 @@ async def test_clear_releases_the_claim(ctx):
     assert (await _get(ctx)).dispatching_at is None
 
 
-@pytest.mark.asyncio
 async def test_dispatch_one_claims_then_releases_around_start_print(ctx):
     sched = PrintScheduler()
     seen = {}
@@ -107,7 +102,6 @@ async def test_dispatch_one_claims_then_releases_around_start_print(ctx):
     assert (await _get(ctx)).dispatching_at is None
 
 
-@pytest.mark.asyncio
 async def test_dispatch_one_skips_an_already_claimed_row(ctx):
     sched = PrintScheduler()
     # Pre-claim the row (as if another worker owns it).
@@ -125,7 +119,6 @@ async def test_dispatch_one_skips_an_already_claimed_row(ctx):
     assert (await _get(ctx)).dispatching_at is not None
 
 
-@pytest.mark.asyncio
 async def test_startup_reconciliation_clears_stale_claims(ctx):
     sched = PrintScheduler()
     async with ctx.sm() as db:

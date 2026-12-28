@@ -10,6 +10,14 @@ import { render } from '../utils';
 import { FolderReadmePanel } from '../../components/FolderReadmePanel';
 import { server } from '../mocks/server';
 
+function withReadme(content = '# Robot model\n\nA cute robot.') {
+  server.use(
+    http.get('/api/v1/library/folders/:id/readme', () =>
+      HttpResponse.json({ filename: 'README.md', content, truncated: false }),
+    ),
+  );
+}
+
 describe('FolderReadmePanel', () => {
   beforeEach(() => {
     // localStorage is a vi.fn() mock in setup.ts (no real persistence) and
@@ -36,15 +44,7 @@ describe('FolderReadmePanel', () => {
   });
 
   it('renders markdown content and the filename when present', async () => {
-    server.use(
-      http.get('/api/v1/library/folders/:id/readme', () =>
-        HttpResponse.json({
-          filename: 'README.md',
-          content: '# Robot model\n\nA cute robot.',
-          truncated: false,
-        }),
-      ),
-    );
+    withReadme();
     render(<FolderReadmePanel folderId={42} />);
     expect(await screen.findByText('README.md')).toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: 'Robot model' })).toBeInTheDocument();
@@ -66,15 +66,7 @@ describe('FolderReadmePanel', () => {
   });
 
   it('collapses to a reopen control and hides the content, persisting the choice (#2520)', async () => {
-    server.use(
-      http.get('/api/v1/library/folders/:id/readme', () =>
-        HttpResponse.json({
-          filename: 'README.md',
-          content: '# Robot model\n\nA cute robot.',
-          truncated: false,
-        }),
-      ),
-    );
+    withReadme();
     const user = userEvent.setup();
     render(<FolderReadmePanel folderId={99} />);
 
@@ -95,15 +87,7 @@ describe('FolderReadmePanel', () => {
     vi.mocked(localStorage.getItem).mockImplementation((k) =>
       k === 'fileManager.readmeCollapsed' ? '1' : null,
     );
-    server.use(
-      http.get('/api/v1/library/folders/:id/readme', () =>
-        HttpResponse.json({
-          filename: 'README.md',
-          content: '# Robot model\n\nA cute robot.',
-          truncated: false,
-        }),
-      ),
-    );
+    withReadme();
     render(<FolderReadmePanel folderId={5} />);
 
     // Reopen control is present; the markdown body is not rendered.
@@ -120,13 +104,6 @@ describe('FolderReadmePanel', () => {
    * creeping back in with a future dependency bump.
    */
   describe('GFM support without autolink literals (#2971)', () => {
-    const withReadme = (content: string) =>
-      server.use(
-        http.get('/api/v1/library/folders/:id/readme', () =>
-          HttpResponse.json({ filename: 'README.md', content, truncated: false }),
-        ),
-      );
-
     it('renders GFM tables', async () => {
       withReadme('| Part | Filament |\n| --- | --- |\n| Body | PLA |');
       render(<FolderReadmePanel folderId={11} />);

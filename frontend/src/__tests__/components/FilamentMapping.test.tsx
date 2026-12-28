@@ -1,16 +1,5 @@
-/**
- * Tests for the FilamentMapping component's Filament Track Switch (FTS)
- * handling (#1162).
- *
- * The FTS accessory routes any AMS slot to either extruder dynamically. When
- * present (printer status `fila_switch.installed === true`), the per-extruder
- * dropdown filter must be suppressed — otherwise the print modal's filament
- * dropdown is empty since the printer reports info bits 8-11 = 0xE
- * (uninitialized) for every AMS unit.
- */
-
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { screen, waitFor, cleanup, fireEvent, within } from '@testing-library/react';
+import { screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { render } from '../utils';
 import { server } from '../mocks/server';
@@ -37,7 +26,6 @@ async function openSlotPicker(): Promise<HTMLElement> {
 const mockFilamentReqs = {
   filaments: [
     // Required filament asks for the LEFT extruder (nozzle_id=1).
-    // Without FTS the dropdown filter would only allow slots with extruderId=1.
     { slot_id: 1, type: 'PETG', color: '#00FF00', used_grams: 25, used_meters: 8.5, nozzle_id: 1 },
   ],
 };
@@ -65,8 +53,25 @@ function createStatus(overrides: Partial<PrinterStatus>): PrinterStatus {
   } as PrinterStatus;
 }
 
+const renderMapping = (
+  filaments: NonNullable<React.ComponentProps<typeof FilamentMapping>['filamentReqs']>['filaments'],
+  props: Partial<React.ComponentProps<typeof FilamentMapping>> = {},
+) =>
+  render(
+    <FilamentMapping
+      printerId={1}
+      blockedFilaments={[]}
+      filamentReqs={{ filaments }}
+      manualMappings={{}}
+      onManualMappingChange={() => {}}
+      currencySymbol="$"
+      defaultCostPerKg={0}
+      defaultExpanded
+      {...props}
+    />,
+  );
+
 afterEach(() => {
-  cleanup();
   vi.clearAllMocks();
 });
 
@@ -97,22 +102,8 @@ describe('FilamentMapping — FTS routing', () => {
       ),
     );
 
-    render(
-      <FilamentMapping
-        printerId={1}
-        blockedFilaments={[]}
-        filamentReqs={mockFilamentReqs}
-        manualMappings={{}}
-        onManualMappingChange={() => {}}
-        currencySymbol="$"
-        defaultCostPerKg={0}
-        defaultExpanded
-      />,
-    );
+    renderMapping(mockFilamentReqs.filaments);
 
-    // Both PLA and PETG slots must be offered despite ams_extruder_map being
-    // empty and the requirement asking for nozzle 1. Without the FTS guard the
-    // picker would offer only the "-- Select slot --" placeholder.
     const listbox = await openSlotPicker();
     expect(within(listbox).getByText(/Bambu PLA/)).toBeInTheDocument();
     expect(within(listbox).getByText(/Bambu PETG/)).toBeInTheDocument();
@@ -140,18 +131,7 @@ describe('FilamentMapping — FTS routing', () => {
       ),
     );
 
-    render(
-      <FilamentMapping
-        printerId={1}
-        blockedFilaments={[]}
-        filamentReqs={mockFilamentReqs}
-        manualMappings={{}}
-        onManualMappingChange={() => {}}
-        currencySymbol="$"
-        defaultCostPerKg={0}
-        defaultExpanded
-      />,
-    );
+    renderMapping(mockFilamentReqs.filaments);
 
     const listbox = await openSlotPicker();
     expect(within(listbox).getByText(/Bambu PETG/).textContent).not.toMatch(/\[[LR]\]/);
@@ -175,20 +155,7 @@ describe('FilamentMapping — FTS routing', () => {
     );
 
     const onForceColorMatchChange = vi.fn();
-    render(
-      <FilamentMapping
-        printerId={1}
-        blockedFilaments={[]}
-        filamentReqs={mockFilamentReqs}
-        manualMappings={{}}
-        onManualMappingChange={() => {}}
-        currencySymbol="$"
-        defaultCostPerKg={0}
-        defaultExpanded
-        forceColorMatch={{}}
-        onForceColorMatchChange={onForceColorMatchChange}
-      />,
-    );
+    renderMapping(mockFilamentReqs.filaments, { forceColorMatch: {}, onForceColorMatchChange });
 
     const checkbox = await waitFor(() => {
       const cb = screen.getByLabelText(/Force color match/i) as HTMLInputElement;
@@ -218,18 +185,7 @@ describe('FilamentMapping — FTS routing', () => {
       ),
     );
 
-    render(
-      <FilamentMapping
-        printerId={1}
-        blockedFilaments={[]}
-        filamentReqs={mockFilamentReqs}
-        manualMappings={{}}
-        onManualMappingChange={() => {}}
-        currencySymbol="$"
-        defaultCostPerKg={0}
-        defaultExpanded
-      />,
-    );
+    renderMapping(mockFilamentReqs.filaments);
 
     // Wait for the panel to finish mounting (Re-read button only renders once
     // printer status has loaded and the expanded view is open) before asserting
@@ -263,18 +219,7 @@ describe('FilamentMapping — FTS routing', () => {
       ),
     );
 
-    render(
-      <FilamentMapping
-        printerId={1}
-        blockedFilaments={[]}
-        filamentReqs={mockFilamentReqs}
-        manualMappings={{}}
-        onManualMappingChange={() => {}}
-        currencySymbol="$"
-        defaultCostPerKg={0}
-        defaultExpanded
-      />,
-    );
+    renderMapping(mockFilamentReqs.filaments);
 
     // Required nozzle is 1 (LEFT) and AMS 0 is wired to extruder 0 (RIGHT).
     // Both slots must STILL be offered so the user can pick them — explicitly
@@ -321,18 +266,7 @@ describe('FilamentMapping — FTS routing', () => {
       ],
     };
 
-    render(
-      <FilamentMapping
-        printerId={1}
-        blockedFilaments={[]}
-        filamentReqs={charcoalReqs}
-        manualMappings={{}}
-        onManualMappingChange={() => {}}
-        currencySymbol="$"
-        defaultCostPerKg={0}
-        defaultExpanded
-      />,
-    );
+    renderMapping(charcoalReqs.filaments);
 
     // Required-side type text picks up the resolved sub-brand.
     await waitFor(() => {
@@ -360,22 +294,9 @@ describe('FilamentMapping — FTS routing', () => {
       http.get('/api/v1/inventory/colors/by-material', () => HttpResponse.json({ color_name: null })),
     );
 
-    render(
-      <FilamentMapping
-        printerId={1}
-        blockedFilaments={[]}
-        filamentReqs={{
-          filaments: [
-            { slot_id: 1, type: 'PLA', color: '#000000', used_grams: 25, used_meters: 8.5, nozzle_id: 1, tray_info_idx: 'GFA01' },
-          ],
-        }}
-        manualMappings={{}}
-        onManualMappingChange={() => {}}
-        currencySymbol="$"
-        defaultCostPerKg={0}
-        defaultExpanded
-      />,
-    );
+    renderMapping([
+      { slot_id: 1, type: 'PLA', color: '#000000', used_grams: 25, used_meters: 8.5, nozzle_id: 1, tray_info_idx: 'GFA01' },
+    ]);
 
     const grams = await screen.findByText('(25g)');
     // The gram usage never truncates and never shrinks away.
@@ -422,18 +343,7 @@ describe('FilamentMapping — FTS same-inlet advisory', () => {
       http.get('/api/v1/printers/:id/spool-assignments', () => HttpResponse.json([])),
       http.get('/api/v1/printers/:id/status', () => HttpResponse.json(createStatus(twoAmsStatus(amsSwitchInlet)))),
     );
-    render(
-      <FilamentMapping
-        printerId={1}
-        blockedFilaments={[]}
-        filamentReqs={twoFilamentReqs}
-        manualMappings={{}}
-        onManualMappingChange={() => {}}
-        currencySymbol="$"
-        defaultCostPerKg={0}
-        defaultExpanded
-      />,
-    );
+    renderMapping(twoFilamentReqs.filaments);
   };
 
   it('warns when every filament for the print is behind one inlet', async () => {
@@ -500,24 +410,6 @@ describe('FilamentMapping — filament rules of the user\'s group (#3522)', () =
   afterEach(() => {
     setAuthToken(null);
   });
-
-  const renderMapping = (
-    filaments: Array<{ slot_id: number; type: string; color: string; used_grams: number; used_meters: number; tray_info_idx?: string }>,
-    props: Partial<React.ComponentProps<typeof FilamentMapping>> = {},
-  ) =>
-    render(
-      <FilamentMapping
-        printerId={1}
-        blockedFilaments={[]}
-        filamentReqs={{ filaments }}
-        manualMappings={{}}
-        onManualMappingChange={() => {}}
-        currencySymbol="$"
-        defaultCostPerKg={0}
-        defaultExpanded
-        {...props}
-      />,
-    );
 
   it('auto-maps to the allowed slot and greys out the blocked one', async () => {
     renderMapping([{ slot_id: 1, type: 'PETG', color: '#FFFFFF', used_grams: 10, used_meters: 3 }]);

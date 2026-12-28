@@ -1155,30 +1155,23 @@ class AppSettingsUpdate(BaseModel):
             raise ValueError("Compose directory must not end with a backslash")
         return candidate
 
-    @field_validator("gcode_snippets")
+    @field_validator("gcode_snippets", "ldap_group_mapping")
     @classmethod
-    def validate_gcode_snippets(cls, v: str | None) -> str | None:
+    def validate_json_object(cls, v: str | None, info: ValidationInfo) -> str | None:
         if v is None or v == "":
             return v
+        field_name = info.field_name
         try:
             parsed = json.loads(v)
         except json.JSONDecodeError:
-            raise ValueError("gcode_snippets must be valid JSON or empty")
+            raise ValueError(f"{field_name} must be valid JSON or empty")
         if not isinstance(parsed, dict):
-            raise ValueError("gcode_snippets must be a JSON object keyed by printer model")
-        return v
-
-    @field_validator("ldap_group_mapping")
-    @classmethod
-    def validate_ldap_group_mapping(cls, v: str | None) -> str | None:
-        if v is None or v == "":
-            return v
-        try:
-            parsed = json.loads(v)
-        except json.JSONDecodeError:
-            raise ValueError("ldap_group_mapping must be valid JSON or empty")
-        if not isinstance(parsed, dict):
-            raise ValueError("ldap_group_mapping must be a JSON object mapping LDAP group DNs to BamBuddy group names")
+            expected = (
+                "keyed by printer model"
+                if field_name == "gcode_snippets"
+                else "mapping LDAP group DNs to BamBuddy group names"
+            )
+            raise ValueError(f"{field_name} must be a JSON object {expected}")
         return v
 
     @field_validator("octoeverywhere_api_key")
@@ -1249,25 +1242,18 @@ class AppSettingsUpdate(BaseModel):
             raise ValueError(f"{field_name} entries must each be in [{lo}, {hi}]")
         return v
 
-    @field_validator("nozzle_temp_presets")
+    @field_validator("nozzle_temp_presets", "bed_temp_presets", "chamber_temp_presets", "fan_speed_presets")
     @classmethod
-    def validate_nozzle_temp_presets(cls, v: str | None) -> str | None:
-        return cls._validate_preset_triple(v, "nozzle_temp_presets", 0, 320)
-
-    @field_validator("bed_temp_presets")
-    @classmethod
-    def validate_bed_temp_presets(cls, v: str | None) -> str | None:
-        return cls._validate_preset_triple(v, "bed_temp_presets", 0, 140)
-
-    @field_validator("chamber_temp_presets")
-    @classmethod
-    def validate_chamber_temp_presets(cls, v: str | None) -> str | None:
-        return cls._validate_preset_triple(v, "chamber_temp_presets", 0, MAX_CHAMBER_TEMP_C)
-
-    @field_validator("fan_speed_presets")
-    @classmethod
-    def validate_fan_speed_presets(cls, v: str | None) -> str | None:
-        return cls._validate_preset_triple(v, "fan_speed_presets", 0, 100)
+    def validate_presets(cls, v: str | None, info: ValidationInfo) -> str | None:
+        field_name = info.field_name
+        assert field_name is not None
+        maximum = {
+            "nozzle_temp_presets": 320,
+            "bed_temp_presets": 140,
+            "chamber_temp_presets": MAX_CHAMBER_TEMP_C,
+            "fan_speed_presets": 100,
+        }[field_name]
+        return cls._validate_preset_triple(v, field_name, 0, maximum)
 
     @field_validator("obico_sensitivity")
     @classmethod

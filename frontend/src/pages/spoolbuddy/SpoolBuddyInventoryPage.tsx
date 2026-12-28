@@ -131,7 +131,6 @@ export function SpoolBuddyInventoryPage() {
     onError: () => showToast(t('inventory.unassignFailed', 'Failed to unassign spool'), 'error'),
   });
 
-  // Build assignment lookup: spool_id → SlotInfo
   const assignmentMap = useMemo((): Record<number, SlotInfo> => {
     if (spoolmanMode) {
       const map: Record<number, SlotInfo> = {};
@@ -145,18 +144,15 @@ export function SpoolBuddyInventoryPage() {
 
   const activeSpools = useMemo(() => spools.filter(s => !s.archived_at), [spools]);
 
-  // Spools that have an AMS assignment
   const assignedSpoolIds = useMemo(() => new Set(Object.keys(assignmentMap).map(Number)), [assignmentMap]);
   const inAmsCount = useMemo(() => activeSpools.filter(s => assignedSpoolIds.has(s.id)).length, [activeSpools, assignedSpoolIds]);
 
-  // Unique materials for filter pills
   const materials = useMemo(() => {
     const set = new Set<string>();
     activeSpools.forEach(s => set.add(s.material));
     return Array.from(set).sort();
   }, [activeSpools]);
 
-  // Filter and sort
   const filteredSpools = useMemo(() => {
     // Named so this memo depends on it: the search below resolves colour
     // names through the catalog, which `resolveSpoolColorName` reads from
@@ -184,7 +180,6 @@ export function SpoolBuddyInventoryPage() {
 
   return (
     <div className="h-full flex flex-col">
-      {/* Search + filter pills */}
       <div className="px-3 pt-3 pb-2 space-y-2.5">
         {/* Scan-to-location (#1574) */}
         <button
@@ -195,7 +190,6 @@ export function SpoolBuddyInventoryPage() {
           {t('inventory.qrAssign.button')}
         </button>
 
-        {/* Search */}
         <div className="relative">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-white/40" />
           <input
@@ -215,7 +209,6 @@ export function SpoolBuddyInventoryPage() {
           )}
         </div>
 
-        {/* Filter pills — inline scrollable row */}
         <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
           <FilterPill
             active={filterMode === 'all'}
@@ -241,7 +234,6 @@ export function SpoolBuddyInventoryPage() {
         </div>
       </div>
 
-      {/* Spool grid */}
       <div className="flex-1 overflow-y-auto px-3 pb-3">
         {isLoading ? (
           <div className="flex items-center justify-center py-16">
@@ -318,7 +310,6 @@ export function SpoolBuddyInventoryPage() {
   );
 }
 
-/* Filter pill button */
 function FilterPill({ active, onClick, label, green }: {
   active: boolean;
   onClick: () => void;
@@ -341,7 +332,6 @@ function FilterPill({ active, onClick, label, green }: {
   );
 }
 
-/* Catalog-style spool card matching the mockup */
 function CatalogCard({ spool, assignment, onClick }: {
   spool: InventorySpool;
   assignment?: SlotInfo;
@@ -357,15 +347,12 @@ function CatalogCard({ spool, assignment, onClick }: {
       onClick={onClick}
       className="bg-bambu-dark-secondary rounded-xl p-3 flex flex-col items-center text-center gap-1.5 border border-transparent hover:border-bambu-green/50 transition-colors"
     >
-      {/* Spool icon */}
       <SpoolCircle color={color} spool={spool} size={56} />
 
-      {/* Material + Subtype */}
       <p className="text-xs font-semibold text-white leading-tight truncate w-full">
         {spoolDisplayName(spool)}
       </p>
 
-      {/* Color dot + name */}
       <div className="flex items-center gap-1 min-w-0 max-w-full">
         <span
           className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/10"
@@ -376,7 +363,6 @@ function CatalogCard({ spool, assignment, onClick }: {
         </span>
       </div>
 
-      {/* Fill bar + weight */}
       <div className="w-full space-y-0.5">
         <div className="h-1.5 bg-bambu-dark-tertiary rounded-full overflow-hidden">
           <div
@@ -389,7 +375,6 @@ function CatalogCard({ spool, assignment, onClick }: {
         </p>
       </div>
 
-      {/* AMS location badge */}
       {assignment && (
         <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-bambu-green/20 text-bambu-green">
           {assignmentLabel(assignment)}
@@ -399,7 +384,6 @@ function CatalogCard({ spool, assignment, onClick }: {
   );
 }
 
-/* Detail bottom sheet */
 function SpoolDetailModal({ spool, assignment, sbState, onSyncWeight, onAssignToAms, onUnassignFromAms, onClose }: {
   spool: InventorySpool;
   assignment?: SlotInfo;

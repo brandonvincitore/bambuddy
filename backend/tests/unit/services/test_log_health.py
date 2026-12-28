@@ -1,7 +1,5 @@
 """Tests for the log-health scanner (backend/app/services/log_health.py)."""
 
-import pytest
-
 from backend.app.core.config import settings
 from backend.app.services.log_health import SIGNATURES, scan_logs
 
@@ -15,12 +13,9 @@ def _write_log(tmp_path, monkeypatch, lines):
     log_file = tmp_path / "bambuddy.log"
     log_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
     monkeypatch.setattr(settings, "log_dir", tmp_path)
-    return log_file
 
 
 FTP_LOGGER = "backend.app.services.bambu_ftp"
-MQTT_LOGGER = "backend.app.services.bambu_mqtt"
-CAM_LOGGER = "backend.app.services.camera"
 
 
 def test_clean_log_has_no_findings(tmp_path, monkeypatch):

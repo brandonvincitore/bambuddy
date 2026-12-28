@@ -30,7 +30,6 @@ logger = logging.getLogger(__name__)
 
 @pytest.fixture
 def files(tmp_path, monkeypatch):
-    """The data directory, in tmp_path rather than the real one."""
     monkeypatch.setattr(app_settings, "base_dir", tmp_path)
     monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
     (tmp_path / ARCHIVE_DIR).mkdir(parents=True)

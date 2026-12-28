@@ -200,7 +200,7 @@ class TestTheMoveIsDetected:
 
         assert seen == [(1, "B")]
 
-    def test_the_first_sighting_does_not_fire(self, mqtt_client):
+    def test_the_first_sighting_and_repeated_frames_do_not_fire(self, mqtt_client):
         """Every reconnect learns the bindings afresh. Re-applying K-profiles
         there would fight a binding the operator set deliberately."""
         seen = []
@@ -209,10 +209,6 @@ class TestTheMoveIsDetected:
         self._push(mqtt_client, 1)
 
         assert seen == []
-
-    def test_repeated_frames_do_not_fire(self, mqtt_client):
-        seen = []
-        mqtt_client.on_fts_inlet_change = lambda ams_id, inlet: seen.append((ams_id, inlet))
 
         for _ in range(4):
             self._push(mqtt_client, 1)

@@ -10,7 +10,6 @@ from backend.app.services.notification_service import notification_service
 
 
 class TestService:
-    @pytest.mark.asyncio
     async def test_sends_to_opted_in_provider(self, db_session, notification_provider_factory):
         await notification_provider_factory(name="Opted In", on_filament_out_of_stock=True)
         # Templates are seeded at startup; seed the one under test the same way.
@@ -27,7 +26,6 @@ class TestService:
         assert title == "Filament Out of Stock"
         assert message == "Benchy waits for PLA (Earth Brown), and none is left in the inventory."
 
-    @pytest.mark.asyncio
     async def test_muted_provider_gets_nothing(self, db_session, notification_provider_factory):
         await notification_provider_factory(name="Muted", on_filament_out_of_stock=False)
         with patch.object(notification_service, "_send_to_provider", AsyncMock(return_value=(True, None))) as send:
@@ -47,7 +45,6 @@ class TestService:
         assert sorted(out_of_stock) == sorted(waiting)
         return sorted(out_of_stock)
 
-    @pytest.mark.asyncio
     async def test_any_model_job_reaches_only_all_printers_providers(
         self, db_session, notification_provider_factory, printer_factory
     ):
@@ -64,7 +61,6 @@ class TestService:
 
 
 class TestApi:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_defaults_off_and_can_be_toggled(self, async_client):
         payload = {

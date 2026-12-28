@@ -161,4 +161,3 @@ async def consume_auto_cleared_plate(printer_id: int, *, job_clears_plate: bool 
                 logger.exception("plate changer empty notification failed for printer %s", printer_id)
     except Exception:
         logger.exception("plate changer count failed for printer %s", printer_id)
-        clear_count_pending(printer_id)

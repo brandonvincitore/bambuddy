@@ -1,4 +1,3 @@
-import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -21,9 +20,16 @@ from backend.app.schemas.api_key import (
     APIKeyUpdate,
 )
 
-logger = logging.getLogger(__name__)
-
 router = APIRouter(prefix="/api-keys", tags=["api-keys"])
+
+
+async def _get_api_key_or_404(db: AsyncSession, key_id: int) -> APIKey:
+    result = await db.execute(select(APIKey).where(APIKey.id == key_id))
+    api_key = result.scalar_one_or_none()
+
+    if not api_key:
+        raise HTTPException(status_code=404, detail="API key not found")
+    return api_key
 
 
 @router.get("/", response_model=list[APIKeyResponse])
@@ -59,7 +65,6 @@ async def create_api_key(
 
     await ensure_printers_exist(db, data.printer_ids)
 
-    # Generate the key
     full_key, key_hash, key_prefix = generate_api_key()
 
     api_key = APIKey(
@@ -85,30 +90,7 @@ async def create_api_key(
     await db.flush()
     await db.refresh(api_key)
 
-    # Return with full key (only time it's shown)
-    return APIKeyCreateResponse(
-        id=api_key.id,
-        name=api_key.name,
-        key_prefix=api_key.key_prefix,
-        key=full_key,  # Only returned on creation
-        user_id=api_key.user_id,
-        can_queue=api_key.can_queue,
-        can_control_printer=api_key.can_control_printer,
-        can_read_status=api_key.can_read_status,
-        can_manage_library=api_key.can_manage_library,
-        can_manage_inventory=api_key.can_manage_inventory,
-        can_manage_maintenance=api_key.can_manage_maintenance,
-        can_manage_archives=api_key.can_manage_archives,
-        can_manage_projects=api_key.can_manage_projects,
-        can_access_cloud=api_key.can_access_cloud,
-        can_update_energy_cost=api_key.can_update_energy_cost,
-        can_send_notifications=api_key.can_send_notifications,
-        printer_ids=api_key.printer_ids,
-        enabled=api_key.enabled,
-        last_used=api_key.last_used,
-        created_at=api_key.created_at,
-        expires_at=api_key.expires_at,
-    )
+    return APIKeyCreateResponse(**APIKeyResponse.model_validate(api_key).model_dump(), key=full_key)
 
 
 @router.get("/{key_id}", response_model=APIKeyResponse)
@@ -118,11 +100,7 @@ async def get_api_key(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.API_KEYS_READ),
 ):
     """Get an API key by ID."""
-    result = await db.execute(select(APIKey).where(APIKey.id == key_id))
-    api_key = result.scalar_one_or_none()
-
-    if not api_key:
-        raise HTTPException(status_code=404, detail="API key not found")
+    api_key = await _get_api_key_or_404(db, key_id)
 
     return api_key
 
@@ -135,13 +113,8 @@ async def update_api_key(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.API_KEYS_UPDATE),
 ):
     """Update an API key."""
-    result = await db.execute(select(APIKey).where(APIKey.id == key_id))
-    api_key = result.scalar_one_or_none()
+    api_key = await _get_api_key_or_404(db, key_id)
 
-    if not api_key:
-        raise HTTPException(status_code=404, detail="API key not found")
-
-    # Update fields if provided
     if data.name is not None:
         api_key.name = data.name
     if data.can_queue is not None:
@@ -224,11 +197,7 @@ async def delete_api_key(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.API_KEYS_DELETE),
 ):
     """Delete (revoke) an API key."""
-    result = await db.execute(select(APIKey).where(APIKey.id == key_id))
-    api_key = result.scalar_one_or_none()
-
-    if not api_key:
-        raise HTTPException(status_code=404, detail="API key not found")
+    api_key = await _get_api_key_or_404(db, key_id)
 
     await db.delete(api_key)
     await drop_api_key_tokens(db, [key_id])

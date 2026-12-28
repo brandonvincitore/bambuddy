@@ -21,24 +21,19 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 
 @pytest.fixture
-async def printer_row(db_session):
+async def printer_row(printer_factory):
     """Insert the printer straight into the DB.
 
     POST /printers probes the real device before it will store a row, and there
     is no printer on the other end of a test run.
     """
-    from backend.app.models.printer import Printer
-
-    printer = Printer(
+    return await printer_factory(
         name="Stream P1S",
         ip_address="192.168.1.88",
         access_code="12345678",
         serial_number="01P00A000000002",
         model="P1S",
     )
-    db_session.add(printer)
-    await db_session.commit()
-    return printer
 
 
 class TestOverlayFeedAuth:
@@ -228,12 +223,13 @@ class TestOverlayTokenReachesTheVideo:
     """
 
     async def test_overlay_token_passes_the_camera_stream_gate(self, async_client: AsyncClient):
-        from backend.app.core.auth import verify_camera_stream_token
+        from backend.app.core.auth import camera_stream_access
 
         jwt = await setup_admin(async_client, suffix="_video")
         overlay_token = await mint_token(async_client, jwt, scope="overlay")
 
-        assert await verify_camera_stream_token(overlay_token) == ALL_PRINTERS  # admin-owned: every printer (#1727)
+        access = await camera_stream_access(overlay_token)
+        assert access is not None and access[0] == ALL_PRINTERS
 
     async def test_overlay_gate_rejects_camera_stream_and_camwall(self, async_client: AsyncClient):
         from backend.app.core.auth import verify_overlay_token

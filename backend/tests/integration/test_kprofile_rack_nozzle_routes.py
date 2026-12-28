@@ -11,7 +11,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 
+from backend.app.models.spool import Spool
+from backend.app.models.spool_assignment import SpoolAssignment
+from backend.app.models.spool_k_profile import SpoolKProfile
 from backend.app.services.bambu_mqtt import KProfile
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
@@ -56,8 +60,6 @@ async def _call(async_client: AsyncClient, printer_factory, client, method="post
     ):
         pm.get_client.return_value = client
         url = f"/api/v1/printers/{printer.id}/kprofiles/{path}"
-        if method == "get":
-            return await async_client.get(url)
         return await async_client.request(method.upper(), url, json=body)
 
 
@@ -195,9 +197,6 @@ def _h3c_state(tray_id: int):
 async def _reapply(db_session, printer_factory, tray_id: int, rows):
     """The K profile re-selected for the spool in AMS 3H ``tray_id``, given its stored ``rows``."""
     from backend.app.api.routes.printers import _apply_pa_after_refresh
-    from backend.app.models.spool import Spool
-    from backend.app.models.spool_assignment import SpoolAssignment
-    from backend.app.models.spool_k_profile import SpoolKProfile
 
     printer = await printer_factory(model="H3C")
     spool = Spool(material="PETG", color_name="Black", rgba="000000FF")
@@ -261,11 +260,6 @@ async def test_configuring_a_slot_files_the_spools_row_under_that_slots_nozzle_a
     async_client, db_session, printer_factory
 ):
     """A row first saved for a Standard nozzle, re-chosen on the TPU hotend's slot, says so."""
-    from sqlalchemy import select
-
-    from backend.app.models.spool import Spool
-    from backend.app.models.spool_assignment import SpoolAssignment
-    from backend.app.models.spool_k_profile import SpoolKProfile
 
     printer = await printer_factory(model="H3C")
     spool = Spool(material="TPU", color_name="Black", rgba="000000FF")
@@ -317,11 +311,6 @@ async def test_configuring_a_slot_files_the_spools_row_under_that_slots_nozzle_a
 
 async def test_no_k_profile_on_a_rack_slot_keeps_another_hotends_row(async_client, db_session, printer_factory):
     """Configure Slot's "No K profile" (#3857) on slot 1 clears hotend 1's row, not hotend 3's."""
-    from sqlalchemy import select
-
-    from backend.app.models.spool import Spool
-    from backend.app.models.spool_assignment import SpoolAssignment
-    from backend.app.models.spool_k_profile import SpoolKProfile
 
     printer = await printer_factory(model="H3C")
     spool = Spool(material="PETG", color_name="Black", rgba="000000FF")
@@ -371,11 +360,6 @@ async def test_no_k_profile_on_a_rack_slot_keeps_another_hotends_row(async_clien
 
 async def test_configuring_a_slot_without_a_rack_stores_the_row_as_before(async_client, db_session, printer_factory):
     """An H2D slot: no rack nozzle on the row, and the flow it was stored with is left alone."""
-    from sqlalchemy import select
-
-    from backend.app.models.spool import Spool
-    from backend.app.models.spool_assignment import SpoolAssignment
-    from backend.app.models.spool_k_profile import SpoolKProfile
 
     printer = await printer_factory(model="H2D")
     spool = Spool(material="PLA", color_name="Red", rgba="FF0000FF")

@@ -1,18 +1,5 @@
 # Auto-apply area:* label from the "Area" dropdown in bug_report.yml.
-#
-# The bug-report issue form renders dropdown values into the issue body as a
-# section like:
-#
-#   ### Area
-#
-#   Printer connection / setup
-#
-# This workflow parses that section after issue creation/edit and adds the
-# matching area:* label. Frees the maintainer from typing the same label on
-# every new bug.
-#
-# Labels referenced here must already exist in the repo — see the
-# `gh label create` commands in CHANGELOG for [0.2.5b1].
+# Labels must already exist in the repository.
 name: Auto-label Issue Area
 
 on:
@@ -64,9 +51,7 @@ jobs:
             }
             const picked = match[1].trim().toLowerCase();
 
-            // Strip any markdown bold the form might add (rare) and tolerate
-            // a "_No response_" placeholder some renderers insert for required-
-            // but-empty fields (shouldn't happen, the field is required).
+            // Skip blank values and the issue form placeholder.
             if (picked === '_no response_' || picked === '') {
               core.info('Area field empty — skipping.');
               return;

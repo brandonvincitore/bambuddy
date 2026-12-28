@@ -1,7 +1,9 @@
 """Unit tests for OpenTag3D NDEF encoder."""
 
 import struct
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+
+import pytest
 
 from backend.app.services.opentag3d import (
     OPENTAG3D_MIME_TYPE,
@@ -40,22 +42,19 @@ def _first_ndef_message(data: bytes) -> bytes | None:
     return None
 
 
-def _make_spool(**kwargs):
-    """Create a mock Spool with default values."""
-    defaults = {
-        "material": "PLA",
-        "subtype": "Matte",
-        "brand": "Polymaker",
-        "color_name": "Jade White",
-        "rgba": "00AE42FF",
-        "label_weight": 1000,
-        "nozzle_temp_min": 220,
-    }
-    defaults.update(kwargs)
-    spool = MagicMock()
-    for k, v in defaults.items():
-        setattr(spool, k, v)
-    return spool
+SPOOL_FIELDS = {
+    "material": "PLA",
+    "subtype": "Matte",
+    "brand": "Polymaker",
+    "color_name": "Jade White",
+    "rgba": "00AE42FF",
+    "label_weight": 1000,
+    "nozzle_temp_min": 220,
+}
+
+
+def _make_spool(**overrides):
+    return SimpleNamespace(**(SPOOL_FIELDS | overrides))
 
 
 class TestBuildPayload:
@@ -170,12 +169,6 @@ class TestEncodeOpentag3d:
         # TLV(2) + header(3) + type(21) + payload(102) + terminator(1) = 129
         assert len(data) == 129
 
-    def test_fits_ntag213(self):
-        """NTAG213 has 36 writable pages (144 bytes). Our data must fit."""
-        data = encode_opentag3d(_make_spool())
-        ntag213_capacity = 36 * 4  # 144 bytes
-        assert len(data) <= ntag213_capacity
-
 
 # ---------------------------------------------------------------------------
 # _build_payload_from_dict / encode_opentag3d_from_mapped
@@ -228,60 +221,21 @@ class TestBuildPayloadFromDict:
         weight = struct.unpack_from(">H", payload, 0x5E)[0]
         assert weight == 0
 
-    def test_label_weight_overflow_clamped_to_65535(self):
-        """label_weight > 65535 must not raise struct.error (uint16 overflow)."""
-        payload = _build_payload_from_dict({**MINIMAL_MAPPED, "label_weight": 70000})
-        weight = struct.unpack_from(">H", payload, 0x5E)[0]
-        assert weight == 65535
+    @pytest.mark.parametrize(("value", "expected"), [(70000, 65535), (-1, 0), (65535, 65535)])
+    def test_label_weight_clamps_to_uint16(self, value, expected):
+        payload = _build_payload_from_dict({**MINIMAL_MAPPED, "label_weight": value})
+        assert struct.unpack_from(">H", payload, 0x5E)[0] == expected
 
-    def test_label_weight_negative_clamped_to_zero(self):
-        """Negative label_weight must be clamped to 0, not raise struct.error."""
-        payload = _build_payload_from_dict({**MINIMAL_MAPPED, "label_weight": -1})
-        weight = struct.unpack_from(">H", payload, 0x5E)[0]
-        assert weight == 0
-
-    def test_label_weight_at_uint16_max_accepted(self):
-        payload = _build_payload_from_dict({**MINIMAL_MAPPED, "label_weight": 65535})
-        weight = struct.unpack_from(">H", payload, 0x5E)[0]
-        assert weight == 65535
-
-    def test_nozzle_temp_float_does_not_crash(self):
-        """nozzle_temp_min as float (e.g. 220.5) must not raise TypeError."""
-        payload = _build_payload_from_dict({**MINIMAL_MAPPED, "nozzle_temp_min": 220.5})
-        assert payload[0x60] == 44  # int(220.5 // 5) = 44
-
-    def test_nozzle_temp_overflow_clamped_to_255(self):
-        """nozzle_temp_min causing byte > 255 must be clamped, not raise ValueError."""
-        payload = _build_payload_from_dict({**MINIMAL_MAPPED, "nozzle_temp_min": 1280})
-        assert payload[0x60] == 255  # 1280 // 5 = 256 → clamped to 255
-
-    def test_nozzle_temp_negative_clamped_to_zero(self):
-        payload = _build_payload_from_dict({**MINIMAL_MAPPED, "nozzle_temp_min": -50})
-        assert payload[0x60] == 0
+    @pytest.mark.parametrize(("value", "expected"), [(220.5, 44), (1280, 255), (-50, 0)])
+    def test_nozzle_temp_encodes_as_a_byte(self, value, expected):
+        payload = _build_payload_from_dict({**MINIMAL_MAPPED, "nozzle_temp_min": value})
+        assert payload[0x60] == expected
 
     def test_matches_orm_path_for_same_data(self):
         """_build_payload_from_dict must produce identical bytes to _build_payload."""
-        spool = _make_spool(
-            material="PLA",
-            subtype="Matte",
-            brand="Polymaker",
-            color_name="Jade White",
-            rgba="00AE42FF",
-            label_weight=1000,
-            nozzle_temp_min=220,
-        )
+        spool = _make_spool()
         orm_payload = _build_payload(spool)
-        dict_payload = _build_payload_from_dict(
-            {
-                "material": "PLA",
-                "subtype": "Matte",
-                "brand": "Polymaker",
-                "color_name": "Jade White",
-                "rgba": "00AE42FF",
-                "label_weight": 1000,
-                "nozzle_temp_min": 220,
-            }
-        )
+        dict_payload = _build_payload_from_dict(SPOOL_FIELDS)
         assert orm_payload == dict_payload
 
 
@@ -302,33 +256,11 @@ class TestEncodeOpentag3dFromMapped:
         data = encode_opentag3d_from_mapped(MINIMAL_MAPPED)
         assert b"application/opentag3d" in data
 
-    def test_fits_ntag213(self):
-        data = encode_opentag3d_from_mapped(MINIMAL_MAPPED)
-        assert len(data) <= 36 * 4  # 144 bytes
-
     def test_identical_output_to_orm_path(self):
         """encode_opentag3d_from_mapped must produce the same bytes as encode_opentag3d."""
-        spool = _make_spool(
-            material="PLA",
-            subtype="Matte",
-            brand="Polymaker",
-            color_name="Jade White",
-            rgba="00AE42FF",
-            label_weight=1000,
-            nozzle_temp_min=220,
-        )
+        spool = _make_spool()
         orm_bytes = encode_opentag3d(spool)
-        mapped_bytes = encode_opentag3d_from_mapped(
-            {
-                "material": "PLA",
-                "subtype": "Matte",
-                "brand": "Polymaker",
-                "color_name": "Jade White",
-                "rgba": "00AE42FF",
-                "label_weight": 1000,
-                "nozzle_temp_min": 220,
-            }
-        )
+        mapped_bytes = encode_opentag3d_from_mapped(SPOOL_FIELDS)
         assert orm_bytes == mapped_bytes
 
     def test_spoolman_mapped_dict_accepted(self):

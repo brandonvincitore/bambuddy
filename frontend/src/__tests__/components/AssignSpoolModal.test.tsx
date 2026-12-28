@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import userEvent from '@testing-library/user-event';
 import { screen, waitFor } from '@testing-library/react';
 import { render } from '../utils';
 import { AssignSpoolModal } from '../../components/AssignSpoolModal';
@@ -103,7 +104,6 @@ describe('AssignSpoolModal', () => {
       expect(screen.getByText(/Polymaker/)).toBeInTheDocument();
     });
 
-    expect(screen.getByText(/Polymaker/)).toBeInTheDocument();
     expect(screen.getByText(/Overture/)).toBeInTheDocument();
     // The previously-excluded BL spool is now visible.
     expect(screen.getByText(/Jade White/)).toBeInTheDocument();
@@ -151,9 +151,6 @@ describe('AssignSpoolModal', () => {
     await waitFor(() => {
       expect(screen.getByText(/Polymaker/)).toBeInTheDocument();
     });
-
-    // Spool 1 (not assigned) should be visible
-    expect(screen.getByText(/Polymaker/)).toBeInTheDocument();
 
     // Spool 3 (assigned to another slot) should NOT be visible
     expect(screen.queryByText(/Overture/)).not.toBeInTheDocument();
@@ -226,16 +223,9 @@ describe('AssignSpoolModal', () => {
 
   it('lists spool with no slicer profile when material matches the tray (#1047)', async () => {
     const spoolWithoutSlicerProfile = {
+      ...manualSpool,
       id: 10,
-      material: 'PLA',
-      subtype: 'Basic',
       brand: 'Devil Design',
-      color_name: 'Red',
-      rgba: 'FF0000FF',
-      label_weight: 1000,
-      weight_used: 0,
-      tag_uid: null,
-      tray_uuid: null,
       slicer_filament_name: null,
       slicer_filament: null,
     };
@@ -262,16 +252,9 @@ describe('AssignSpoolModal', () => {
   it('lists spool with shorter material when tray advertises a qualified variant (#1047)', async () => {
     // Spool.material = "PLA", tray material = "PLA Basic" — partial match in either direction.
     const shortMaterialSpool = {
+      ...manualSpool,
       id: 11,
-      material: 'PLA',
-      subtype: 'Basic',
       brand: 'Devil Design',
-      color_name: 'Red',
-      rgba: 'FF0000FF',
-      label_weight: 1000,
-      weight_used: 0,
-      tag_uid: null,
-      tray_uuid: null,
       slicer_filament_name: null,
       slicer_filament: null,
     };
@@ -296,16 +279,9 @@ describe('AssignSpoolModal', () => {
 
   it('lists spool whose slicer profile has an @printer qualifier that strips to the tray profile (#1047)', async () => {
     const qualifiedProfileSpool = {
+      ...manualSpool,
       id: 12,
-      material: 'PLA',
-      subtype: 'Basic',
       brand: 'Devil Design',
-      color_name: 'Red',
-      rgba: 'FF0000FF',
-      label_weight: 1000,
-      weight_used: 0,
-      tag_uid: null,
-      tray_uuid: null,
       slicer_filament_name: 'Devil Design PLA Basic @Bambu Lab H2D 0.4 nozzle (Custom)',
     };
     // Use a non-matching material to force the filter to rely on the profile path only.
@@ -329,6 +305,21 @@ describe('AssignSpoolModal', () => {
     });
   });
 
+  async function selectAndAssignLocalSpool() {
+    const user = userEvent.setup();
+    vi.mocked(api.getSpools).mockResolvedValue([manualSpool]);
+    render(
+      <AssignSpoolModal
+        {...defaultProps}
+        printerId={7}
+        trayInfo={{ ...defaultProps.trayInfo, material: 'PLA', profile: 'PLA' }}
+      />
+    );
+
+    await user.click(await screen.findByRole('button', { name: /Polymaker/ }));
+    await user.click(screen.getByRole('button', { name: /assign spool/i }));
+  }
+
   it('nudges the printer to republish after successful assignment (#1414)', async () => {
     // The backend's assign-spool path issues an MQTT command, but firmware
     // (esp. A1 mini external slots and any non-RFID assignment) doesn't
@@ -336,28 +327,12 @@ describe('AssignSpoolModal', () => {
     // then sits on stale data until the user hits Force-refresh. Modal
     // calls refreshPrinterStatus to issue a pushall so the printer
     // republishes state, mirroring the Force-refresh button.
-    const { default: userEvent } = await import('@testing-library/user-event');
-    const user = userEvent.setup();
-
     // Tray material matches the spool to skip the mismatch confirm dialog.
-    (api.getSpools as ReturnType<typeof vi.fn>).mockResolvedValue([manualSpool]);
     (api.assignSpool as ReturnType<typeof vi.fn>).mockResolvedValue({
       id: 1, spool_id: 1, printer_id: 7, ams_id: 0, tray_id: 0,
     });
 
-    render(
-      <AssignSpoolModal
-        {...defaultProps}
-        printerId={7}
-        trayInfo={{ type: 'PLA', material: 'PLA', profile: 'PLA', color: 'FF0000', location: 'AMS 1 - Slot 1' }}
-      />
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText(/Polymaker/)).toBeInTheDocument();
-    });
-    await user.click(screen.getByText(/Polymaker/));
-    await user.click(screen.getByRole('button', { name: /assign spool/i }));
+    await selectAndAssignLocalSpool();
 
     await waitFor(() => {
       expect(api.refreshPrinterStatus).toHaveBeenCalledWith(7);
@@ -370,28 +345,12 @@ describe('AssignSpoolModal', () => {
   // that the slot hasn't been configured yet — saying "AMS slot configured"
   // reads as a lie and is what the reporter hit.
   it('shows the pending-insert toast when backend returns pending_config=true (#1680)', async () => {
-    const { default: userEvent } = await import('@testing-library/user-event');
-    const user = userEvent.setup();
-
-    (api.getSpools as ReturnType<typeof vi.fn>).mockResolvedValue([manualSpool]);
     (api.assignSpool as ReturnType<typeof vi.fn>).mockResolvedValue({
       id: 1, spool_id: 1, printer_id: 7, ams_id: 0, tray_id: 0,
       pending_config: true,
     });
 
-    render(
-      <AssignSpoolModal
-        {...defaultProps}
-        printerId={7}
-        trayInfo={{ type: 'PLA', material: 'PLA', profile: 'PLA', color: 'FF0000', location: 'AMS 1 - Slot 1' }}
-      />
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText(/Polymaker/)).toBeInTheDocument();
-    });
-    await user.click(screen.getByText(/Polymaker/));
-    await user.click(screen.getByRole('button', { name: /assign spool/i }));
+    await selectAndAssignLocalSpool();
 
     await waitFor(() => {
       expect(mockShowToast).toHaveBeenCalledWith(
@@ -409,28 +368,12 @@ describe('AssignSpoolModal', () => {
   // #3771: nothing reached an offline printer either, but the spool is in the
   // slot, so "when you insert the spool" would be the wrong thing to say.
   it('says the slot is configured once an offline printer is back (#3771)', async () => {
-    const { default: userEvent } = await import('@testing-library/user-event');
-    const user = userEvent.setup();
-
-    (api.getSpools as ReturnType<typeof vi.fn>).mockResolvedValue([manualSpool]);
     (api.assignSpool as ReturnType<typeof vi.fn>).mockResolvedValue({
       id: 1, spool_id: 1, printer_id: 7, ams_id: 0, tray_id: 0,
       configured: false, pending_config: true, printer_offline: true,
     });
 
-    render(
-      <AssignSpoolModal
-        {...defaultProps}
-        printerId={7}
-        trayInfo={{ type: 'PLA', material: 'PLA', profile: 'PLA', color: 'FF0000', location: 'AMS 1 - Slot 1' }}
-      />
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText(/Polymaker/)).toBeInTheDocument();
-    });
-    await user.click(screen.getByText(/Polymaker/));
-    await user.click(screen.getByRole('button', { name: /assign spool/i }));
+    await selectAndAssignLocalSpool();
 
     await waitFor(() => {
       expect(mockShowToast).toHaveBeenCalledWith(
@@ -446,28 +389,12 @@ describe('AssignSpoolModal', () => {
   // fires. Without this regression test, the #1680 fix could silently
   // overshoot and label every assign as pending.
   it('shows the configured toast when backend returns pending_config=false (#1680)', async () => {
-    const { default: userEvent } = await import('@testing-library/user-event');
-    const user = userEvent.setup();
-
-    (api.getSpools as ReturnType<typeof vi.fn>).mockResolvedValue([manualSpool]);
     (api.assignSpool as ReturnType<typeof vi.fn>).mockResolvedValue({
       id: 1, spool_id: 1, printer_id: 7, ams_id: 0, tray_id: 0,
       pending_config: false,
     });
 
-    render(
-      <AssignSpoolModal
-        {...defaultProps}
-        printerId={7}
-        trayInfo={{ type: 'PLA', material: 'PLA', profile: 'PLA', color: 'FF0000', location: 'AMS 1 - Slot 1' }}
-      />
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText(/Polymaker/)).toBeInTheDocument();
-    });
-    await user.click(screen.getByText(/Polymaker/));
-    await user.click(screen.getByRole('button', { name: /assign spool/i }));
+    await selectAndAssignLocalSpool();
 
     await waitFor(() => {
       expect(mockShowToast).toHaveBeenCalledWith(

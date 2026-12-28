@@ -37,7 +37,6 @@ export function PlateSelector({
   }, [visible, selectedPlates]);
   const firstSelected = plates.find((p) => selectedPlates.has(p.index))?.index;
 
-  // Only show for multi-plate files with multiple plates
   if (!isMultiPlate || plates.length <= 1) {
     return null;
   }

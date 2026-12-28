@@ -15,7 +15,7 @@ file listed for the print whose transfer failed, so an earlier run's 3MF
 (#3307) does not stand in for it either -- the retry fetches the real file.
 """
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -38,8 +38,8 @@ FILE = "side_skull_Medium 7x5.5x2 in.gcode.3mf"
 EXACT = f"/{FILE}"
 
 
-@pytest.fixture(autouse=True)
-def _isolated(tmp_path):
+@contextmanager
+def _isolated_print_state():
     dicts = (
         _expected_prints,
         _expected_print_registered_at,
@@ -50,30 +50,40 @@ def _isolated(tmp_path):
     )
     for d in dicts:
         d.clear()
-    with patch.object(app_settings, "archive_dir", tmp_path / "archive"):
+    try:
         yield
-    for d in dicts:
-        d.clear()
+    finally:
+        for d in dicts:
+            d.clear()
 
 
-def _printer():
-    printer = MagicMock()
-    printer.id = 2
-    printer.auto_archive = True
-    printer.external_camera_enabled = False
-    printer.external_camera_url = None
-    printer.plate_detection_enabled = False
-    printer.name = "A1"
-    printer.model = "A1"
-    printer.ip_address = "192.0.2.20"
-    printer.access_code = "12345678"
-    return printer
+@pytest.fixture
+def _clear_dicts():
+    with _isolated_print_state():
+        yield
 
 
-async def _print_start(*, transfer, listing):
-    """on_print_start for the reporter's A1 print; *transfer* decides each path."""
-    printer = _printer()
+@pytest.fixture(autouse=True)
+def _isolated(tmp_path):
+    with _isolated_print_state(), patch.object(app_settings, "archive_dir", tmp_path / "archive"):
+        yield
 
+
+def _printer(*, printer_id=2, model="A1", ip_address="192.0.2.20"):
+    return MagicMock(
+        id=printer_id,
+        auto_archive=True,
+        external_camera_enabled=False,
+        external_camera_url=None,
+        plate_detection_enabled=False,
+        name=model,
+        model=model,
+        ip_address=ip_address,
+        access_code="12345678",
+    )
+
+
+def _printer_session(printer):
     def execute_router(stmt, *args, **kwargs):
         sql = str(stmt).lower()
         if "from printers" in sql or "from printer " in sql:
@@ -86,13 +96,20 @@ async def _print_start(*, transfer, listing):
             scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[]))),
         )
 
-    added: list = []
     session = AsyncMock()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock()
     session.execute = AsyncMock(side_effect=execute_router)
     session.commit = AsyncMock()
     session.refresh = AsyncMock()
+    return session
+
+
+async def _print_start(*, transfer, listing):
+    """on_print_start for the reporter's A1 print; *transfer* decides each path."""
+    printer = _printer()
+    added: list = []
+    session = _printer_session(printer)
     session.add = MagicMock(side_effect=added.append)
 
     attempts: list[str] = []
@@ -174,7 +191,6 @@ async def _times_out_at_root(remote_path, local_path):
 
 
 class TestNoSecondDownload:
-    @pytest.mark.asyncio
     async def test_the_reported_case_tries_the_file_once(self):
         run = await _print_start(
             transfer=_times_out_at_root,
@@ -182,7 +198,6 @@ class TestNoSecondDownload:
         )
         assert run.attempts.count(EXACT) == 1
 
-    @pytest.mark.asyncio
     async def test_a_transfer_that_errored_is_not_tried_again_either(self):
         async def errors_at_root(remote_path, local_path):
             if remote_path == EXACT:
@@ -192,20 +207,17 @@ class TestNoSecondDownload:
         run = await _print_start(transfer=errors_at_root, listing=_listed(FILE))
         assert run.attempts.count(EXACT) == 1
 
-    @pytest.mark.asyncio
     async def test_and_leaves_it_to_the_retry(self):
         run = await _print_start(transfer=_times_out_at_root, listing=_listed(FILE))
         assert run.fallback is not None
         assert run.fallback.extra_data["no_3mf_reason"] == "ftp_transfer_failed"
         run.retry.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_no_file_that_only_contains_the_name_stands_in(self):
         run = await _print_start(transfer=_times_out_at_root, listing=_listed(f"sort_of_{FILE}", FILE))
         assert f"/sort_of_{FILE}" not in run.attempts
         run.service.archive_print.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_nor_an_earlier_runs_3mf(self):
         """The file is on the card under its own name; #3307's stand-in is
         for a file the printer never names."""
@@ -232,13 +244,11 @@ def _served_on_second_try(path, *, timed_out=()):
 
 
 class TestTheWalkOtherwiseAsBefore:
-    @pytest.mark.asyncio
     async def test_550_everywhere_still_walks_and_downloads(self):
         run = await _print_start(transfer=_served_on_second_try(f"/cache/{FILE}"), listing=_listed(FILE))
         assert run.attempts.count(f"/cache/{FILE}") == 2
         run.service.archive_print.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_only_the_failed_path_is_skipped(self):
         run = await _print_start(
             transfer=_served_on_second_try(f"/cache/{FILE}", timed_out=(EXACT,)), listing=_listed(FILE)

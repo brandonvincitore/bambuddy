@@ -53,7 +53,6 @@ async def _status(async_client: AsyncClient, printer_id: int, item_id: int) -> d
     return next(i for i in overview["maintenance_items"] if i["id"] == item_id)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_every_print_that_ran_counts_since_the_task_was_set_up(async_client, printer_factory, db_session):
     printer = await printer_factory(name="Chute A")
@@ -79,7 +78,6 @@ async def test_every_print_that_ran_counts_since_the_task_was_set_up(async_clien
     assert item["is_due"] is True
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_grams_add_up_the_filament_printed(async_client, printer_factory, db_session):
     printer = await printer_factory(name="Chute G")
@@ -94,7 +92,6 @@ async def test_grams_add_up_the_filament_printed(async_client, printer_factory, 
     assert (item["is_due"], item["is_warning"]) == (False, True)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_marking_it_done_starts_the_count_again(async_client, printer_factory, db_session):
     printer = await printer_factory(name="Chute R")
@@ -111,7 +108,6 @@ async def test_marking_it_done_starts_the_count_again(async_client, printer_fact
     assert (item["count_since_maintenance"], item["count_until_due"], item["is_due"]) == (1, 1, False)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_printer_can_count_a_system_task_in_prints(async_client, printer_factory, db_session):
     printer = await printer_factory(name="Chute O")
@@ -129,7 +125,6 @@ async def test_a_printer_can_count_a_system_task_in_prints(async_client, printer
     assert status["days_until_due"] is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_unknown_interval_type_is_refused(async_client, printer_factory):
     response = await async_client.post(
@@ -139,7 +134,6 @@ async def test_an_unknown_interval_type_is_refused(async_client, printer_factory
     assert response.status_code == 422
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_hours_and_days_tasks_have_no_count(async_client, printer_factory):
     printer = await printer_factory(name="Chute H")
@@ -186,7 +180,6 @@ def test_the_maintenance_check_runs_after_every_print_that_ran():
     assert "skipped" not in MAINTENANCE_CHECK_STATUSES
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_clearing_the_print_log_takes_no_print_back(async_client, printer_factory, db_session):
     """The reason the printer counts: tidying statistics must not make a due task look done."""
@@ -202,14 +195,12 @@ async def test_clearing_the_print_log_takes_no_print_back(async_client, printer_
     assert (item["count_since_maintenance"], item["is_due"]) == (2, True)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_stop_logged_offline_and_its_real_end_count_once(
     async_client, printer_factory, archive_factory, db_session
 ):
     """A stop logged while the printer was offline, then the print's real end: one print,
     with the grams of the real end; and a completion reported again adds nothing."""
-    from backend.app.models.printer import Printer
 
     printer = await printer_factory(name="Chute S")
     started = utcnow_naive() - timedelta(minutes=30)
@@ -237,27 +228,22 @@ async def test_a_stop_logged_offline_and_its_real_end_count_once(
         await db_session.commit()
 
     await db_session.refresh(printer)
-    row = await db_session.get(Printer, printer.id)
-    assert (row.print_count, row.filament_grams_total) == (1, 120.0)
+    assert (printer.print_count, printer.filament_grams_total) == (1, 120.0)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_skipped_job_and_a_running_print_are_not_counted(printer_factory, db_session):
     from backend.app.models.print_log import RUN_OPEN
-    from backend.app.models.printer import Printer
 
     printer = await printer_factory(name="Chute K")
     await write_log_entry(db_session, status="skipped", printer_id=printer.id, completed_at=utcnow_naive())
     await write_log_entry(db_session, status=RUN_OPEN, printer_id=printer.id, started_at=utcnow_naive())
     await db_session.commit()
 
-    row = await db_session.get(Printer, printer.id)
-    await db_session.refresh(row)
-    assert (row.print_count, row.filament_grams_total) == (0, 0.0)
+    await db_session.refresh(printer)
+    assert (printer.print_count, printer.filament_grams_total) == (0, 0.0)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_system_task_set_up_after_prints_counts_from_then(async_client, printer_factory, db_session):
     """The printer had printed before its default tasks were set up: they start at 0."""
@@ -274,7 +260,6 @@ async def test_a_system_task_set_up_after_prints_counts_from_then(async_client, 
     assert (await _status(async_client, printer.id, item["id"]))["count_since_maintenance"] == 0
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_marking_a_filament_task_done_starts_its_grams_again(async_client, printer_factory, db_session):
     printer = await printer_factory(name="Chute F")

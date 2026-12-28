@@ -1,12 +1,3 @@
-/**
- * Tests for the SpoolmanSettings component.
- *
- * Tests the filament tracking mode selector and Spoolman integration UI:
- * - Mode selector (Built-in Inventory vs Spoolman)
- * - Built-in Inventory info panel
- * - Spoolman URL, sync mode, connection status
- * - Weight sync and partial usage toggles
- */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
@@ -14,7 +5,6 @@ import userEvent from '@testing-library/user-event';
 import { render } from '../utils';
 import { SpoolmanSettings } from '../../components/SpoolmanSettings';
 
-// Mock the API client
 vi.mock('../../api/client', () => ({
   api: {
     getSettings: vi.fn().mockResolvedValue({}),
@@ -32,8 +22,15 @@ vi.mock('../../api/client', () => ({
   },
 }));
 
-// Import mocked module
 import { api } from '../../api/client';
+
+const enabledAutoSyncSettings = () => ({
+  spoolman_enabled: 'true',
+  spoolman_url: 'http://localhost:7912',
+  spoolman_sync_mode: 'auto',
+  spoolman_disable_weight_sync: 'false',
+  spoolman_report_partial_usage: 'true',
+});
 
 describe('SpoolmanSettings', () => {
   beforeEach(() => {
@@ -101,7 +98,6 @@ describe('SpoolmanSettings', () => {
       render(<SpoolmanSettings />);
 
       await waitFor(() => {
-        // Built-in Inventory card should have the active border
         const builtInBtn = screen.getByText('Built-in Inventory').closest('button');
         expect(builtInBtn).toHaveClass('border-bambu-green');
       });
@@ -128,20 +124,8 @@ describe('SpoolmanSettings', () => {
 
   describe('spoolman mode', () => {
     beforeEach(() => {
-      vi.mocked(api.getSpoolmanSettings).mockResolvedValue({
-        spoolman_enabled: 'true',
-        spoolman_url: 'http://localhost:7912',
-        spoolman_sync_mode: 'auto',
-        spoolman_disable_weight_sync: 'false',
-        spoolman_report_partial_usage: 'true',
-      });
-      vi.mocked(api.updateSpoolmanSettings).mockResolvedValue({
-        spoolman_enabled: 'true',
-        spoolman_url: 'http://localhost:7912',
-        spoolman_sync_mode: 'auto',
-        spoolman_disable_weight_sync: 'false',
-        spoolman_report_partial_usage: 'true',
-      });
+      vi.mocked(api.getSpoolmanSettings).mockResolvedValue(enabledAutoSyncSettings());
+      vi.mocked(api.updateSpoolmanSettings).mockResolvedValue(enabledAutoSyncSettings());
     });
 
     it('shows Spoolman card as selected', async () => {
@@ -177,28 +161,6 @@ describe('SpoolmanSettings', () => {
       });
     });
 
-    it('shows connection status section', async () => {
-      render(<SpoolmanSettings />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Status:')).toBeInTheDocument();
-      });
-    });
-
-    it('shows Disconnected when not connected', async () => {
-      vi.mocked(api.getSpoolmanStatus).mockResolvedValue({
-        enabled: true,
-        connected: false,
-        url: 'http://localhost:7912',
-      });
-
-      render(<SpoolmanSettings />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Disconnected')).toBeInTheDocument();
-      });
-    });
-
     it('shows Connected and offers nothing to press when connected', async () => {
       // Spoolman is a stateless HTTP API with no session to close, so there is
       // nothing for a Disconnect button to disconnect: it dropped this
@@ -215,9 +177,11 @@ describe('SpoolmanSettings', () => {
 
       await waitFor(() => {
         expect(screen.getByText('Connected')).toBeInTheDocument();
+        expect(screen.getByText('Status:')).toBeInTheDocument();
       });
       expect(screen.queryByText('Disconnect')).not.toBeInTheDocument();
       expect(screen.queryByText('Connect')).not.toBeInTheDocument();
+      expect(screen.getByText('Sync AMS Data')).toBeInTheDocument();
     });
 
     it('offers Connect as a retry only while Spoolman is unreachable', async () => {
@@ -231,34 +195,15 @@ describe('SpoolmanSettings', () => {
 
       await waitFor(() => {
         expect(screen.getByText('Connect')).toBeInTheDocument();
+        expect(screen.getByText('Disconnected')).toBeInTheDocument();
       });
       expect(screen.queryByText('Disconnect')).not.toBeInTheDocument();
-    });
-
-    it('shows sync section when connected', async () => {
-      vi.mocked(api.getSpoolmanStatus).mockResolvedValue({
-        enabled: true,
-        connected: true,
-        url: 'http://localhost:7912',
-      });
-
-      render(<SpoolmanSettings />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Sync AMS Data')).toBeInTheDocument();
-      });
     });
   });
 
   describe('weight sync toggle', () => {
     it('shows weight sync toggle when Spoolman enabled and sync mode is auto', async () => {
-      vi.mocked(api.getSpoolmanSettings).mockResolvedValue({
-        spoolman_enabled: 'true',
-        spoolman_url: 'http://localhost:7912',
-        spoolman_sync_mode: 'auto',
-        spoolman_disable_weight_sync: 'false',
-        spoolman_report_partial_usage: 'true',
-      });
+      vi.mocked(api.getSpoolmanSettings).mockResolvedValue(enabledAutoSyncSettings());
 
       render(<SpoolmanSettings />);
 
@@ -304,13 +249,7 @@ describe('SpoolmanSettings', () => {
     });
 
     it('does not show partial usage toggle when weight sync is enabled', async () => {
-      vi.mocked(api.getSpoolmanSettings).mockResolvedValue({
-        spoolman_enabled: 'true',
-        spoolman_url: 'http://localhost:7912',
-        spoolman_sync_mode: 'auto',
-        spoolman_disable_weight_sync: 'false',
-        spoolman_report_partial_usage: 'true',
-      });
+      vi.mocked(api.getSpoolmanSettings).mockResolvedValue(enabledAutoSyncSettings());
 
       render(<SpoolmanSettings />);
 
@@ -331,10 +270,8 @@ describe('SpoolmanSettings', () => {
         expect(screen.getByText('Built-in Inventory')).toBeInTheDocument();
       });
 
-      // Click Spoolman card
       await user.click(screen.getByText('Spoolman').closest('button')!);
 
-      // Spoolman settings should now be visible
       await waitFor(() => {
         expect(screen.getByPlaceholderText('http://192.168.1.100:7912')).toBeInTheDocument();
       });
@@ -343,13 +280,7 @@ describe('SpoolmanSettings', () => {
 
   describe('Spoolman AMS weight sync button', () => {
     beforeEach(() => {
-      vi.mocked(api.getSpoolmanSettings).mockResolvedValue({
-        spoolman_enabled: 'true',
-        spoolman_url: 'http://localhost:7912',
-        spoolman_sync_mode: 'auto',
-        spoolman_disable_weight_sync: 'false',
-        spoolman_report_partial_usage: 'true',
-      });
+      vi.mocked(api.getSpoolmanSettings).mockResolvedValue(enabledAutoSyncSettings());
       vi.mocked(api.getSpoolmanStatus).mockResolvedValue({
         enabled: true,
         connected: true,
@@ -358,29 +289,11 @@ describe('SpoolmanSettings', () => {
       vi.mocked(api.syncSpoolmanAmsWeights).mockResolvedValue({ synced: 2, skipped: 1 });
     });
 
-    it('shows Spoolman AMS sync button when connected', async () => {
-      render(<SpoolmanSettings />);
-
-      // Text appears in both the label <p> and the button — use getAllByText
-      await waitFor(() => {
-        const elements = screen.getAllByText('Sync Spoolman Weights from AMS');
-        expect(elements.length).toBeGreaterThanOrEqual(1);
-      });
-    });
-
     it('opens confirm modal when Spoolman AMS sync button clicked', async () => {
       const user = userEvent.setup();
       render(<SpoolmanSettings />);
 
-      // Wait for the button section to appear
-      await waitFor(() => {
-        const elements = screen.getAllByText('Sync Spoolman Weights from AMS');
-        expect(elements.length).toBeGreaterThanOrEqual(1);
-      });
-
-      // Find the button by role (not the label <p>) and click it
-      const syncButtons = screen.getAllByRole('button', { name: /Sync Spoolman Weights from AMS/i });
-      await user.click(syncButtons[0]);
+      await user.click(await screen.findByRole('button', { name: /Sync Spoolman Weights from AMS/i }));
 
       await waitFor(() => {
         expect(screen.getByText('Sync Spoolman Spool Weights from AMS')).toBeInTheDocument();
@@ -390,13 +303,7 @@ describe('SpoolmanSettings', () => {
 
   describe('AMS weight sync with a printer printing', () => {
     beforeEach(() => {
-      vi.mocked(api.getSpoolmanSettings).mockResolvedValue({
-        spoolman_enabled: 'true',
-        spoolman_url: 'http://localhost:7912',
-        spoolman_sync_mode: 'auto',
-        spoolman_disable_weight_sync: 'false',
-        spoolman_report_partial_usage: 'true',
-      });
+      vi.mocked(api.getSpoolmanSettings).mockResolvedValue(enabledAutoSyncSettings());
       vi.mocked(api.getSpoolmanStatus).mockResolvedValue({
         enabled: true,
         connected: true,
@@ -437,13 +344,7 @@ describe('SpoolmanSettings', () => {
     };
 
     beforeEach(() => {
-      vi.mocked(api.getSpoolmanSettings).mockResolvedValue({
-        spoolman_enabled: 'true',
-        spoolman_url: 'http://localhost:7912',
-        spoolman_sync_mode: 'auto',
-        spoolman_disable_weight_sync: 'false',
-        spoolman_report_partial_usage: 'true',
-      });
+      vi.mocked(api.getSpoolmanSettings).mockResolvedValue(enabledAutoSyncSettings());
       vi.mocked(api.getSpoolmanStatus).mockResolvedValue({
         enabled: true,
         connected: true,

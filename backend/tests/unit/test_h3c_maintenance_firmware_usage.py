@@ -11,12 +11,14 @@
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from sqlalchemy import select
 
 from backend.app.api.routes.maintenance import (
     DEFAULT_MAINTENANCE_TYPES,
     H3C_MAINTENANCE_TYPES,
     _should_apply_to_printer,
 )
+from backend.app.models.printer import Printer
 from backend.app.services.firmware_check import API_KEY_TO_WIKI_PATH, FirmwareCheckService
 from backend.app.utils.printer_models import get_rod_type, usage_progress
 
@@ -36,7 +38,6 @@ class TestH3CFirmwareSource:
     def test_wiki_path_is_the_one_bambu_publishes(self):
         assert API_KEY_TO_WIKI_PATH["h3c"] == "/en/h3c/manual/firmware-release-history"
 
-    @pytest.mark.asyncio
     async def test_ota_anchors_parse_without_dates(self):
         svc = FirmwareCheckService()
         resp = AsyncMock()
@@ -48,7 +49,6 @@ class TestH3CFirmwareSource:
         assert get.call_args.args[0] == "https://wiki.bambulab.com/en/h3c/manual/firmware-release-history"
         assert versions == [("01.01.03.00", None), ("01.01.02.00", None)]
 
-    @pytest.mark.asyncio
     async def test_dated_anchors_still_win_over_ota_ones(self):
         svc = FirmwareCheckService()
         resp = AsyncMock()
@@ -81,38 +81,37 @@ class TestStoppedPrintProgress:
     def test_non_string_model_is_not_h3c(self):
         assert usage_progress(object(), 30, 0, 100) == 30
 
-    def test_completion_payload_reports_layer_progress_for_h3c(self):
+    @staticmethod
+    def _completion_payload(model, plate):
         from backend.app.services.bambu_mqtt import BambuMQTTClient
 
-        client = BambuMQTTClient(ip_address="192.168.1.100", serial_number="TEST", access_code="1", model="H3C")
+        client = BambuMQTTClient(ip_address="192.168.1.100", serial_number="TEST", access_code="1", model=model)
         done = {}
         client.on_print_start = lambda data: None
         client.on_print_complete = lambda data: done.update(data)
 
         client._process_message(
-            {"print": {"gcode_state": "PREPARE", "gcode_file": "/data/Metadata/plate_2.gcode", "subtask_name": "T"}}
+            {
+                "print": {
+                    "gcode_state": "PREPARE",
+                    "gcode_file": f"/data/Metadata/plate_{plate}.gcode",
+                    "subtask_name": "T",
+                }
+            }
         )
         client._process_message({"print": {"gcode_state": "RUNNING", "mc_percent": 22, "layer_num": 0}})
         client._process_message({"print": {"gcode_state": "FAILED", "mc_percent": 22, "layer_num": 0}})
 
+        return done
+
+    def test_completion_payload_reports_layer_progress_for_h3c(self):
+        done = self._completion_payload("H3C", 2)
         assert done.get("status") in ("failed", "aborted", "cancelled")
         assert done["last_progress"] == 0.0
         assert done["last_layer_num"] == 0
 
     def test_completion_payload_unchanged_for_other_models(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(ip_address="192.168.1.100", serial_number="TEST", access_code="1", model="X1C")
-        done = {}
-        client.on_print_start = lambda data: None
-        client.on_print_complete = lambda data: done.update(data)
-
-        client._process_message(
-            {"print": {"gcode_state": "PREPARE", "gcode_file": "/data/Metadata/plate_1.gcode", "subtask_name": "T"}}
-        )
-        client._process_message({"print": {"gcode_state": "RUNNING", "mc_percent": 22, "layer_num": 0}})
-        client._process_message({"print": {"gcode_state": "FAILED", "mc_percent": 22, "layer_num": 0}})
-
+        done = self._completion_payload("X1C", 1)
         assert done["last_progress"] == 22
 
 
@@ -169,14 +168,11 @@ class TestH3CMaintenance:
 
 
 def _printer(model: str, serial: str):
-    from backend.app.models.printer import Printer
-
     return Printer(name=model, serial_number=serial, ip_address="192.0.2.9", access_code="1", model=model)
 
 
 async def _type_names(db_session) -> tuple[set[str], set[str]]:
     """(names GET /maintenance/types lists, names stored) after it ran."""
-    from sqlalchemy import select
 
     from backend.app.api.routes.maintenance import get_maintenance_types
     from backend.app.models.maintenance import MaintenanceType
@@ -186,7 +182,6 @@ async def _type_names(db_session) -> tuple[set[str], set[str]]:
     return listed, stored
 
 
-@pytest.mark.asyncio
 async def test_without_an_h3c_the_types_are_exactly_the_defaults(db_session):
     db_session.add(_printer("X1C", "SN-X1C-9"))
     await db_session.commit()
@@ -195,7 +190,6 @@ async def test_without_an_h3c_the_types_are_exactly_the_defaults(db_session):
     assert listed == stored == {t["name"] for t in DEFAULT_MAINTENANCE_TYPES}
 
 
-@pytest.mark.asyncio
 async def test_an_h3c_adds_its_own_types(db_session):
     h3c = _printer("N10", "SN-H3C-9")
     db_session.add(h3c)
@@ -213,10 +207,7 @@ async def test_an_h3c_adds_its_own_types(db_session):
     assert stored == expected
 
 
-@pytest.mark.asyncio
 async def test_ensure_default_types_stores_interval_type_and_wiki_url(db_session):
-    from sqlalchemy import select
-
     from backend.app.api.routes.maintenance import ensure_default_types
     from backend.app.models.maintenance import MaintenanceType
 
@@ -234,15 +225,11 @@ async def test_ensure_default_types_stores_interval_type_and_wiki_url(db_session
     assert rows["Clean Build Plate"].wiki_url is None
 
 
-@pytest.mark.asyncio
 async def test_h3c_tasks_count_from_when_the_printer_was_added(db_session):
     from datetime import datetime, timedelta
 
-    from sqlalchemy import select
-
     from backend.app.api.routes.maintenance import _get_printer_maintenance_internal
     from backend.app.models.maintenance import MaintenanceHistory
-    from backend.app.models.printer import Printer
 
     added = datetime.utcnow() - timedelta(days=4)
     printer = Printer(
@@ -262,10 +249,8 @@ async def test_h3c_tasks_count_from_when_the_printer_was_added(db_session):
     assert (await db_session.execute(select(MaintenanceHistory))).scalars().first() is None
 
 
-@pytest.mark.asyncio
 async def test_generic_tasks_keep_never_done_semantics(db_session):
     from backend.app.api.routes.maintenance import _get_printer_maintenance_internal
-    from backend.app.models.printer import Printer
 
     printer = Printer(name="X1C", serial_number="SN-X1C-1", ip_address="192.0.2.2", access_code="1", model="X1C")
     db_session.add(printer)

@@ -80,8 +80,6 @@ beforeEach(() => {
   );
 });
 
-const writes = () => sent.filter((s) => s.method !== 'GET');
-
 async function renderReady() {
   const user = userEvent.setup();
   render(<SmartPlugCard plug={makePlug()} onEdit={() => undefined} />);
@@ -105,8 +103,8 @@ describe('SmartPlugCard wiring', () => {
     expect(dialog).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Turn Off' }));
 
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]).toEqual({ method: 'POST', path: '/api/v1/smart-plugs/42/control', body: { action: 'off' } });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({ method: 'POST', path: '/api/v1/smart-plugs/42/control', body: { action: 'off' } });
   });
 
   it('Power Off: cancelling sends nothing', async () => {
@@ -116,7 +114,7 @@ describe('SmartPlugCard wiring', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
     await waitFor(() => expect(screen.queryByText('Turn Off Smart Plug')).not.toBeInTheDocument());
-    expect(writes()).toEqual([]);
+    expect(sent).toEqual([]);
   });
 
   it('Power On: confirming sends control "on"', async () => {
@@ -124,8 +122,8 @@ describe('SmartPlugCard wiring', () => {
     await user.click(screen.getByRole('button', { name: 'On' }));
     await user.click(await screen.findByRole('button', { name: 'Turn On' }));
 
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]).toEqual({ method: 'POST', path: '/api/v1/smart-plugs/42/control', body: { action: 'on' } });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({ method: 'POST', path: '/api/v1/smart-plugs/42/control', body: { action: 'on' } });
   });
 
   it('Delete: confirming sends DELETE for this plug', async () => {
@@ -137,8 +135,8 @@ describe('SmartPlugCard wiring', () => {
     await screen.findByText('Delete Smart Plug');
     await user.click(screen.getByRole('button', { name: 'Delete' }));
 
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/smart-plugs/42' });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/smart-plugs/42' });
   });
 
   it('Delete: cancelling sends nothing', async () => {
@@ -150,7 +148,7 @@ describe('SmartPlugCard wiring', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
     await waitFor(() => expect(screen.queryByText('Delete Smart Plug')).not.toBeInTheDocument());
-    expect(writes()).toEqual([]);
+    expect(sent).toEqual([]);
   });
 
   it.each([
@@ -163,9 +161,9 @@ describe('SmartPlugCard wiring', () => {
     await screen.findByText(label);
     await user.click(toggleFor(label));
 
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]).toMatchObject({ method: 'PATCH', path: '/api/v1/smart-plugs/42' });
-    expect(writes()[0].body).toEqual(expected);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ method: 'PATCH', path: '/api/v1/smart-plugs/42' });
+    expect(sent[0].body).toEqual(expected);
   });
 });
 
@@ -202,9 +200,9 @@ describe('SmartPlugCard temperature auto-off source (#3464)', () => {
     const user = await renderTempMode();
     await user.click(screen.getByRole('button', { name: 'Bed' }));
 
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]).toMatchObject({ method: 'PATCH', path: '/api/v1/smart-plugs/42' });
-    expect(writes()[0].body).toEqual({ off_temp_source: 'bed' });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ method: 'PATCH', path: '/api/v1/smart-plugs/42' });
+    expect(sent[0].body).toEqual({ off_temp_source: 'bed' });
   });
 
   it('the bed threshold PATCHes off_bed_temp_threshold', async () => {
@@ -213,7 +211,7 @@ describe('SmartPlugCard temperature auto-off source (#3464)', () => {
     await user.clear(input);
     await user.type(input, '40');
 
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0].body).toEqual({ off_bed_temp_threshold: 40 });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].body).toEqual({ off_bed_temp_threshold: 40 });
   });
 });

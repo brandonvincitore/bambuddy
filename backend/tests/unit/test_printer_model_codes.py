@@ -28,6 +28,7 @@ CODES = [
     ("N7", "P2S"),
     ("N6", "X2D"),
     ("O1D", "H2D"),
+    # Previously swapped. Serial prefix 039 is the A1 and 030 is the Mini.
     ("N2S", "A1"),
     ("N1", "A1 Mini"),
 ]

@@ -222,6 +222,12 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
     }
   }, [urlInput, resolved, resolvedForUrl]);
 
+  // Keep each profile's follow-up actions available after later imports.
+  const trackProfileImport = (data: MakerworldImportResponse) => {
+    const profileId = data.profile_id;
+    if (profileId) setImportsByProfile((prev) => ({ ...prev, [profileId]: data }));
+  };
+
   const importMutation = useMutation({
     mutationFn: ({ instanceId, profileId }: { instanceId: number; profileId: number | null }) =>
       api.importMakerworldInstance(resolved?.model_id ?? 0, instanceId, profileId, selectedFolderId),
@@ -230,11 +236,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
       // Backend auto-creates a "MakerWorld" folder on first import; refresh
       // the folder tree so users see it without having to reload the page.
       queryClient.invalidateQueries({ queryKey: ['library-folders'] });
-      // Track by profile_id so each plate's row can render its own inline
-      // follow-up buttons even after multiple imports in the same session.
-      if (data.profile_id) {
-        setImportsByProfile((prev) => ({ ...prev, [data.profile_id!]: data }));
-      }
+      trackProfileImport(data);
       showToast(
         data.was_existing ? t('makerworld.alreadyInLibrary') : t('makerworld.importSuccess', { filename: data.filename }),
         'success',
@@ -243,9 +245,6 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
     onError: (err: Error) => showToast(err.message || t('makerworld.errors.downloadFailed'), 'error'),
   });
 
-  // "Print Now" is a two-step mutation: import to library, then open the
-  // existing PrintModal. We chain manually rather than composing mutations
-  // so the modal gets the library_file_id the moment it lands.
   // Per-plate delete: removes a previously-imported plate from the library
   // (file + DB row). Used by the inline trash-icon button on imported plates
   // so users can quickly undo an accidental import without navigating to
@@ -283,9 +282,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
       queryClient.invalidateQueries({ queryKey: ['library-files'] });
       queryClient.invalidateQueries({ queryKey: ['library-folders'] });
       queryClient.invalidateQueries({ queryKey: ['makerworld-recent-imports'] });
-      if (data.profile_id) {
-        setImportsByProfile((prev) => ({ ...prev, [data.profile_id!]: data }));
-      }
+      trackProfileImport(data);
       // After import, branch on the user's slicer-API preference: API mode
       // opens the in-app SliceModal; URI mode hands the file off to the
       // local slicer GUI (the historical behavior).

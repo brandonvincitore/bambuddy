@@ -50,15 +50,11 @@ _DELETE = RequirePermissionIfAuthEnabled(Permission.SMART_PLUGS_DELETE)
 # hygrometer on the same location, and it could not carry the category's
 # thresholds anyway — the schema rejects alert_above/alert_below for
 # kind="binary".
-_CATEGORY_BY_DEVICE_CLASS = {
-    "temperature": "temperature",
-    "humidity": "humidity",
-    "battery": "battery",
-}
+_CATEGORY_DEVICE_CLASSES = frozenset({"temperature", "humidity", "battery"})
 
 
 def _category_for(device_class: str | None) -> str | None:
-    return _CATEGORY_BY_DEVICE_CLASS.get(device_class) if device_class else None
+    return device_class if device_class in _CATEGORY_DEVICE_CLASSES else None
 
 
 async def _reject_duplicate_category(

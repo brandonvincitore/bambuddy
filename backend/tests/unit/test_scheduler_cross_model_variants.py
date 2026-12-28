@@ -332,7 +332,6 @@ def _finder_for(available: dict[str, int]):
     return AsyncMock(side_effect=_find)
 
 
-@pytest.mark.asyncio
 async def test_first_matching_variant_wins_and_is_folded_onto_the_row(queue_db):
     """The H2C is free, the H2S is not — the item runs the H2C slice, and every
     downstream consumer sees a plain single-file item pointing at it."""
@@ -371,7 +370,6 @@ async def test_first_matching_variant_wins_and_is_folded_onto_the_row(queue_db):
         assert item.library_file_id == chosen.library_file_id
 
 
-@pytest.mark.asyncio
 async def test_priority_order_decides_when_both_are_free(queue_db):
     """Both printers idle in the same pass: the user's first choice runs, so the
     outcome is reproducible rather than whichever match came back first."""
@@ -385,7 +383,6 @@ async def test_priority_order_decides_when_both_are_free(queue_db):
     assert item.target_model == "H2S"
 
 
-@pytest.mark.asyncio
 async def test_cross_model_gate_is_applied_per_candidate(queue_db):
     """A variant whose file disagrees with its own model is skipped, and the
     other one still runs — the gate must not condemn the whole item."""
@@ -407,7 +404,6 @@ async def test_cross_model_gate_is_applied_per_candidate(queue_db):
     assert item.target_model == "H2C"
 
 
-@pytest.mark.asyncio
 async def test_no_match_reports_every_model_it_tried(queue_db):
     """Nothing is free: the user must be able to tell which machines were
     considered, not just that "a printer" was unavailable."""
@@ -427,7 +423,6 @@ async def test_no_match_reports_every_model_it_tried(queue_db):
     assert waiting.await_args.kwargs["job_name"] == "job_H2S"
 
 
-@pytest.mark.asyncio
 async def test_item_with_no_files_left_is_held_with_an_actionable_reason(queue_db):
     """Deleting a library file takes its variant with it. An item stripped of
     every candidate used to sail into dispatch and die there on "No archive_id
@@ -448,7 +443,6 @@ async def test_item_with_no_files_left_is_held_with_an_actionable_reason(queue_d
     assert "has been deleted" in item.waiting_reason
 
 
-@pytest.mark.asyncio
 async def test_plain_model_based_item_is_untouched(queue_db):
     """Regression guard: an item with no variants takes exactly the path it took
     before variants existed."""
@@ -483,7 +477,6 @@ async def test_plain_model_based_item_is_untouched(queue_db):
     assert item.plate_id == 2, "nothing overwrote the item's own settings"
 
 
-@pytest.mark.asyncio
 async def test_failed_candidate_steps_aside_for_the_alternative(queue_db):
     """The H2S burned an attempt on the last lap. Both are free now — the H2C
     goes first, which is the entire point of queueing an alternative."""
@@ -503,7 +496,6 @@ async def test_failed_candidate_steps_aside_for_the_alternative(queue_db):
     assert item.target_model == "H2C"
 
 
-@pytest.mark.asyncio
 async def test_printer_checks_read_the_candidates_own_file(queue_db):
     """The low-filament (#3137) and matcher (#3280) checks a printer must pass
     read the file off the row, so each must see the variant being tried."""
@@ -543,7 +535,6 @@ async def test_printer_checks_read_the_candidates_own_file(queue_db):
     assert seen["short"] == files[1:]
 
 
-@pytest.mark.asyncio
 async def test_tried_flagged_candidate_does_not_leak_clears_plate_to_the_winner(queue_db):
     """A flagged A1-style candidate is only tried (its checks resolve it onto the row)
     and the unflagged alternative wins: the dispatched item must read clears_plate False (#3576)."""

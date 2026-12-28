@@ -10,6 +10,7 @@ Handles:
 import io
 import json
 import logging
+import re
 import zipfile
 from datetime import datetime, timedelta, timezone
 
@@ -35,7 +36,6 @@ async def get_cached_base_profile(name: str, db: AsyncSession) -> dict | None:
     if not profile:
         return None
 
-    # Check TTL
     cutoff = datetime.now(timezone.utc) - timedelta(days=CACHE_TTL_DAYS)
     fetched = profile.fetched_at
     if fetched.tzinfo is None:
@@ -51,12 +51,10 @@ async def get_cached_base_profile(name: str, db: AsyncSession) -> dict | None:
 
 async def fetch_and_cache_base_profile(name: str, profile_type: str, db: AsyncSession) -> dict | None:
     """Fetch a base profile from OrcaSlicer GitHub and cache it."""
-    # Check cache first
     cached = await get_cached_base_profile(name, db)
     if cached is not None:
         return cached
 
-    # Map profile_type to GitHub subdirectory
     type_dirs = {
         "filament": "filament",
         "machine": "machine",
@@ -65,7 +63,6 @@ async def fetch_and_cache_base_profile(name: str, profile_type: str, db: AsyncSe
     }
     subdir = type_dirs.get(profile_type, "filament")
 
-    # Try fetching from GitHub
     urls_to_try = [
         f"{ORCA_BASE_URL}/{subdir}/{name}.json",
     ]
@@ -88,7 +85,6 @@ async def fetch_and_cache_base_profile(name: str, profile_type: str, db: AsyncSe
         logger.warning("Could not fetch base profile '%s' from GitHub", name)
         return None
 
-    # Cache in DB
     setting_json = json.dumps(data)
     result = await db.execute(select(OrcaBaseProfile).where(OrcaBaseProfile.name == name))
     existing = result.scalar_one_or_none()
@@ -130,16 +126,13 @@ async def resolve_preset(preset_data: dict, profile_type: str, db: AsyncSession,
     if not inherits:
         return preset_data
 
-    # Fetch the base profile
     base = await fetch_and_cache_base_profile(inherits, profile_type, db)
     if base is None:
         logger.warning("Cannot resolve inherits='%s' — base profile not found", inherits)
         return preset_data
 
-    # Recursively resolve the base first
     resolved_base = await resolve_preset(base, profile_type, db, depth + 1)
 
-    # Shallow merge: start with base, override with child
     merged = {**resolved_base, **preset_data}
     return merged
 
@@ -148,19 +141,12 @@ def extract_core_fields(data: dict) -> dict:
     """Extract commonly needed fields from a resolved preset for quick access."""
     fields: dict = {}
 
-    # filament_type — often a single-element array like ["PLA"]
-    ft = data.get("filament_type")
-    if isinstance(ft, list) and ft:
-        fields["filament_type"] = str(ft[0])
-    elif isinstance(ft, str):
-        fields["filament_type"] = ft
-
-    # filament_vendor
-    fv = data.get("filament_vendor")
-    if isinstance(fv, list) and fv:
-        fields["filament_vendor"] = str(fv[0])
-    elif isinstance(fv, str):
-        fields["filament_vendor"] = fv
+    for key in ("filament_type", "filament_vendor"):
+        value = data.get(key)
+        if isinstance(value, list) and value:
+            fields[key] = str(value[0])
+        elif isinstance(value, str):
+            fields[key] = value
 
     # nozzle_temp_min / max — from nozzle_temperature array or range fields
     nozzle_temp = data.get("nozzle_temperature")
@@ -192,26 +178,15 @@ def extract_core_fields(data: dict) -> dict:
     if pa is not None:
         fields["pressure_advance"] = json.dumps(pa) if isinstance(pa, list) else str(pa)
 
-    # default_filament_colour
     colour = data.get("default_filament_colour")
     if colour is not None:
         fields["default_filament_colour"] = json.dumps(colour) if isinstance(colour, list) else str(colour)
 
-    # filament_cost
-    cost = data.get("filament_cost")
-    if isinstance(cost, list) and cost:
-        fields["filament_cost"] = str(cost[0])
-    elif cost is not None:
-        fields["filament_cost"] = str(cost)
+    for key in ("filament_cost", "filament_density"):
+        value = data.get(key)
+        if value is not None:
+            fields[key] = str(value[0] if isinstance(value, list) and value else value)
 
-    # filament_density
-    density = data.get("filament_density")
-    if isinstance(density, list) and density:
-        fields["filament_density"] = str(density[0])
-    elif density is not None:
-        fields["filament_density"] = str(density)
-
-    # compatible_printers
     compat = data.get("compatible_printers")
     if isinstance(compat, list):
         fields["compatible_printers"] = json.dumps(compat)
@@ -245,8 +220,6 @@ def _parse_material_from_name(name: str) -> str | None:
     Handles 'X Support for Y' patterns where the filament type is Y, not X.
     e.g. 'PLA Support for PETG PETG Basic @Bambu Lab H2D' -> 'PETG'.
     """
-    import re
-
     upper = name.upper()
 
     # Handle "X Support for Y" pattern: the filament type is Y, not X.
@@ -265,9 +238,6 @@ def _parse_material_from_name(name: str) -> str | None:
 
 def _parse_vendor_from_name(name: str) -> str | None:
     """Extract vendor from preset name, e.g. 'Overture PLA Matte @BBL X1C' -> 'Overture'."""
-    import re
-
-    # Strip @printer suffix
     clean = re.sub(r"@.+$", "", name).strip()
     upper = clean.upper()
     for mat in MATERIAL_TYPES:
@@ -279,31 +249,30 @@ def _parse_vendor_from_name(name: str) -> str | None:
     return None
 
 
+_PROFILE_TYPE_ALIASES = {
+    "filament": "filament",
+    "machine": "printer",
+    "printer": "printer",
+    "process": "process",
+    "print": "process",
+}
+
+
 def _type_from_path(zip_entry: str) -> str | None:
     """Infer profile type from the ZIP directory path."""
     parts = zip_entry.lower().replace("\\", "/").split("/")
     for part in parts:
-        if part in ("filament",):
-            return "filament"
-        if part in ("machine", "printer"):
-            return "printer"
-        if part in ("process", "print"):
-            return "process"
+        if part in _PROFILE_TYPE_ALIASES:
+            return _PROFILE_TYPE_ALIASES[part]
     return None
 
 
 def _guess_profile_type(data: dict, path_hint: str | None = None) -> str:
     """Determine the profile type from JSON data and optional ZIP path hint."""
-    import re
-
     # 1. Explicit "type" field set by OrcaSlicer
     explicit = data.get("type", "").lower()
-    if explicit in ("filament",):
-        return "filament"
-    if explicit in ("machine", "printer"):
-        return "printer"
-    if explicit in ("process", "print"):
-        return "process"
+    if explicit in _PROFILE_TYPE_ALIASES:
+        return _PROFILE_TYPE_ALIASES[explicit]
 
     # 2. ZIP directory path hint (e.g. "filament/MyPreset.json")
     if path_hint:
@@ -361,11 +330,9 @@ async def import_orca_file(filename: str, content: bytes, db: AsyncSession) -> d
     skipped = 0
     errors: list[str] = []
 
-    # Determine file type
     lower_name = filename.lower()
 
     if lower_name.endswith(".json"):
-        # Single JSON preset
         try:
             data = json.loads(content)
             result = await _import_single_preset(data, db, path_hint=filename)
@@ -378,7 +345,6 @@ async def import_orca_file(filename: str, content: bytes, db: AsyncSession) -> d
         except json.JSONDecodeError as e:
             errors.append(f"Invalid JSON: {e}")
     elif lower_name.endswith((".orca_filament", ".zip", ".bbscfg", ".bbsflmt")):
-        # ZIP archive — extract and parse each JSON
         try:
             with zipfile.ZipFile(io.BytesIO(content)) as zf:
                 for entry in zf.namelist():
@@ -416,7 +382,6 @@ async def _import_single_preset(data: dict, db: AsyncSession, path_hint: str | N
     if not name:
         return "Preset has no name"
 
-    # Check for duplicate by name
     result = await db.execute(select(LocalPreset).where(LocalPreset.name == name))
     if result.scalar_one_or_none():
         return "skipped"
@@ -424,14 +389,12 @@ async def _import_single_preset(data: dict, db: AsyncSession, path_hint: str | N
     profile_type = _guess_profile_type(data, path_hint)
     inherits_value = data.get("inherits")
 
-    # Resolve inheritance
     try:
         resolved = await resolve_preset(data, profile_type, db)
     except Exception as e:
         logger.warning("Failed to resolve inheritance for '%s': %s", name, e)
         resolved = data
 
-    # Extract core fields
     core = extract_core_fields(resolved)
 
     # Fallback: parse material/vendor from preset name if not found in data

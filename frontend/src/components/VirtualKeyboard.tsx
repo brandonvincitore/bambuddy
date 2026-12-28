@@ -39,7 +39,6 @@ export function VirtualKeyboard({ onVisibilityChange }: { onVisibilityChange?: (
   const keyboardRef = useRef<ReturnType<typeof Keyboard> | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Notify parent when keyboard visibility changes
   useEffect(() => {
     onVisibilityChange?.(visible);
   }, [visible, onVisibilityChange]);
@@ -61,7 +60,6 @@ export function VirtualKeyboard({ onVisibilityChange }: { onVisibilityChange?: (
     setVisible(true);
     setLayoutName('default');
 
-    // Sync keyboard display with current value
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (keyboardRef.current as any)?.setInput?.(activeInput.current.value);
 
@@ -139,9 +137,7 @@ export function VirtualKeyboard({ onVisibilityChange }: { onVisibilityChange?: (
       }
     }
 
-    // Keep focus on the input
     input.focus();
-    // Sync keyboard internal state
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (keyboardRef.current as any)?.setInput?.(input.value);
   }, [layoutName, dismiss]);

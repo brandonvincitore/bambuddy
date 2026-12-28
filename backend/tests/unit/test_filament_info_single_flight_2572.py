@@ -41,7 +41,6 @@ def _clear_state():
     cloud_mod._filament_inflight.clear()
 
 
-@pytest.mark.asyncio
 async def test_concurrent_misses_share_one_cloud_call():
     gate = asyncio.Event()
     cloud = _FakeCloud(gate)
@@ -61,7 +60,6 @@ async def test_concurrent_misses_share_one_cloud_call():
     assert (None, "GFSA00") not in cloud_mod._filament_inflight  # cleaned up
 
 
-@pytest.mark.asyncio
 async def test_cache_hit_skips_cloud_entirely():
     gate = asyncio.Event()
     gate.set()
@@ -74,7 +72,6 @@ async def test_cache_hit_skips_cloud_entirely():
     assert cloud.calls == 0
 
 
-@pytest.mark.asyncio
 async def test_failed_fetch_returns_none_and_leaves_no_inflight():
     gate = asyncio.Event()
     gate.set()

@@ -2,6 +2,7 @@
 
 import json
 import logging
+from dataclasses import dataclass, field
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -11,7 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.app.api.routes._spoolman_helpers import _map_spoolman_spool, spoolman_net_weight
-from backend.app.api.routes.spoolman_inventory import _announce_freed_slots, _clear_stale_tag_links, _live_slot_tray
+from backend.app.api.routes.spoolman_inventory import (
+    _announce_freed_slots,
+    _clear_stale_tag_links,
+    _live_slot_tray,
+    _match_spoolman_k_profiles,
+    _spoolman_k_profile_filament_ids,
+)
 from backend.app.core.auth import (
     RequestPrinterScope,
     RequirePermissionIfAuthEnabled,
@@ -30,6 +37,7 @@ from backend.app.models.user import User
 from backend.app.schemas.spoolman import SlotAmsId, SlotTrayId, check_slot_tray_id
 from backend.app.services import slot_unlink_grace, spool_swaps
 from backend.app.services.ams_slot_presence import spool_present
+from backend.app.services.bambu_mqtt import PrinterState
 from backend.app.services.inventory_mode import spoolman_owns_assignments
 from backend.app.services.printer_manager import PrinterManager, printer_manager
 from backend.app.services.slicer_filament_resolver import resolve_slicer_filament
@@ -43,6 +51,7 @@ from backend.app.services.slot_filament_weight import (
 from backend.app.services.slot_nozzle import resolve_slot_nozzle
 from backend.app.services.spool_filament_preset import resolve_spoolman_preset
 from backend.app.services.spoolman import (
+    SpoolmanClient,
     SpoolmanClientError,
     SpoolmanNotFoundError,
     SpoolmanUnavailableError,
@@ -55,7 +64,6 @@ from backend.app.utils.ams_slot_colors import live_tag_colors, slot_colors
 from backend.app.utils.filament_ids import (
     GENERIC_FILAMENT_IDS,
     filament_id_to_setting_id,
-    normalize_slicer_filament,
 )
 from backend.app.utils.filament_types import nozzle_temp_range, printer_filament_type, support_filament_type
 
@@ -78,7 +86,7 @@ class SkippedSpool(BaseModel):
     """Information about a skipped spool during sync."""
 
     location: str
-    reason: Literal["No RFID tag and no slot assignment"]
+    reason: Literal["No RFID tag and no slot assignment", "Auto-add disabled; add to inventory manually"]
     filament_type: str | None = None
     color: str | None = None
 
@@ -91,6 +99,15 @@ class SyncResult(BaseModel):
     skipped_count: int = 0
     skipped: list[SkippedSpool] = []
     errors: list[str]
+
+
+@dataclass
+class _ManualSyncResult:
+    synced: int = 0
+    skipped: list[SkippedSpool] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    slot_changes: list[tuple[int, int, int, int]] = field(default_factory=list)
+    empty_slots: list[tuple[int, int, int]] = field(default_factory=list)
 
 
 async def get_spoolman_settings(db: AsyncSession) -> dict:
@@ -233,6 +250,36 @@ async def disconnect_spoolman(
     return {"success": True, "message": "Disconnected from Spoolman"}
 
 
+async def _require_ready_spoolman_client(db: AsyncSession) -> SpoolmanClient:
+    sm = await get_spoolman_settings(db)
+    if not sm["enabled"]:
+        raise HTTPException(status_code=400, detail="Spoolman integration is not enabled")
+
+    client = await get_spoolman_client()
+    if not client:
+        url = sm["url"]
+        if not url:
+            raise HTTPException(status_code=400, detail="Spoolman URL is not configured")
+        client = await init_spoolman_client(url)
+
+    if not await client.health_check():
+        raise HTTPException(status_code=503, detail="Spoolman is not reachable")
+    return client
+
+
+def _ams_units(ams_data: object) -> list[object] | None:
+    # H2D can send either a nested AMS list or a single unit. An empty
+    # nested list still takes precedence over the single-unit form.
+    if isinstance(ams_data, list):
+        return ams_data
+    if isinstance(ams_data, dict):
+        if isinstance(ams_data.get("ams"), list):
+            return ams_data["ams"]
+        if "tray" in ams_data:
+            return [{"id": 0, "tray": ams_data.get("tray", [])}]
+    return None
+
+
 def _empty_slot_may_be_unlinked(state, tray_data: dict) -> bool:
     """The automatic pass's guards for a tray that reads empty (#3186): not while
     the printer prints, where a runout reads empty, and not in a slot whose
@@ -262,6 +309,103 @@ async def _refresh_slot_preset(db: AsyncSession, spool: dict, tray, printer_id: 
     )
 
 
+async def _sync_manual_trays(
+    db: AsyncSession,
+    client: SpoolmanClient,
+    printer: Printer,
+    state: PrinterState,
+    ams_units: list[object],
+    *,
+    result: _ManualSyncResult,
+    cached_spools: list[dict],
+    inventory_weights: dict[tuple[int, int, int], float],
+    slot_map: dict[tuple[int, int, int], int],
+    auto_add_unknown_rfid: bool,
+    batch: bool = False,
+) -> None:
+    printer_id = printer.id
+    for ams_unit in ams_units:
+        if not isinstance(ams_unit, dict):
+            if batch:
+                logger.debug("Skipping non-dict AMS unit: %s", type(ams_unit))
+            continue
+
+        ams_id = int(ams_unit.get("id", 0))
+        trays = ams_unit.get("tray", [])
+
+        for tray_data in trays:
+            if not isinstance(tray_data, dict):
+                continue
+
+            tray_id_raw = int(tray_data.get("id", 0))
+            tray = client.parse_ams_tray(ams_id, tray_data)
+            if not tray:
+                if _empty_slot_may_be_unlinked(state, tray_data):
+                    result.empty_slots.append((printer_id, ams_id, tray_id_raw))
+                continue
+
+            spool_tag = (
+                tray.tray_uuid
+                if tray.tray_uuid and tray.tray_uuid != "00000000000000000000000000000000"
+                else tray.tag_uid
+            )
+
+            hint = slot_map.get((printer_id, ams_id, tray.tray_id)) if not spool_tag else None
+
+            try:
+                slot = (printer_id, ams_id, tray.tray_id)
+                inv_remaining = inventory_weights.get(slot)
+                sync_result = await client.sync_ams_tray(
+                    tray,
+                    printer.name,
+                    db,
+                    # Per-print tracking owns weight updates (#1119); manual sync
+                    # only refreshes spool metadata + slot assignments here.
+                    disable_weight_sync=True,
+                    cached_spools=cached_spools,
+                    inventory_remaining=inv_remaining,
+                    spoolman_spool_id_hint=hint,
+                    auto_add_unknown_rfid=auto_add_unknown_rfid,
+                )
+                if sync_result:
+                    result.synced += 1
+                    if sync_result.get("id"):
+                        result.slot_changes.append((*slot, sync_result["id"]))
+                        spool_exists = any(s.get("id") == sync_result["id"] for s in cached_spools)
+                        if not spool_exists:
+                            cached_spools.append(sync_result)
+                            logger.debug("Added newly created spool %s to cache", sync_result["id"])
+                        await _refresh_slot_preset(db, sync_result, tray, printer_id, ams_id)
+                    if not batch:
+                        logger.info(
+                            "Synced %s from %s AMS %s tray %s", tray.tray_sub_brands, printer.name, ams_id, tray.tray_id
+                        )
+                elif spool_tag and auto_add_unknown_rfid:
+                    location = f"{printer.name} AMS" if batch else "AMS"
+                    result.errors.append(f"Spool not found in Spoolman: {location} {ams_id}:{tray.tray_id}")
+                elif spool_tag or not hint:
+                    location = f"{printer.name} AMS" if batch else "AMS"
+                    result.skipped.append(
+                        SkippedSpool(
+                            location=f"{location} {ams_id} T{tray.tray_id}",
+                            reason=(
+                                "Auto-add disabled; add to inventory manually"
+                                if spool_tag
+                                else "No RFID tag and no slot assignment"
+                            ),
+                            filament_type=tray.tray_type or None,
+                            color=tray.tray_color[:6] if tray.tray_color else None,
+                        )
+                    )
+            except Exception as e:
+                if batch:
+                    result.errors.append(f"{printer.name} AMS {ams_id}:{tray.tray_id}: {e}")
+                else:
+                    error_msg = f"Error syncing AMS {ams_id} tray {tray.tray_id}: {e}"
+                    logger.error(error_msg)
+                    result.errors.append(error_msg)
+
+
 @router.post("/sync/{printer_id}", response_model=SyncResult)
 async def sync_printer_ams(
     printer_id: int,
@@ -269,31 +413,14 @@ async def sync_printer_ams(
     _: User | None = RequirePrinterPermissionIfAuthEnabled(Permission.FILAMENTS_UPDATE),
 ):
     """Sync AMS data from a specific printer to Spoolman."""
-    # Check if Spoolman is enabled and connected
     # disable_weight_sync is deprecated (#1119); weight comes from per-print tracking.
-    sm = await get_spoolman_settings(db)
-    enabled, url = sm["enabled"], sm["url"]
-    if not enabled:
-        raise HTTPException(status_code=400, detail="Spoolman integration is not enabled")
+    client = await _require_ready_spoolman_client(db)
 
-    client = await get_spoolman_client()
-    if not client:
-        # Try to connect
-        if url:
-            client = await init_spoolman_client(url)
-        else:
-            raise HTTPException(status_code=400, detail="Spoolman URL is not configured")
-
-    if not await client.health_check():
-        raise HTTPException(status_code=503, detail="Spoolman is not reachable")
-
-    # Get printer info
     result = await db.execute(select(Printer).where(Printer.id == printer_id))
     printer = result.scalar_one_or_none()
     if not printer:
         raise HTTPException(status_code=404, detail="Printer not found")
 
-    # Get current printer state with AMS data
     state = printer_manager.get_status(printer_id)
     if not state:
         raise HTTPException(status_code=404, detail="Printer not connected")
@@ -308,31 +435,16 @@ async def sync_printer_ams(
             detail="No AMS data in printer state. Try triggering a slot re-read on the printer.",
         )
 
-    # Sync each AMS tray to Spoolman
-    synced = 0
-    skipped: list[SkippedSpool] = []
-    errors = []
+    sync = _ManualSyncResult()
 
     from backend.app.api.routes.settings import get_setting
 
     _auto_add_raw = await get_setting(db, "auto_add_unknown_rfid")
     auto_add_unknown_rfid = _auto_add_raw is None or _auto_add_raw.lower() == "true"
 
-    # Handle different AMS data structures
-    # Traditional AMS: list of {"id": N, "tray": [...]} dicts
-    # H2D/newer printers: dict with different structure
-    ams_units = []
-    if isinstance(ams_data, list):
-        ams_units = ams_data
-    elif isinstance(ams_data, dict):
-        # H2D format: check for "ams" key containing list, or "tray" key directly
-        if "ams" in ams_data and isinstance(ams_data["ams"], list):
-            ams_units = ams_data["ams"]
-        elif "tray" in ams_data:
-            # Single AMS unit format - wrap in list
-            ams_units = [{"id": 0, "tray": ams_data.get("tray", [])}]
-        else:
-            logger.info("AMS dict keys for debugging: %s", list(ams_data.keys()))
+    ams_units = _ams_units(ams_data)
+    if ams_units is None and isinstance(ams_data, dict):
+        logger.info("AMS dict keys for debugging: %s", list(ams_data.keys()))
 
     if not ams_units:
         raise HTTPException(
@@ -360,7 +472,7 @@ async def sync_printer_ams(
     # Inert in Spoolman mode, as in the automatic pass (main.on_ams_change): the
     # built-in slot rows are left over from before the switch, and a new Spoolman
     # spool would be seeded with an unrelated weight (SM-C3).
-    inv_weights: dict[tuple[int, int], float] = {}
+    inv_weights: dict[tuple[int, int, int], float] = {}
     if not await spoolman_owns_assignments(db):
         try:
             assign_result = await db.execute(
@@ -372,126 +484,57 @@ async def sync_printer_ams(
                 spool = assignment.spool
                 if spool and spool.label_weight > 0:
                     remaining = max(0.0, spool.label_weight - (spool.weight_used or 0))
-                    inv_weights[(assignment.ams_id, assignment.tray_id)] = remaining
+                    inv_weights[(printer_id, assignment.ams_id, assignment.tray_id)] = remaining
         except Exception as e:
             logger.debug("Could not load inventory weights for printer %s: %s", printer_id, e)
 
     # Load existing Spoolman slot assignments for the no-RFID fallback path
-    spoolman_slot_map: dict[tuple[int, int], int] = {}
+    spoolman_slot_map: dict[tuple[int, int, int], int] = {}
     slot_map_read = False
     try:
         slot_result = await db.execute(
             select(SpoolmanSlotAssignment).where(SpoolmanSlotAssignment.printer_id == printer_id)
         )
         for slot in slot_result.scalars().all():
-            spoolman_slot_map[(slot.ams_id, slot.tray_id)] = slot.spoolman_spool_id
+            spoolman_slot_map[(printer_id, slot.ams_id, slot.tray_id)] = slot.spoolman_spool_id
         slot_map_read = True
     except Exception as e:
         logger.warning("Could not load Spoolman slot assignments for printer %s: %s", printer_id, e)
 
-    slot_changes: list[tuple[int, int, int]] = []  # (ams_id, tray_id, spoolman_spool_id)
-    empty_slots: list[tuple[int, int]] = []  # (ams_id, tray_id) now empty
-
-    for ams_unit in ams_units:
-        if not isinstance(ams_unit, dict):
-            continue
-
-        ams_id = int(ams_unit.get("id", 0))
-        trays = ams_unit.get("tray", [])
-
-        for tray_data in trays:
-            if not isinstance(tray_data, dict):
-                continue
-
-            tray_id_raw = int(tray_data.get("id", 0))
-            tray = client.parse_ams_tray(ams_id, tray_data)
-            if not tray:
-                if _empty_slot_may_be_unlinked(state, tray_data):
-                    empty_slots.append((ams_id, tray_id_raw))
-                continue
-
-            spool_tag = (
-                tray.tray_uuid
-                if tray.tray_uuid and tray.tray_uuid != "00000000000000000000000000000000"
-                else tray.tag_uid
-            )
-
-            hint = spoolman_slot_map.get((ams_id, tray.tray_id)) if not spool_tag else None
-
-            try:
-                inv_remaining = inv_weights.get((ams_id, tray.tray_id))
-                sync_result = await client.sync_ams_tray(
-                    tray,
-                    printer.name,
-                    db,
-                    # Per-print tracking owns weight updates (#1119); manual sync
-                    # only refreshes spool metadata + slot assignments here.
-                    disable_weight_sync=True,
-                    cached_spools=cached_spools,
-                    inventory_remaining=inv_remaining,
-                    spoolman_spool_id_hint=hint,
-                    auto_add_unknown_rfid=auto_add_unknown_rfid,
-                )
-                if sync_result:
-                    synced += 1
-                    if sync_result.get("id"):
-                        slot_changes.append((ams_id, tray.tray_id, sync_result["id"]))
-                        spool_exists = any(s.get("id") == sync_result["id"] for s in cached_spools)
-                        if not spool_exists:
-                            cached_spools.append(sync_result)
-                            logger.debug("Added newly created spool %s to cache", sync_result["id"])
-                        await _refresh_slot_preset(db, sync_result, tray, printer_id, ams_id)
-                    logger.info(
-                        "Synced %s from %s AMS %s tray %s", tray.tray_sub_brands, printer.name, ams_id, tray.tray_id
-                    )
-                elif spool_tag and not auto_add_unknown_rfid:
-                    skipped.append(
-                        SkippedSpool(
-                            location=f"AMS {ams_id} T{tray.tray_id}",
-                            reason="Auto-add disabled; add to inventory manually",
-                            filament_type=tray.tray_type or None,
-                            color=tray.tray_color[:6] if tray.tray_color else None,
-                        )
-                    )
-                elif spool_tag:
-                    errors.append(f"Spool not found in Spoolman: AMS {ams_id}:{tray.tray_id}")
-                elif not hint:
-                    skipped.append(
-                        SkippedSpool(
-                            location=f"AMS {ams_id} T{tray.tray_id}",
-                            reason="No RFID tag and no slot assignment",
-                            filament_type=tray.tray_type or None,
-                            color=tray.tray_color[:6] if tray.tray_color else None,
-                        )
-                    )
-            except Exception as e:
-                error_msg = f"Error syncing AMS {ams_id} tray {tray.tray_id}: {e}"
-                logger.error(error_msg)
-                errors.append(error_msg)
+    await _sync_manual_trays(
+        db,
+        client,
+        printer,
+        state,
+        ams_units,
+        result=sync,
+        cached_spools=cached_spools,
+        inventory_weights=inv_weights,
+        slot_map=spoolman_slot_map,
+        auto_add_unknown_rfid=auto_add_unknown_rfid,
+    )
 
     # Persist slot assignment changes to the local table: only what changed,
     # and only where the slot still holds what was read (SSA-3).
-    if slot_changes or empty_slots:
+    if sync.slot_changes or sync.empty_slots:
         try:
             await write_slot_results(
                 db,
-                {(printer_id, a_id, t_id): spool_id for (a_id, t_id), spool_id in spoolman_slot_map.items()}
-                if slot_map_read
-                else None,
-                [(printer_id, a_id, t_id, spool_id) for a_id, t_id, spool_id in slot_changes],
-                [(printer_id, a_id, t_id) for a_id, t_id in empty_slots],
+                spoolman_slot_map if slot_map_read else None,
+                sync.slot_changes,
+                sync.empty_slots,
             )
         except Exception as e:
             await db.rollback()
             logger.error("Error persisting Spoolman slot assignments for printer %s: %s", printer_id, e)
-            errors.append(f"Failed to persist slot assignments: {type(e).__name__}")
+            sync.errors.append(f"Failed to persist slot assignments: {type(e).__name__}")
 
     return SyncResult(
-        success=len(errors) == 0,
-        synced_count=synced,
-        skipped_count=len(skipped),
-        skipped=skipped,
-        errors=errors,
+        success=len(sync.errors) == 0,
+        synced_count=sync.synced,
+        skipped_count=len(sync.skipped),
+        skipped=sync.skipped,
+        errors=sync.errors,
     )
 
 
@@ -502,30 +545,13 @@ async def sync_all_printers(
     printer_scope: PrinterScope = RequestPrinterScope,
 ):
     """Sync AMS data from all connected printers to Spoolman."""
-    # Check if Spoolman is enabled
     # disable_weight_sync is deprecated (#1119); weight comes from per-print tracking.
-    sm = await get_spoolman_settings(db)
-    enabled, url = sm["enabled"], sm["url"]
-    if not enabled:
-        raise HTTPException(status_code=400, detail="Spoolman integration is not enabled")
+    client = await _require_ready_spoolman_client(db)
 
-    client = await get_spoolman_client()
-    if not client:
-        if url:
-            client = await init_spoolman_client(url)
-        else:
-            raise HTTPException(status_code=400, detail="Spoolman URL is not configured")
-
-    if not await client.health_check():
-        raise HTTPException(status_code=503, detail="Spoolman is not reachable")
-
-    # Get all active printers
     result = await db.execute(select(Printer).where(Printer.is_active.is_(True)))
     printers = [p for p in result.scalars().all() if printer_scope.allows(p.id)]
 
-    total_synced = 0
-    all_skipped: list[SkippedSpool] = []
-    all_errors = []
+    sync = _ManualSyncResult()
 
     from backend.app.api.routes.settings import get_setting
 
@@ -572,10 +598,6 @@ async def sync_all_printers(
     except Exception as e:
         logger.warning("Could not load Spoolman slot assignments: %s", e)
 
-    # Collect slot changes across all printers for a single DB write at the end
-    all_slot_changes: list[tuple[int, int, int, int]] = []  # (printer_id, ams_id, tray_id, spool_id)
-    all_empty_slots: list[tuple[int, int, int]] = []  # (printer_id, ams_id, tray_id)
-
     for printer in printers:
         state = printer_manager.get_status(printer.id)
         if not state or not state.raw_data:
@@ -585,115 +607,46 @@ async def sync_all_printers(
         if not ams_data:
             continue
 
-        # Handle different AMS data structures
-        # Traditional AMS: list of {"id": N, "tray": [...]} dicts
-        # H2D/newer printers: dict with different structure
-        ams_units = []
-        if isinstance(ams_data, list):
-            ams_units = ams_data
-        elif isinstance(ams_data, dict):
-            # H2D format: check for "ams" key containing list, or "tray" key directly
-            if "ams" in ams_data and isinstance(ams_data["ams"], list):
-                ams_units = ams_data["ams"]
-            elif "tray" in ams_data:
-                # Single AMS unit format - wrap in list
-                ams_units = [{"id": 0, "tray": ams_data.get("tray", [])}]
-            else:
-                logger.debug("Printer %s AMS dict keys: %s", printer.name, list(ams_data.keys()))
+        ams_units = _ams_units(ams_data)
+        if ams_units is None and isinstance(ams_data, dict):
+            logger.debug("Printer %s AMS dict keys: %s", printer.name, list(ams_data.keys()))
 
         if not ams_units:
             logger.debug("Printer %s has no AMS units to sync (type: %s)", printer.name, type(ams_data).__name__)
             continue
 
-        for ams_unit in ams_units:
-            if not isinstance(ams_unit, dict):
-                logger.debug("Skipping non-dict AMS unit: %s", type(ams_unit))
-                continue
-
-            ams_id = int(ams_unit.get("id", 0))
-            trays = ams_unit.get("tray", [])
-
-            for tray_data in trays:
-                if not isinstance(tray_data, dict):
-                    continue
-
-                tray_id_raw = int(tray_data.get("id", 0))
-                tray = client.parse_ams_tray(ams_id, tray_data)
-                if not tray:
-                    if _empty_slot_may_be_unlinked(state, tray_data):
-                        all_empty_slots.append((printer.id, ams_id, tray_id_raw))
-                    continue
-
-                spool_tag = (
-                    tray.tray_uuid
-                    if tray.tray_uuid and tray.tray_uuid != "00000000000000000000000000000000"
-                    else tray.tag_uid
-                )
-
-                hint = all_slot_map.get((printer.id, ams_id, tray.tray_id)) if not spool_tag else None
-
-                try:
-                    inv_remaining = inventory_weights.get((printer.id, ams_id, tray.tray_id))
-                    sync_result = await client.sync_ams_tray(
-                        tray,
-                        printer.name,
-                        db,
-                        # Per-print tracking owns weight updates (#1119); manual
-                        # sync-all only refreshes spool metadata + slot assignments.
-                        disable_weight_sync=True,
-                        cached_spools=cached_spools,
-                        inventory_remaining=inv_remaining,
-                        spoolman_spool_id_hint=hint,
-                        auto_add_unknown_rfid=auto_add_unknown_rfid,
-                    )
-                    if sync_result:
-                        total_synced += 1
-                        if sync_result.get("id"):
-                            all_slot_changes.append((printer.id, ams_id, tray.tray_id, sync_result["id"]))
-                            spool_exists = any(s.get("id") == sync_result["id"] for s in cached_spools)
-                            if not spool_exists:
-                                cached_spools.append(sync_result)
-                                logger.debug("Added newly created spool %s to cache", sync_result["id"])
-                            await _refresh_slot_preset(db, sync_result, tray, printer.id, ams_id)
-                    elif spool_tag and not auto_add_unknown_rfid:
-                        all_skipped.append(
-                            SkippedSpool(
-                                location=f"{printer.name} AMS {ams_id} T{tray.tray_id}",
-                                reason="Auto-add disabled; add to inventory manually",
-                                filament_type=tray.tray_type or None,
-                                color=tray.tray_color[:6] if tray.tray_color else None,
-                            )
-                        )
-                    elif spool_tag:
-                        all_errors.append(f"Spool not found in Spoolman: {printer.name} AMS {ams_id}:{tray.tray_id}")
-                    elif not hint:
-                        all_skipped.append(
-                            SkippedSpool(
-                                location=f"{printer.name} AMS {ams_id} T{tray.tray_id}",
-                                reason="No RFID tag and no slot assignment",
-                                filament_type=tray.tray_type or None,
-                                color=tray.tray_color[:6] if tray.tray_color else None,
-                            )
-                        )
-                except Exception as e:
-                    all_errors.append(f"{printer.name} AMS {ams_id}:{tray.tray_id}: {e}")
+        await _sync_manual_trays(
+            db,
+            client,
+            printer,
+            state,
+            ams_units,
+            result=sync,
+            cached_spools=cached_spools,
+            inventory_weights=inventory_weights,
+            slot_map=all_slot_map,
+            auto_add_unknown_rfid=auto_add_unknown_rfid,
+            batch=True,
+        )
 
     # Persist slot assignment changes across all printers: only what changed,
     # and only where the slot still holds what was read (SSA-3).
-    if all_slot_changes or all_empty_slots:
+    if sync.slot_changes or sync.empty_slots:
         try:
-            await write_slot_results(db, all_slot_map if all_slot_map_read else None, all_slot_changes, all_empty_slots)
+            await write_slot_results(
+                db, all_slot_map if all_slot_map_read else None, sync.slot_changes, sync.empty_slots
+            )
         except Exception as e:
             await db.rollback()
             logger.error("Error persisting Spoolman slot assignments: %s", e)
-            all_errors.append(f"Failed to persist slot assignments: {type(e).__name__}")
+            sync.errors.append(f"Failed to persist slot assignments: {type(e).__name__}")
 
     return SyncResult(
-        success=len(all_errors) == 0,
-        synced_count=total_synced,
-        skipped_count=len(all_skipped),
-        skipped=all_skipped,
-        errors=all_errors,
+        success=len(sync.errors) == 0,
+        synced_count=sync.synced,
+        skipped_count=len(sync.skipped),
+        skipped=sync.skipped,
+        errors=sync.errors,
     )
 
 
@@ -703,20 +656,7 @@ async def get_spools(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.FILAMENTS_READ),
 ):
     """Get all spools from Spoolman."""
-    sm = await get_spoolman_settings(db)
-    enabled, url = sm["enabled"], sm["url"]
-    if not enabled:
-        raise HTTPException(status_code=400, detail="Spoolman integration is not enabled")
-
-    client = await get_spoolman_client()
-    if not client:
-        if url:
-            client = await init_spoolman_client(url)
-        else:
-            raise HTTPException(status_code=400, detail="Spoolman URL is not configured")
-
-    if not await client.health_check():
-        raise HTTPException(status_code=503, detail="Spoolman is not reachable")
+    client = await _require_ready_spoolman_client(db)
 
     spools = await client.get_spools()
     return {"spools": spools}
@@ -728,20 +668,7 @@ async def get_filaments(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.FILAMENTS_READ),
 ):
     """Get all filaments from Spoolman."""
-    sm = await get_spoolman_settings(db)
-    enabled, url = sm["enabled"], sm["url"]
-    if not enabled:
-        raise HTTPException(status_code=400, detail="Spoolman integration is not enabled")
-
-    client = await get_spoolman_client()
-    if not client:
-        if url:
-            client = await init_spoolman_client(url)
-        else:
-            raise HTTPException(status_code=400, detail="Spoolman URL is not configured")
-
-    if not await client.health_check():
-        raise HTTPException(status_code=503, detail="Spoolman is not reachable")
+    client = await _require_ready_spoolman_client(db)
 
     filaments = await client.get_filaments()
     return {"filaments": filaments}
@@ -765,20 +692,7 @@ async def get_unlinked_spools(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.FILAMENTS_READ),
 ):
     """Get all Spoolman spools not currently assigned to an AMS slot."""
-    sm = await get_spoolman_settings(db)
-    enabled, url = sm["enabled"], sm["url"]
-    if not enabled:
-        raise HTTPException(status_code=400, detail="Spoolman integration is not enabled")
-
-    client = await get_spoolman_client()
-    if not client:
-        if url:
-            client = await init_spoolman_client(url)
-        else:
-            raise HTTPException(status_code=400, detail="Spoolman URL is not configured")
-
-    if not await client.health_check():
-        raise HTTPException(status_code=503, detail="Spoolman is not reachable")
+    client = await _require_ready_spoolman_client(db)
 
     spools = await client.get_spools()
 
@@ -819,26 +733,12 @@ async def get_linked_spools(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.FILAMENTS_READ),
 ):
     """Get a map of tag -> spool_id for all Spoolman spools that have a tag assigned."""
-    sm = await get_spoolman_settings(db)
-    enabled, url = sm["enabled"], sm["url"]
-    if not enabled:
-        raise HTTPException(status_code=400, detail="Spoolman integration is not enabled")
-
-    client = await get_spoolman_client()
-    if not client:
-        if url:
-            client = await init_spoolman_client(url)
-        else:
-            raise HTTPException(status_code=400, detail="Spoolman URL is not configured")
-
-    if not await client.health_check():
-        raise HTTPException(status_code=503, detail="Spoolman is not reachable")
+    client = await _require_ready_spoolman_client(db)
 
     spools = await client.get_spools()
     linked: dict[str, dict] = {}
 
     for spool in spools:
-        # Check if spool has a tag in extra field
         extra = spool.get("extra", {}) or {}
         tag = extra.get("tag", "")
         if tag:
@@ -881,20 +781,7 @@ async def link_spool(
     printer_scope: PrinterScope = RequestPrinterScope,
 ):
     """Link a Spoolman spool to an AMS tag by setting Spoolman extra.tag."""
-    sm = await get_spoolman_settings(db)
-    enabled, url = sm["enabled"], sm["url"]
-    if not enabled:
-        raise HTTPException(status_code=400, detail="Spoolman integration is not enabled")
-
-    client = await get_spoolman_client()
-    if not client:
-        if url:
-            client = await init_spoolman_client(url)
-        else:
-            raise HTTPException(status_code=400, detail="Spoolman URL is not configured")
-
-    if not await client.health_check():
-        raise HTTPException(status_code=503, detail="Spoolman is not reachable")
+    client = await _require_ready_spoolman_client(db)
 
     # Resolve and validate spool tag (supports tray_uuid=32 hex and tag_uid=16 hex)
     spool_tag = (request.spool_tag or request.tray_uuid or request.tag_uid or "").strip()
@@ -921,20 +808,15 @@ async def link_spool(
         if not printer_result.scalar_one_or_none():
             raise HTTPException(status_code=404, detail="Printer not found")
         printer_context = (request.printer_id, request.ams_id, request.tray_id)
-        # An archived spool on a slot would be charged the next print's usage;
-        # refused before anything is written, as the slot assignment does (SSA-8).
-        try:
-            linked = await client.get_spool(spool_id)
-        except SpoolmanNotFoundError:
-            raise HTTPException(status_code=404, detail="Spool not found in Spoolman")
-        except SpoolmanClientError:
-            raise HTTPException(status_code=502, detail="Spoolman rejected the request")
-        except SpoolmanUnavailableError:
-            raise HTTPException(status_code=503, detail="Spoolman is not reachable")
-        if linked.get("archived"):
-            raise HTTPException(status_code=400, detail="Cannot assign an archived spool")
 
     try:
+        if printer_context:
+            # An archived spool on a slot would be charged the next print's usage;
+            # refused before anything is written, as the slot assignment does (SSA-8).
+            linked = await client.get_spool(spool_id)
+            if linked.get("archived"):
+                raise HTTPException(status_code=400, detail="Cannot assign an archived spool")
+
         # Spoolman 0.27+: a tray UUID also becomes a native tag of the spool. The
         # 16-character values this route takes are either a slot's fallback ID or
         # the AMS's padded chip UID - neither is what a reader sees, so they stay in
@@ -965,7 +847,6 @@ async def link_spool(
     except SpoolmanUnavailableError:
         raise HTTPException(status_code=503, detail="Spoolman is not reachable")
 
-    # Upsert slot assignment locally when printer context was supplied
     if printer_context:
         p_id, a_id, t_id = printer_context
         try:
@@ -1121,55 +1002,10 @@ async def link_spool(
                         SpoolmanKProfile.printer_id == p_id,
                     )
                 )
-                kp_rows = kp_result.scalars().all()
-                slot_extruder = slot_nozzle.extruder
-
-                # Prefer exact extruder match, fall back to extruder-agnostic kp
-                # for the same nozzle. Hard-skip on extruder mismatch silently
-                # dropped valid stored profiles when the AMS-extruder map
-                # shifted since calibration.
-                exact_kp = None
-                fallback_kp = None
-                for kp in kp_rows:
-                    if kp.nozzle_diameter != nozzle_diameter or kp.cali_idx is None:
-                        continue
-                    if not slot_nozzle.applies(kp):
-                        continue
-                    if slot_extruder is not None and kp.extruder is not None and kp.extruder == slot_extruder:
-                        exact_kp = kp
-                        break
-                    if fallback_kp is None:
-                        fallback_kp = kp
-                matching_kp = exact_kp or fallback_kp
-
-                # Resolve printer-side calibration entry by cali_idx — the
-                # printer keys its calibration table by filament_id, not by
-                # setting_id. Stored kp.setting_id alone isn't enough.
-                printer_kp = None
-                if matching_kp and state and state.kprofiles:
-                    for pkp in state.kprofiles:
-                        if pkp.slot_id == matching_kp.cali_idx and pkp.nozzle_diameter == nozzle_diameter:
-                            printer_kp = pkp
-                            break
-
-                # Realign slot's filament context to the kp's calibration
-                # context so ams_filament_setting and extrusion_cali_sel
-                # reference the same preset; otherwise the printer drops the
-                # cali_idx to default. PFUS-prefix cloud-user presets are
-                # rejected by the slicer in tray_info_idx — skip realignment
-                # in that case.
-                effective_tray_info_idx = tray_info_idx
-                effective_setting_id = setting_id
-                if printer_kp and printer_kp.filament_id:
-                    if not printer_kp.filament_id.startswith("PFUS"):
-                        effective_tray_info_idx = printer_kp.filament_id
-                    if printer_kp.setting_id:
-                        effective_setting_id = printer_kp.setting_id
-                elif matching_kp and matching_kp.setting_id:
-                    derived = normalize_slicer_filament(matching_kp.setting_id)[0]
-                    if derived and not derived.startswith("PFUS"):
-                        effective_tray_info_idx = derived
-                    effective_setting_id = matching_kp.setting_id
+                matching_kp, printer_kp = _match_spoolman_k_profiles(kp_result.scalars().all(), slot_nozzle, state)
+                effective_tray_info_idx, effective_setting_id = _spoolman_k_profile_filament_ids(
+                    matching_kp, printer_kp, tray_info_idx, setting_id
+                )
                 if effective_tray_info_idx != tray_info_idx or effective_setting_id != setting_id:
                     logger.info(
                         "Spoolman link: realigning tray_info_idx %r → %r, setting_id %r → %r (kp_id=%s, source=%s)",
@@ -1299,20 +1135,7 @@ async def unlink_spool(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.FILAMENTS_UPDATE),
 ):
     """Unlink a Spoolman spool from AMS by clearing Spoolman extra.tag."""
-    sm = await get_spoolman_settings(db)
-    enabled, url = sm["enabled"], sm["url"]
-    if not enabled:
-        raise HTTPException(status_code=400, detail="Spoolman integration is not enabled")
-
-    client = await get_spoolman_client()
-    if not client:
-        if url:
-            client = await init_spoolman_client(url)
-        else:
-            raise HTTPException(status_code=400, detail="Spoolman URL is not configured")
-
-    if not await client.health_check():
-        raise HTTPException(status_code=503, detail="Spoolman is not reachable")
+    client = await _require_ready_spoolman_client(db)
 
     # Spoolman PATCHes the extra dict by MERGING with the existing keys —
     # popping "tag" from a copy of the dict and sending the rest doesn't
@@ -1375,19 +1198,7 @@ async def create_spool_from_slot(
     the user looked at the slot and chose to register it. Calls sync_ams_tray with the
     auto-add override on so the spool is created even when the global setting is off.
     """
-    sm = await get_spoolman_settings(db)
-    if not sm["enabled"]:
-        raise HTTPException(status_code=400, detail="Spoolman integration is not enabled")
-
-    client = await get_spoolman_client()
-    if not client:
-        if sm["url"]:
-            client = await init_spoolman_client(sm["url"])
-        else:
-            raise HTTPException(status_code=400, detail="Spoolman URL is not configured")
-
-    if not await client.health_check():
-        raise HTTPException(status_code=503, detail="Spoolman is not reachable")
+    client = await _require_ready_spoolman_client(db)
 
     printer_scope.ensure(req.printer_id)
     result = await db.execute(select(Printer).where(Printer.id == req.printer_id))
@@ -1400,14 +1211,7 @@ async def create_spool_from_slot(
         raise HTTPException(status_code=404, detail="Printer not connected or no state available")
 
     ams_data = state.raw_data.get("ams")
-    ams_units: list[dict] = []
-    if isinstance(ams_data, list):
-        ams_units = ams_data
-    elif isinstance(ams_data, dict):
-        if "ams" in ams_data and isinstance(ams_data["ams"], list):
-            ams_units = ams_data["ams"]
-        elif "tray" in ams_data:
-            ams_units = [{"id": 0, "tray": ams_data.get("tray", [])}]
+    ams_units = _ams_units(ams_data) or []
 
     tray = None
     for unit in ams_units:
@@ -1470,7 +1274,6 @@ async def create_spool_from_slot(
                 detail=f"Spool created in Spoolman but slot assignment failed: {exc}",
             ) from exc
 
-    if sync_result.get("id"):
         await ws_manager.broadcast({"type": "inventory_changed"})
         await _announce_freed_slots([(req.printer_id, req.ams_id, req.tray_id)])
     return {"success": True, "spool_id": sync_result.get("id")}

@@ -87,19 +87,11 @@ class TestNoInventedExpiry:
 
 
 class TestValidateToken:
-    @pytest.mark.asyncio
-    async def test_accepted_token_returns_true(self):
-        svc = _service(200)
-        svc.set_token("good-token")
-        assert await svc.validate_token() is True
-
-    @pytest.mark.asyncio
     async def test_rejected_token_returns_false(self):
         svc = _service(401)  # defaults to Bambu's genuine expiry body
         svc.set_token("dead-token")
         assert await svc.validate_token() is False
 
-    @pytest.mark.asyncio
     async def test_transient_401_is_unknown_not_invalid(self):
         """A 401 WITHOUT Bambu's expiry signature is edge/endpoint noise, not a
         dead token — it must read as unknown, never sign the user out. This is
@@ -108,13 +100,11 @@ class TestValidateToken:
         svc.set_token("good-token")
         assert await svc.validate_token() is None
 
-    @pytest.mark.asyncio
     async def test_unparseable_401_is_unknown_not_invalid(self):
         svc = _service(401, json_raises=True)
         svc.set_token("good-token")
         assert await svc.validate_token() is None
 
-    @pytest.mark.asyncio
     async def test_expiry_signature_via_please_login_text(self):
         """The `code:4` field is primary, but the "Please login." text alone
         (no/other code) is still accepted as the expiry signal."""
@@ -122,12 +112,10 @@ class TestValidateToken:
         svc.set_token("dead-token")
         assert await svc.validate_token() is False
 
-    @pytest.mark.asyncio
     async def test_no_token_is_not_authenticated(self):
         svc = _service(200)
         assert await svc.validate_token() is False
 
-    @pytest.mark.asyncio
     async def test_network_failure_is_unknown_not_invalid(self):
         """A Bambu outage must never present as "your sign-in expired" — that
         would sign every user out of a perfectly good session."""
@@ -135,13 +123,11 @@ class TestValidateToken:
         svc.set_token("good-token")
         assert await svc.validate_token() is None
 
-    @pytest.mark.asyncio
     async def test_server_error_is_unknown_not_invalid(self):
         svc = _service(503)
         svc.set_token("good-token")
         assert await svc.validate_token() is None
 
-    @pytest.mark.asyncio
     async def test_cloudflare_challenge_is_unknown_not_invalid(self):
         """418/403 from Bambu's anti-abuse edge means the *request* was refused,
         not the token. Declaring the credential dead there would log users out
@@ -150,7 +136,6 @@ class TestValidateToken:
         svc.set_token("good-token")
         assert await svc.validate_token() is None
 
-    @pytest.mark.asyncio
     async def test_verdict_is_cached(self):
         """/cloud/status is polled by several components; without the cache each
         render would put a Bambu round-trip in front of the settings page."""
@@ -160,7 +145,6 @@ class TestValidateToken:
         assert await svc.validate_token() is True
         assert svc._client.get.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_cache_is_keyed_per_token(self):
         svc = _service(200)
         svc.set_token("token-a")
@@ -170,7 +154,6 @@ class TestValidateToken:
         other.set_token("token-b")
         assert await other.validate_token() is False, "a different token must not inherit the cached verdict"
 
-    @pytest.mark.asyncio
     async def test_login_drops_a_cached_rejection(self):
         """Re-login must not leave the user staring at "sign-in expired" for the
         rest of the cache TTL."""
@@ -184,28 +167,20 @@ class TestValidateToken:
 
 
 class TestAuthFailureCallback:
-    @pytest.mark.asyncio
     async def test_401_fires_the_callback(self):
-        calls: list[int] = []
+        callback = AsyncMock()
 
-        async def _cb() -> None:
-            calls.append(1)
-
-        svc = _service(401, on_auth_failure=_cb)
+        svc = _service(401, on_auth_failure=callback)
         svc.set_token("dead-token")
         await svc.validate_token()
-        assert calls == [1]
+        callback.assert_awaited_once_with()
 
-    @pytest.mark.asyncio
     async def test_reported_once_per_service(self):
         """A route that makes several cloud calls must not write the flag once
         per call."""
-        calls: list[int] = []
+        callback = AsyncMock()
 
-        async def _cb() -> None:
-            calls.append(1)
-
-        svc = _service(401, on_auth_failure=_cb)
+        svc = _service(401, on_auth_failure=callback)
         svc.set_token("dead-token")
         resp = MagicMock()
         resp.status_code = 401
@@ -213,35 +188,26 @@ class TestAuthFailureCallback:
         await svc._note_response(resp)
         await svc._note_response(resp)
         await svc._note_response(resp)
-        assert calls == [1]
+        callback.assert_awaited_once_with()
 
-    @pytest.mark.asyncio
     async def test_transient_401_does_not_fire_the_callback(self):
         """A benign 401 must not durably invalidate — the callback that persists
         the dead-token flag stays untouched."""
-        calls: list[int] = []
+        callback = AsyncMock()
 
-        async def _cb() -> None:
-            calls.append(1)
-
-        svc = _service(401, on_auth_failure=_cb, body={"code": 1, "error": "forbidden"})
+        svc = _service(401, on_auth_failure=callback, body={"code": 1, "error": "forbidden"})
         svc.set_token("good-token")
         await svc.validate_token()
-        assert calls == []
+        callback.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_success_does_not_fire_the_callback(self):
-        calls: list[int] = []
+        callback = AsyncMock()
 
-        async def _cb() -> None:
-            calls.append(1)
-
-        svc = _service(200, on_auth_failure=_cb)
+        svc = _service(200, on_auth_failure=callback)
         svc.set_token("good-token")
         await svc.validate_token()
-        assert calls == []
+        callback.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_callback_failure_does_not_mask_the_401(self):
         """Recording the dead credential is bookkeeping. If it throws, the caller
         must still get the auth failure it was actually waiting for."""
@@ -257,17 +223,14 @@ class TestAuthFailureCallback:
 class TestPersistedFlag:
     """Auth-disabled deployments keep cloud credentials in the Settings table."""
 
-    @pytest.mark.asyncio
     async def test_absent_by_default(self, db_session):
         assert await is_cloud_token_invalid(db_session, None) is False
 
-    @pytest.mark.asyncio
     async def test_set_flag_is_read_back(self, db_session):
         db_session.add(Settings(key=CLOUD_TOKEN_INVALID_KEY, value=datetime.now(timezone.utc).isoformat()))
         await db_session.commit()
         assert await is_cloud_token_invalid(db_session, None) is True
 
-    @pytest.mark.asyncio
     async def test_fresh_login_clears_the_flag(self, db_session):
         """Otherwise the new sign-in is reported as expired the instant it's stored."""
         db_session.add(Settings(key=CLOUD_TOKEN_INVALID_KEY, value="2026-07-14T07:00:00+00:00"))
@@ -277,7 +240,6 @@ class TestPersistedFlag:
 
         assert await is_cloud_token_invalid(db_session, None) is False
 
-    @pytest.mark.asyncio
     async def test_logout_clears_the_flag(self, db_session):
         for key, value in [
             (CLOUD_TOKEN_KEY, "dead"),
@@ -305,13 +267,11 @@ class TestStatusRoute:
             db_session.add(Settings(key=CLOUD_TOKEN_INVALID_KEY, value="2026-07-14T07:00:00+00:00"))
         await db_session.commit()
 
-    @pytest.mark.asyncio
     async def test_no_token_is_not_expired(self, async_client, db_session):
         body = (await async_client.get("/api/v1/cloud/status")).json()
         assert body["is_authenticated"] is False
         assert body["sign_in_expired"] is False
 
-    @pytest.mark.asyncio
     async def test_token_bambu_rejects_reports_expired(self, async_client, db_session, monkeypatch):
         """The whole bug: a stored token Bambu no longer accepts used to come back
         as ``is_authenticated: true``, forever."""
@@ -324,7 +284,6 @@ class TestStatusRoute:
         assert body["sign_in_expired"] is True
         assert body["email"] is None
 
-    @pytest.mark.asyncio
     async def test_token_bambu_accepts_reports_connected(self, async_client, db_session, monkeypatch):
         await self._store(db_session)
         monkeypatch.setattr(BambuCloudService, "validate_token", AsyncMock(return_value=True))
@@ -335,7 +294,6 @@ class TestStatusRoute:
         assert body["sign_in_expired"] is False
         assert body["email"] == "user@example.com"
 
-    @pytest.mark.asyncio
     async def test_bambu_unreachable_keeps_the_user_signed_in(self, async_client, db_session, monkeypatch):
         """Unknown is not invalid. A Bambu outage must not log the whole install
         out of the cloud."""
@@ -347,18 +305,6 @@ class TestStatusRoute:
         assert body["is_authenticated"] is True
         assert body["sign_in_expired"] is False
 
-    @pytest.mark.asyncio
-    async def test_bambu_unreachable_does_not_resurrect_a_known_dead_token(self, async_client, db_session, monkeypatch):
-        """...but "unknown" must fall back to what we last knew, not to True."""
-        await self._store(db_session, invalid=True)
-        monkeypatch.setattr(BambuCloudService, "validate_token", AsyncMock(return_value=None))
-
-        body = (await async_client.get("/api/v1/cloud/status")).json()
-
-        assert body["is_authenticated"] is False
-        assert body["sign_in_expired"] is True
-
-    @pytest.mark.asyncio
     async def test_known_dead_token_does_not_re_ask_bambu(self, async_client, db_session, monkeypatch):
         """Only a new login can revive it, and that clears the flag — so polling
         Bambu on every status call would be pure waste."""
@@ -366,6 +312,8 @@ class TestStatusRoute:
         validate = AsyncMock(return_value=False)
         monkeypatch.setattr(BambuCloudService, "validate_token", validate)
 
-        await async_client.get("/api/v1/cloud/status")
+        body = (await async_client.get("/api/v1/cloud/status")).json()
 
+        assert body["is_authenticated"] is False
+        assert body["sign_in_expired"] is True
         validate.assert_not_awaited()

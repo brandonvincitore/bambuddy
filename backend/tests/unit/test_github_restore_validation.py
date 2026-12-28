@@ -31,7 +31,6 @@ def _note(tally: _CategoryTally, code: str) -> dict | None:
     return next((note for note in tally.notes if note["code"] == code), None)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("key", "refused", "accepted"),
     [
@@ -56,7 +55,6 @@ async def test_a_value_the_editor_refuses_is_not_restored(db_session, key, refus
     assert note is not None and note["params"]["keys"] == key
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("key", "value"),
     [
@@ -89,7 +87,6 @@ async def test_a_value_the_editor_accepts_is_restored(db_session, key, value):
     assert _note(tally, "settingsUnknownSkipped") is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("interval", ["5", "20", "30"])
 async def test_octoeverywhere_interval_restores_from_backup_text(db_session, interval):
     key = "octoeverywhere_poll_interval"
@@ -102,7 +99,6 @@ async def test_octoeverywhere_interval_restores_from_backup_text(db_session, int
     assert response.octoeverywhere_poll_interval == int(interval)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("interval", ["4", "31", "5.5", "invalid"])
 async def test_invalid_octoeverywhere_interval_is_not_restored(db_session, interval):
     key = "octoeverywhere_poll_interval"
@@ -113,7 +109,6 @@ async def test_invalid_octoeverywhere_interval_is_not_restored(db_session, inter
     assert _note(tally, "settingsInvalidSkipped") is not None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "key",
     [
@@ -146,7 +141,6 @@ async def test_a_key_no_editor_writes_is_not_restored(db_session, key):
     assert note is not None and note["params"]["keys"] == key
 
 
-@pytest.mark.asyncio
 async def test_a_users_email_code_sign_in_is_never_switched_by_a_restore(db_session):
     tally, written, stored = await _restore(
         db_session, {"user_1_email_2fa_enabled": "false"}, local={"user_1_email_2fa_enabled": "true"}
@@ -158,7 +152,6 @@ async def test_a_users_email_code_sign_in_is_never_switched_by_a_restore(db_sess
     assert _note(tally, "settingsUnknownSkipped") is None
 
 
-@pytest.mark.asyncio
 async def test_the_preview_counts_only_what_will_be_written(db_session):
     parsed = {
         SETTINGS_PATH: {
@@ -178,9 +171,7 @@ async def test_the_preview_counts_only_what_will_be_written(db_session):
     assert detail.params == {"count": 3}
 
 
-@pytest.mark.asyncio
 async def test_bambuddys_own_one_shot_flags_are_skipped_without_a_word(db_session):
-    """Every backup carries them; naming them on every restore would be noise."""
     tally, written, stored = await _restore(
         db_session, {"_backfill_1425_pipeline_permissions_done": "true", "currency": "EUR"}
     )
@@ -193,7 +184,6 @@ async def test_bambuddys_own_one_shot_flags_are_skipped_without_a_word(db_sessio
     assert (count, detail) == (1, None)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("key", ["mqtt_port", "use_slicer_api", "energy_price_source", "auto_archive", "ftp_timeout"])
 async def test_a_saved_null_is_refused_where_the_settings_cannot_read_one(db_session, key):
     tally, written, stored = await _restore(db_session, {key: "None"})
@@ -202,7 +192,6 @@ async def test_a_saved_null_is_refused_where_the_settings_cannot_read_one(db_ses
     assert _note(tally, "settingsInvalidSkipped") is not None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("key", ["ams_temp_alarm", "default_printer_id", "open_in_slicer", "queue_max_wait_hours"])
 async def test_a_saved_null_is_restored_where_the_settings_read_one(db_session, key):
     _tally, written, stored = await _restore(db_session, {key: "None"})
@@ -211,7 +200,6 @@ async def test_a_saved_null_is_restored_where_the_settings_read_one(db_session, 
     assert written == {key}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("key", "value", "stored_as"),
     [
@@ -232,7 +220,6 @@ async def test_a_value_is_written_in_the_form_its_editor_stores(db_session, key,
     assert written == {key}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("local", [{"external_url": "https://bambuddy.here.example"}, None])
 async def test_the_address_sign_in_links_point_to_is_never_changed_by_a_restore(db_session, local):
     """Password reset and welcome links are built from it: a backup naming
@@ -250,7 +237,6 @@ async def test_the_address_sign_in_links_point_to_is_never_changed_by_a_restore(
     assert (count, detail.code if detail else None) == (1, "settingsNotRestorableWillSkip")
 
 
-@pytest.mark.asyncio
 async def test_the_same_sign_in_link_address_restores_quietly(db_session):
     tally, _written, stored = await _restore(
         db_session,
@@ -262,7 +248,6 @@ async def test_the_same_sign_in_link_address_restores_quietly(db_session):
     assert _note(tally, "settingsAddressKept") is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("key", "here", "elsewhere"),
     [

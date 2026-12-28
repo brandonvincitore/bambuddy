@@ -43,65 +43,6 @@ ALL_THREE_COLORS = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    """Force the SQLite branch regardless of test env settings."""
-    from backend.app.core import database as database_module, db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
-
-
-def _register_all_models():
-    from backend.app.models import (  # noqa: F401
-        ams_history,
-        ams_label,
-        api_key,
-        archive,
-        color_catalog,
-        external_link,
-        filament,
-        group,
-        kprofile_note,
-        library,
-        maintenance,
-        notification,
-        notification_template,
-        print_log,
-        print_queue,
-        printer,
-        project,
-        project_bom,
-        settings,
-        slot_preset,
-        smart_plug,
-        smart_plug_energy_snapshot,
-        spool,
-        spool_assignment,
-        spool_catalog,
-        spool_k_profile,
-        spool_usage_history,
-        spoolbuddy_device,
-        user,
-        user_email_pref,
-        virtual_printer,
-    )
-
-
-@pytest.fixture
-async def engine():
-    from backend.app.core.database import Base
-
-    _register_all_models()
-
-    eng = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
-    async with eng.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    yield eng
-    await eng.dispose()
-
-
 @pytest.fixture
 def three_plate_3mf(tmp_path):
     path = tmp_path / "three_plates.gcode.3mf"
@@ -153,11 +94,10 @@ async def _overrides(conn, item_id: int):
     return json.loads(raw) if raw else None
 
 
-@pytest.mark.asyncio
-async def test_each_stuck_item_is_rescoped_to_its_own_plate(engine, three_plate_3mf):
+async def test_each_stuck_item_is_rescoped_to_its_own_plate(sqlite_engine, three_plate_3mf):
     """The reporter's queue: three plates, each item demanding all three colours."""
     await _seed(
-        engine,
+        sqlite_engine,
         file_path=three_plate_3mf,
         items=[
             (1, 1, ALL_THREE_COLORS, "pending"),
@@ -166,65 +106,61 @@ async def test_each_stuck_item_is_rescoped_to_its_own_plate(engine, three_plate_
         ],
     )
 
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await run_migrations(conn)
 
-    async with engine.connect() as conn:
+    async with sqlite_engine.connect() as conn:
         assert [o["color_name"] for o in await _overrides(conn, 1)] == ["Army Blue"]
         assert [o["color_name"] for o in await _overrides(conn, 2)] == ["Ash Grey"]
         assert [o["color_name"] for o in await _overrides(conn, 3)] == ["Sunshine Yellow"]
 
 
-@pytest.mark.asyncio
-async def test_it_is_idempotent(engine, three_plate_3mf):
+async def test_it_is_idempotent(sqlite_engine, three_plate_3mf):
     """Every boot re-runs the migration set; an already-scoped item narrows to
     itself and must not be rewritten or emptied."""
-    await _seed(engine, file_path=three_plate_3mf, items=[(1, 2, ALL_THREE_COLORS, "pending")])
+    await _seed(sqlite_engine, file_path=three_plate_3mf, items=[(1, 2, ALL_THREE_COLORS, "pending")])
 
     for _ in range(2):
-        async with engine.begin() as conn:
+        async with sqlite_engine.begin() as conn:
             await run_migrations(conn)
 
-    async with engine.connect() as conn:
+    async with sqlite_engine.connect() as conn:
         assert [o["slot_id"] for o in await _overrides(conn, 1)] == [2]
 
 
-@pytest.mark.asyncio
-async def test_a_dispatched_item_is_left_alone(engine, three_plate_3mf):
+async def test_a_dispatched_item_is_left_alone(sqlite_engine, three_plate_3mf):
     """A printing item's overrides record what it dispatched with — that is
     history, not an instruction, and rewriting it would falsify the record."""
-    await _seed(engine, file_path=three_plate_3mf, items=[(1, 1, ALL_THREE_COLORS, "printing")])
+    await _seed(sqlite_engine, file_path=three_plate_3mf, items=[(1, 1, ALL_THREE_COLORS, "printing")])
 
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await run_migrations(conn)
 
-    async with engine.connect() as conn:
+    async with sqlite_engine.connect() as conn:
         assert len(await _overrides(conn, 1)) == 3
 
 
-@pytest.mark.asyncio
-async def test_a_whole_file_item_keeps_every_colour(engine, three_plate_3mf):
+async def test_a_whole_file_item_keeps_every_colour(sqlite_engine, three_plate_3mf):
     """No plate_id means the item prints the whole file, so it really does need
     all three colours."""
-    await _seed(engine, file_path=three_plate_3mf, items=[(1, None, ALL_THREE_COLORS, "pending")])
+    await _seed(sqlite_engine, file_path=three_plate_3mf, items=[(1, None, ALL_THREE_COLORS, "pending")])
 
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await run_migrations(conn)
 
-    async with engine.connect() as conn:
+    async with sqlite_engine.connect() as conn:
         assert len(await _overrides(conn, 1)) == 3
 
 
-@pytest.mark.asyncio
-async def test_a_missing_source_file_does_not_strip_the_overrides(engine, tmp_path):
+async def test_a_missing_source_file_does_not_strip_the_overrides(sqlite_engine, tmp_path):
     """The archive's 3MF is gone, so the plate's slots cannot be read. Keep the
     overrides: an item waiting on a colour it does not need is visible and
     fixable, one that silently lost a forced colour prints in the wrong filament.
     """
-    await _seed(engine, file_path=tmp_path / "deleted.gcode.3mf", items=[(1, 1, ALL_THREE_COLORS, "pending")])
+    await _seed(sqlite_engine, file_path=tmp_path / "deleted.gcode.3mf", items=[(1, 1, ALL_THREE_COLORS, "pending")])
 
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await run_migrations(conn)
 
-    async with engine.connect() as conn:
+    async with sqlite_engine.connect() as conn:
         assert len(await _overrides(conn, 1)) == 3

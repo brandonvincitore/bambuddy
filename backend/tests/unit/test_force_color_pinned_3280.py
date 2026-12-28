@@ -16,8 +16,6 @@ unmatched-filament hold (#2799) stages the job instead of dispatching it.
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.services.print_scheduler import PrintScheduler
 
 # The 3MF as sliced; the force override below rewrites slot 1.
@@ -159,7 +157,6 @@ class TestOverridesCarryTheForceFlag:
 class TestPinnedItemIsHeld:
     """The pinned dispatch path: ``_ensure_ams_mapping`` then the unmatched hold."""
 
-    @pytest.mark.asyncio
     async def test_the_reported_job_is_held_instead_of_printing_in_black(self):
         scheduler = _scheduler(A1_TRAYS)
         item = _item()
@@ -175,7 +172,6 @@ class TestPinnedItemIsHeld:
         assert item.manual_start is True
         assert item.waiting_reason == "Needs PLA #A4AAAC"
 
-    @pytest.mark.asyncio
     async def test_the_job_goes_out_once_the_colour_is_loaded(self):
         trays = [*A1_TRAYS[:3], _tray(3, "A4AAACFF")]
         scheduler = _scheduler(trays)
@@ -190,7 +186,6 @@ class TestPinnedItemIsHeld:
         assert json.loads(item.ams_mapping) == [3]
         assert blocked is False
 
-    @pytest.mark.asyncio
     async def test_a_stored_mapping_onto_the_wrong_colour_is_not_trusted(self):
         """A mapping computed earlier (or by hand) that points the forced slot at
         the black spool fits by type, which was all the conflict check asked."""
@@ -208,7 +203,6 @@ class TestPinnedItemIsHeld:
         assert "#A4AAAC" in conflict
         assert blocked is True
 
-    @pytest.mark.asyncio
     async def test_a_stored_mapping_onto_the_forced_colour_is_kept(self):
         trays = [*A1_TRAYS[:3], _tray(3, "A4AAACFF")]
         scheduler = _scheduler(trays)
@@ -219,13 +213,11 @@ class TestPinnedItemIsHeld:
             pm.get_status.return_value = MagicMock(raw_data={"ams": [{"id": 0}]}, ams_filament_backup=None)
             assert await scheduler._stored_mapping_conflict(db, 4, item, [3]) is None
 
-    @pytest.mark.asyncio
     async def test_print_anyway_still_dispatches(self):
         scheduler = _scheduler(A1_TRAYS)
         item = _item(ams_mapping=json.dumps([-1]), skip_filament_check=True)
         assert await scheduler._block_on_unmatched_filament(AsyncMock(), item) is False
 
-    @pytest.mark.asyncio
     async def test_an_unreadable_3mf_is_held_on_the_overrides(self):
         """No requirements from the file: the forced overrides are the requirements."""
         scheduler = _scheduler(A1_TRAYS, requirements=None)
@@ -237,7 +229,6 @@ class TestPinnedItemIsHeld:
         assert blocked is True
         assert item.waiting_reason == "Needs PLA #A4AAAC"
 
-    @pytest.mark.asyncio
     async def test_start_on_an_unreadable_3mf_names_the_forced_colour(self):
         """Start must answer like the hold, or it releases a job the next pass
         holds again, with no Print Anyway offered in between."""
@@ -255,7 +246,6 @@ class TestPrinterWithoutAms:
     """#2771 fails an unmatchable item on a printer with only the external spool.
     A forced colour is something the user can load there, so it is held instead."""
 
-    @pytest.mark.asyncio
     async def test_a_forced_colour_is_not_failed(self):
         external = [{"global_tray_id": 254, "type": "PLA", "color": "000000FF", "tray_info_idx": "GFA00"}]
         scheduler = _scheduler(external)
@@ -267,7 +257,6 @@ class TestPrinterWithoutAms:
 
         assert message is None
 
-    @pytest.mark.asyncio
     async def test_an_unforced_mismatch_still_fails(self):
         external = [{"global_tray_id": 254, "type": "PETG", "color": "000000FF", "tray_info_idx": ""}]
         scheduler = _scheduler(external)

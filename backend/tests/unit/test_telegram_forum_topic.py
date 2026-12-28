@@ -41,7 +41,6 @@ BASE_CONFIG = {"bot_token": "123456:AAbbCC", "chat_id": "-1002520100736"}
 PNG = b"\x89PNG\r\n\x1a\n"
 
 
-@pytest.mark.asyncio
 async def test_thread_id_omitted_when_unset(service_with_capture):
     """Default config must produce exactly the pre-#1518 payload."""
     service, client = service_with_capture
@@ -50,7 +49,6 @@ async def test_thread_id_omitted_when_unset(service_with_capture):
     assert "message_thread_id" not in client.calls[0]["json"]
 
 
-@pytest.mark.asyncio
 async def test_blank_thread_id_is_treated_as_unset(service_with_capture):
     """An emptied-out form field must not turn into a bogus topic."""
     service, client = service_with_capture
@@ -59,7 +57,6 @@ async def test_blank_thread_id_is_treated_as_unset(service_with_capture):
     assert "message_thread_id" not in client.calls[0]["json"]
 
 
-@pytest.mark.asyncio
 async def test_sendmessage_carries_thread_id_as_int(service_with_capture):
     service, client = service_with_capture
     ok, _ = await service._send_telegram({**BASE_CONFIG, "message_thread_id": "25"}, "*T*\nbody")
@@ -69,7 +66,6 @@ async def test_sendmessage_carries_thread_id_as_int(service_with_capture):
     assert isinstance(body["message_thread_id"], int), "Telegram 400s on a string thread id in JSON"
 
 
-@pytest.mark.asyncio
 async def test_sendphoto_carries_thread_id(service_with_capture):
     """Thumbnail notifications take the multipart path and must route too."""
     service, client = service_with_capture
@@ -80,7 +76,6 @@ async def test_sendphoto_carries_thread_id(service_with_capture):
     assert call["data"]["message_thread_id"] == 25
 
 
-@pytest.mark.asyncio
 async def test_thread_id_accepts_native_int(service_with_capture):
     """config is a JSON blob — the value may already deserialise as an int."""
     service, client = service_with_capture
@@ -89,7 +84,6 @@ async def test_thread_id_accepts_native_int(service_with_capture):
     assert client.calls[0]["json"]["message_thread_id"] == 25
 
 
-@pytest.mark.asyncio
 async def test_non_numeric_thread_id_fails_without_sending(service_with_capture):
     """Reject locally rather than let Telegram answer with an opaque 400."""
     service, client = service_with_capture
@@ -99,7 +93,6 @@ async def test_non_numeric_thread_id_fails_without_sending(service_with_capture)
     assert client.calls == []
 
 
-@pytest.mark.asyncio
 async def test_error_message_does_not_leak_bot_token(service_with_capture):
     service, _ = service_with_capture
     ok, error = await service._send_telegram({**BASE_CONFIG, "message_thread_id": "oops"}, "*T*\nbody")

@@ -14,8 +14,6 @@
 #define MyAppName "Bambuddy"
 #define MyAppPublisher "Martin Ziegler"
 #define MyAppURL "https://bambuddy.cool"
-#define MyAppExeName "bambuddy.exe"
-#define ServiceName "Bambuddy"
 #define DefaultPort "8000"
 
 ; Version is stamped by build.py into build\staging\version.iss as a
@@ -157,16 +155,4 @@ begin
     // and it's released the moment the process exits.
     Sleep(1500);
   end;
-end;
-
-// Pre-install check: refuse to install if port 8000 is already in use by
-// something other than a previous Bambuddy install. This catches the
-// "I have something else on 8000" case early instead of after install.
-function InitializeSetup(): Boolean;
-begin
-  Result := True;
-  // TODO: optional port-conflict check. Inno Setup doesn't have a
-  // native socket API; would need a tiny helper exe or a netstat parse.
-  // Defer to v1.1 — for v1, accept that conflicts surface at first
-  // service start and the user reads the log.
 end;

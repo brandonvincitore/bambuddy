@@ -9,8 +9,6 @@ clears extra.tag on those orphans.
 import json
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-
 from backend.app.api.routes.spoolman_inventory import (
     _clear_stale_slot_fallback_tag_links,
     _clear_stale_tag_links,
@@ -29,7 +27,6 @@ def _make_client(spools, *, merge_side_effect=None):
     return client
 
 
-@pytest.mark.asyncio
 class TestClearStaleTagLinks:
     async def test_clears_other_spools_with_same_tag(self):
         target_tag = "AABBCCDDEEFF0011"
@@ -99,7 +96,6 @@ class TestClearStaleTagLinks:
         assert client.merge_spool_extra.call_count == 2
 
 
-@pytest.mark.asyncio
 class TestClearStaleSlotFallbackTagLinks:
     async def test_computes_fallback_tag_and_clears(self):
         serial = "ABCDEF123456"

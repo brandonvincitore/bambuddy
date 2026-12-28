@@ -7,6 +7,7 @@ a reference image of the empty plate.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -142,8 +143,6 @@ class PlateDetector:
 
     def _load_metadata(self, printer_id: int) -> dict:
         """Load metadata for a printer's references."""
-        import json
-
         meta_path = self._get_metadata_path(printer_id)
         if meta_path.exists():
             try:
@@ -155,8 +154,6 @@ class PlateDetector:
 
     def _save_metadata(self, printer_id: int, metadata: dict) -> None:
         """Save metadata for a printer's references."""
-        import json
-
         meta_path = self._get_metadata_path(printer_id)
         with open(meta_path, "w") as f:
             json.dump(metadata, f, indent=2)
@@ -248,11 +245,9 @@ class PlateDetector:
         if not path.exists():
             return False
 
-        # Delete image
         logger.info("Deleting reference %s for printer %s: %s", index, printer_id, path)
         path.unlink()
 
-        # Remove from metadata
         metadata = self._load_metadata(printer_id)
         refs = metadata.get("references", {})
         if str(index) in refs:
@@ -260,13 +255,11 @@ class PlateDetector:
         metadata["references"] = refs
         self._save_metadata(printer_id, metadata)
 
-        # Shift remaining references down to fill the gap
         for i in range(index + 1, self.MAX_REFERENCES):
             old_img = _get_calibration_dir() / f"printer_{printer_id}_ref_{i}.jpg"
             new_img = _get_calibration_dir() / f"printer_{printer_id}_ref_{i - 1}.jpg"
             if old_img.exists():
                 old_img.rename(new_img)
-                # Also shift metadata
                 if str(i) in refs:
                     refs[str(i - 1)] = refs[str(i)]
                     del refs[str(i)]
@@ -350,23 +343,19 @@ class PlateDetector:
         from datetime import datetime
 
         try:
-            # Decode image
             nparr = np.frombuffer(image_data, np.uint8)
             frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
             if frame is None:
                 return False, "Failed to decode image", -1
 
-            # Get existing references count
             existing_refs = self._get_reference_paths(printer_id)
             num_existing = len(existing_refs)
 
-            # If all slots are full, rotate (remove oldest)
             if num_existing >= self.MAX_REFERENCES:
                 self._rotate_references(printer_id)
                 num_existing = self.MAX_REFERENCES - 1
 
-            # Save to next available slot
             slot_index = num_existing
             reference_path = _get_calibration_dir() / f"printer_{printer_id}_ref_{slot_index}.jpg"
             write_success = cv2.imwrite(str(reference_path), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
@@ -375,7 +364,6 @@ class PlateDetector:
                 logger.error("cv2.imwrite failed for %s", reference_path)
                 return False, "Failed to save reference image", -1
 
-            # Verify the file actually exists and has content
             if not reference_path.exists():
                 logger.error("Reference image not found after save: %s", reference_path)
                 return False, "Reference image not found after save", -1
@@ -388,7 +376,6 @@ class PlateDetector:
 
             logger.info("Saved reference image: %s (%s bytes)", reference_path, file_size)
 
-            # Save metadata
             metadata = self._load_metadata(printer_id)
             if "references" not in metadata:
                 metadata["references"] = {}
@@ -446,7 +433,6 @@ class PlateDetector:
                     needs_calibration=True,
                 )
 
-            # Decode current image
             nparr = np.frombuffer(image_data, np.uint8)
             current_frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
@@ -459,17 +445,14 @@ class PlateDetector:
                     failure_reason="decode_failed",
                 )
 
-            # Extract ROI from current frame
             current_roi, x_start, y_start, roi_width, roi_height = self._extract_roi(current_frame)
             current_processed = self._preprocess_for_comparison(current_roi)
 
-            # Compare against all references, find best match (lowest difference)
             best_difference_percent = float("inf")
             best_ref_idx = -1
             best_diff = None
 
             for idx, ref_path in enumerate(reference_paths):
-                # Load reference image
                 reference_frame = cv2.imread(str(ref_path), cv2.IMREAD_COLOR)
                 if reference_frame is None:
                     continue
@@ -478,14 +461,11 @@ class PlateDetector:
                 if current_frame.shape != reference_frame.shape:
                     reference_frame = cv2.resize(reference_frame, (current_frame.shape[1], current_frame.shape[0]))
 
-                # Extract ROI and preprocess
                 reference_roi, _, _, _, _ = self._extract_roi(reference_frame)
                 reference_processed = self._preprocess_for_comparison(reference_roi)
 
-                # Calculate absolute difference
                 diff = cv2.absdiff(current_processed, reference_processed)
 
-                # Calculate mean difference as percentage
                 mean_diff = np.mean(diff)
                 difference_percent = (mean_diff / 255.0) * 100
 
@@ -505,10 +485,8 @@ class PlateDetector:
 
             difference_percent = best_difference_percent
 
-            # Determine if plate is empty (use best match)
             is_empty = difference_percent < self.difference_threshold
 
-            # Calculate confidence
             if is_empty:
                 # Higher confidence when very little difference
                 confidence = 1.0 - min(1.0, difference_percent / self.difference_threshold)
@@ -516,7 +494,6 @@ class PlateDetector:
                 # Higher confidence when clearly different
                 confidence = min(1.0, difference_percent / (self.difference_threshold * 2))
 
-            # Generate message
             num_refs = len(reference_paths)
             if is_empty:
                 message = (
@@ -525,12 +502,10 @@ class PlateDetector:
             else:
                 message = f"Objects detected on plate (difference: {difference_percent:.1f}%, best ref {best_ref_idx + 1}/{num_refs})"
 
-            # Generate debug image if requested
             debug_image = None
             if include_debug_image and best_diff is not None:
                 debug_frame = current_frame.copy()
 
-                # Draw ROI rectangle
                 cv2.rectangle(
                     debug_frame,
                     (x_start, y_start),
@@ -552,7 +527,6 @@ class PlateDetector:
                 roi_overlay = debug_frame[y_start : y_start + roi_height, x_start : x_start + roi_width]
                 cv2.addWeighted(diff_colored, 0.5, roi_overlay, 0.5, 0, roi_overlay)
 
-                # Add status text
                 status_text = "EMPTY" if is_empty else "OBJECTS DETECTED"
                 color = (0, 255, 0) if is_empty else (0, 0, 255)
                 cv2.putText(debug_frame, status_text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, color, 2)
@@ -575,7 +549,6 @@ class PlateDetector:
                     2,
                 )
 
-                # Encode debug image as JPEG
                 _, buffer = cv2.imencode(".jpg", debug_frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
                 debug_image = buffer.tobytes()
 
@@ -748,7 +721,6 @@ async def check_plate_empty(
             failure_reason="no_camera_frame",
         )
 
-    # Analyze the captured frame
     detector = PlateDetector(roi=roi)
     result = detector.analyze_frame(image_data, printer_id, plate_type, include_debug_image)
 

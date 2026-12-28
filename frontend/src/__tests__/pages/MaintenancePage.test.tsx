@@ -1,7 +1,3 @@
-/**
- * Tests for the MaintenancePage component.
- */
-
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { render } from '../utils';
@@ -75,7 +71,6 @@ describe('MaintenancePage', () => {
         return HttpResponse.json(mockMaintenanceTasks);
       }),
       http.get('/api/v1/maintenance/overview', () => {
-        // Overview is an array of printer summaries
         return HttpResponse.json([
           {
             printer_id: 1,
@@ -126,15 +121,6 @@ describe('MaintenancePage', () => {
         expect(screen.getByText('Maintenance')).toBeInTheDocument();
       });
     });
-
-    it('renders maintenance page content', async () => {
-      render(<MaintenancePage />);
-
-      await waitFor(() => {
-        // Page should render with printer tabs or tasks
-        expect(screen.getByText('Maintenance')).toBeInTheDocument();
-      });
-    });
   });
 
   describe('printer tabs', () => {
@@ -142,7 +128,6 @@ describe('MaintenancePage', () => {
       render(<MaintenancePage />);
 
       await waitFor(() => {
-        // Should show printer name in tabs
         expect(screen.getByText('X1 Carbon')).toBeInTheDocument();
       });
     });

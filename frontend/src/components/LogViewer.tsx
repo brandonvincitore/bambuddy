@@ -45,7 +45,6 @@ export function LogViewer() {
   const [isStreaming, setIsStreaming] = useState(false);
   const logContainerRef = useRef<HTMLDivElement>(null);
 
-  // Fetch logs with polling when streaming is enabled
   const { data, isLoading, refetch } = useQuery({
     queryKey: ['application-logs', levelFilter, searchQuery],
     queryFn: () =>
@@ -58,7 +57,6 @@ export function LogViewer() {
     enabled: isExpanded, // Only fetch when viewer is expanded
   });
 
-  // Stop streaming when viewer is collapsed
   useEffect(() => {
     if (!isExpanded) {
       setIsStreaming(false);
@@ -72,7 +70,6 @@ export function LogViewer() {
     },
   });
 
-  // Auto-scroll to bottom when new logs arrive
   useEffect(() => {
     if (autoScroll && logContainerRef.current && data?.entries) {
       logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
@@ -151,13 +148,10 @@ export function LogViewer() {
         </div>
       </button>
 
-      {/* Expanded content */}
       {isExpanded && (
         <div className="border-t border-bambu-dark-tertiary">
-          {/* Controls */}
           <div className="flex flex-col gap-2 p-4 border-b border-bambu-dark-tertiary">
             <div className="flex items-center gap-2 flex-wrap">
-              {/* Start/Stop streaming button */}
               {isStreaming ? (
                 <button
                   onClick={(e) => {
@@ -183,7 +177,6 @@ export function LogViewer() {
                 </button>
               )}
 
-              {/* Clear button */}
               <button
                 onClick={() => clearMutation.mutate()}
                 disabled={clearMutation.isPending || entries.length === 0}
@@ -193,7 +186,6 @@ export function LogViewer() {
                 {t('common.clear')}
               </button>
 
-              {/* Refresh button */}
               <button
                 onClick={() => refetch()}
                 disabled={isLoading}
@@ -204,7 +196,6 @@ export function LogViewer() {
 
               <div className="flex-1" />
 
-              {/* Auto-scroll toggle */}
               <label className="flex items-center gap-2 text-sm text-bambu-gray cursor-pointer">
                 <input
                   type="checkbox"
@@ -215,15 +206,12 @@ export function LogViewer() {
                 {t('logViewer.autoScroll')}
               </label>
 
-              {/* Entry count */}
               <span className="text-sm text-bambu-gray">
                 {data?.filtered_count ?? 0}/{data?.total_in_file ?? 0}
               </span>
             </div>
 
-            {/* Search and Filter Row */}
             <div className="flex items-center gap-2">
-              {/* Search input */}
               <div className="relative flex-1">
                 <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray" />
                 <input
@@ -243,7 +231,6 @@ export function LogViewer() {
                 )}
               </div>
 
-              {/* Level filter */}
               <div className="flex items-center gap-1 bg-bambu-dark-secondary rounded border border-bambu-dark-tertiary">
                 <button
                   onClick={() => setLevelFilter('ALL')}
@@ -274,7 +261,6 @@ export function LogViewer() {
             </div>
           </div>
 
-          {/* Log Content */}
           <div
             ref={logContainerRef}
             className="overflow-auto font-mono text-xs bg-black min-h-[300px] max-h-[500px]"
@@ -336,7 +322,6 @@ export function LogViewer() {
             )}
           </div>
 
-          {/* Footer */}
           <div className="flex items-center justify-between p-3 border-t border-bambu-dark-tertiary text-sm text-bambu-gray">
             {isStreaming ? (
               <span className="flex items-center gap-2">

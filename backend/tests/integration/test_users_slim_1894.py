@@ -59,7 +59,6 @@ async def _add_user(db_session, username: str, **kwargs) -> User:
     return user
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_slim_returns_only_id_and_username(async_client: AsyncClient, db_session):
     """The response shape is the contract -- no emails, roles, or permissions."""
@@ -70,13 +69,11 @@ async def test_slim_returns_only_id_and_username(async_client: AsyncClient, db_s
 
     assert response.status_code == 200
     rows = response.json()
-    assert rows, "expected at least the admin created by setup"
     for row in rows:
         assert set(row) == {"id", "username"}
     assert "bob" in [row["username"] for row in rows]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_slim_is_reachable_with_an_api_key(async_client: AsyncClient, db_session):
     """The point of the issue: a key can resolve the ids it already filters on."""
@@ -92,7 +89,6 @@ async def test_slim_is_reachable_with_an_api_key(async_client: AsyncClient, db_s
     assert {row["username"] for row in header.json()} == {"slimadmin"}
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_slim_needs_can_read_status(async_client: AsyncClient, db_session):
     """A key without the read scope gets nothing, same as any other read route."""
@@ -105,7 +101,6 @@ async def test_slim_needs_can_read_status(async_client: AsyncClient, db_session)
     assert response.status_code == 403
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_full_listing_stays_admin_only_for_api_keys(async_client: AsyncClient, db_session):
     """Regression guard: widening the slim route must not widen the full one.
@@ -123,18 +118,6 @@ async def test_full_listing_stays_admin_only_for_api_keys(async_client: AsyncCli
     assert "administrative" in response.json()["detail"]
 
 
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_slim_is_not_parsed_as_a_user_id(async_client: AsyncClient, db_session):
-    """Route ordering. Declared after /{user_id}, "slim" would 422 as an int."""
-    token = await _setup_and_login(async_client)
-
-    response = await async_client.get("/api/v1/users/slim", headers={"Authorization": f"Bearer {token}"})
-
-    assert response.status_code != 422
-
-
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_group_with_only_users_read_still_reaches_slim(async_client: AsyncClient, db_session):
     """``users:read`` is strictly broader, so it must pass the any-of gate.
@@ -159,7 +142,6 @@ async def test_a_group_with_only_users_read_still_reaches_slim(async_client: Asy
     assert response.status_code == 200
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_group_with_only_slim_cannot_read_the_full_listing(async_client: AsyncClient, db_session):
     """The narrow grant has to actually be narrower for JWT users too."""

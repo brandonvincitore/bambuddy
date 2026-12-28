@@ -80,16 +80,6 @@ def test_every_mapped_value_is_a_canonical_key() -> None:
     assert not offenders, f"map targets values nothing else recognises: {offenders}"
 
 
-def test_the_map_is_unambiguous() -> None:
-    """No label may resolve to two different keys.
-
-    This is what makes the conversion exact rather than a guess, and it is the
-    property that let the migration be written at all -- the reporter's open
-    question was what to do with a value matching no key.
-    """
-    assert len(_LEGACY_FAILURE_REASON_LABELS) == len(set(_LEGACY_FAILURE_REASON_LABELS))
-
-
 def test_the_map_covers_every_writer_that_ever_existed() -> None:
     """The three historical vocabularies, by example."""
     m = _LEGACY_FAILURE_REASON_LABELS

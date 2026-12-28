@@ -18,7 +18,6 @@ import { GitHubBackupSettings } from '../../components/GitHubBackupSettings';
 import { setAuthToken } from '../../api/client';
 
 afterEach(() => {
-  server.resetHandlers();
   setAuthToken(null);
 });
 

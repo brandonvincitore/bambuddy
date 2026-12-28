@@ -9,25 +9,13 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from backend.app.models.group import Group
+from backend.tests.integration.test_printer_scope_1727 import _admin_token, _auth
 
 
-async def _setup_admin(async_client: AsyncClient) -> dict[str, str]:
-    await async_client.post(
-        "/api/v1/auth/setup",
-        json={"auth_enabled": True, "admin_username": "gadmin", "admin_password": "AdminPass1!"},
-    )
-    resp = await async_client.post(
-        "/api/v1/auth/login",
-        json={"username": "gadmin", "password": "AdminPass1!"},
-    )
-    return {"Authorization": f"Bearer {resp.json()['access_token']}"}
-
-
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_update_group_permissions_persists(async_client: AsyncClient, db_session):
     """PATCH /groups/{id} with a new permissions list must persist to DB (#1083)."""
-    headers = await _setup_admin(async_client)
+    headers = _auth(await _admin_token(async_client))
 
     create = await async_client.post(
         "/api/v1/groups/",
@@ -40,7 +28,6 @@ async def test_update_group_permissions_persists(async_client: AsyncClient, db_s
     assert create.status_code == 201
     gid = create.json()["id"]
 
-    # Update to a wholly different set
     update = await async_client.patch(
         f"/api/v1/groups/{gid}",
         headers=headers,
@@ -59,11 +46,10 @@ async def test_update_group_permissions_persists(async_client: AsyncClient, db_s
     assert sorted(result.scalar_one().permissions or []) == ["groups:read", "users:read"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_update_group_to_empty_permissions(async_client: AsyncClient, db_session):
     """Clearing all permissions via PATCH must result in an empty list, not a no-op."""
-    headers = await _setup_admin(async_client)
+    headers = _auth(await _admin_token(async_client))
 
     create = await async_client.post(
         "/api/v1/groups/",
@@ -84,11 +70,10 @@ async def test_update_group_to_empty_permissions(async_client: AsyncClient, db_s
     assert got.json()["permissions"] == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_update_group_without_permissions_field_preserves_existing(async_client: AsyncClient, db_session):
     """PATCH without a permissions field (None) must leave the existing list untouched."""
-    headers = await _setup_admin(async_client)
+    headers = _auth(await _admin_token(async_client))
 
     create = await async_client.post(
         "/api/v1/groups/",
@@ -97,7 +82,6 @@ async def test_update_group_without_permissions_field_preserves_existing(async_c
     )
     gid = create.json()["id"]
 
-    # Only update description
     update = await async_client.patch(
         f"/api/v1/groups/{gid}",
         headers=headers,
@@ -108,11 +92,10 @@ async def test_update_group_without_permissions_field_preserves_existing(async_c
     assert update.json()["description"] == "updated"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_update_group_invalid_permission_rejected(async_client: AsyncClient):
     """Invalid permission strings yield 400 and do not persist."""
-    headers = await _setup_admin(async_client)
+    headers = _auth(await _admin_token(async_client))
 
     create = await async_client.post(
         "/api/v1/groups/",
@@ -129,6 +112,5 @@ async def test_update_group_invalid_permission_rejected(async_client: AsyncClien
     assert update.status_code == 400
     assert "Invalid permissions" in update.json()["detail"]
 
-    # Existing value unchanged
     got = await async_client.get(f"/api/v1/groups/{gid}", headers=headers)
     assert got.json()["permissions"] == ["printers:read"]

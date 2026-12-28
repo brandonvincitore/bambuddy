@@ -1,15 +1,5 @@
-/**
- * Tests for SpoolBuddySettingsPage:
- * - Renders 5 tabs (Device, Display, Scale, Updates, System)
- * - Device tab shows hostname, IP, NFC status
- * - Updates tab shows "Check for Updates" button
- * - System tab shows OS stats
- * - Tab switching works
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor, fireEvent } from '@testing-library/react';
-import React from 'react';
 import { render } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, Outlet } from 'react-router-dom';
@@ -84,17 +74,11 @@ const mockOutletContext = {
     unknownTagUid: null,
     deviceOnline: true,
     deviceId: 'sb-test-001',
-    remainingWeight: null,
-    netWeight: null,
   },
   setAlert: vi.fn(),
   displayBrightness: 80,
   setDisplayBrightness: vi.fn(),
 };
-
-function OutletWrapper() {
-  return <Outlet context={mockOutletContext} />;
-}
 
 function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
@@ -102,13 +86,18 @@ function renderPage() {
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={['/spoolbuddy/settings']}>
         <Routes>
-          <Route element={<OutletWrapper />}>
+          <Route element={<Outlet context={mockOutletContext} />}>
             <Route path="spoolbuddy/settings" element={<SpoolBuddySettingsPage />} />
           </Route>
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>
   );
+}
+
+async function renderTab(label: string) {
+  renderPage();
+  fireEvent.click(await screen.findByText(label));
 }
 
 describe('SpoolBuddySettingsPage', () => {
@@ -150,11 +139,7 @@ describe('SpoolBuddySettingsPage', () => {
   });
 
   it('switching to Updates tab shows Check for Updates and Force Update buttons', async () => {
-    renderPage();
-    await waitFor(() => {
-      expect(screen.getByText('Updates')).toBeDefined();
-    });
-    fireEvent.click(screen.getByText('Updates'));
+    await renderTab('Updates');
     await waitFor(() => {
       expect(screen.getByText('Check for Updates')).toBeDefined();
       expect(screen.getByText('Force Update')).toBeDefined();
@@ -162,22 +147,14 @@ describe('SpoolBuddySettingsPage', () => {
   });
 
   it('Updates tab shows current version', async () => {
-    renderPage();
-    await waitFor(() => {
-      expect(screen.getByText('Updates')).toBeDefined();
-    });
-    fireEvent.click(screen.getByText('Updates'));
+    await renderTab('Updates');
     await waitFor(() => {
       expect(screen.getByText('1.2.3')).toBeDefined();
     });
   });
 
   it('Updates tab shows SSH Setup section', async () => {
-    renderPage();
-    await waitFor(() => {
-      expect(screen.getByText('Updates')).toBeDefined();
-    });
-    fireEvent.click(screen.getByText('Updates'));
+    await renderTab('Updates');
     await waitFor(() => {
       expect(screen.getByText('SSH Setup')).toBeDefined();
     });
@@ -190,33 +167,21 @@ describe('SpoolBuddySettingsPage', () => {
       latest_version: '1.3.0',
       update_available: true,
     });
-    renderPage();
-    await waitFor(() => {
-      expect(screen.getByText('Updates')).toBeDefined();
-    });
-    fireEvent.click(screen.getByText('Updates'));
+    await renderTab('Updates');
     await waitFor(() => {
       expect(screen.getByText('Apply Update')).toBeDefined();
     });
   });
 
   it('switching to Display tab shows Brightness', async () => {
-    renderPage();
-    await waitFor(() => {
-      expect(screen.getByText('Display')).toBeDefined();
-    });
-    fireEvent.click(screen.getByText('Display'));
+    await renderTab('Display');
     await waitFor(() => {
       expect(screen.getByText('Brightness')).toBeDefined();
     });
   });
 
   it('switching to Scale tab shows Tare and Calibrate buttons', async () => {
-    renderPage();
-    await waitFor(() => {
-      expect(screen.getByText('Scale')).toBeDefined();
-    });
-    fireEvent.click(screen.getByText('Scale'));
+    await renderTab('Scale');
     await waitFor(() => {
       expect(screen.getByText('Tare')).toBeDefined();
       expect(screen.getByText('Calibrate')).toBeDefined();
@@ -224,11 +189,7 @@ describe('SpoolBuddySettingsPage', () => {
   });
 
   it('System tab shows CPU info', async () => {
-    renderPage();
-    await waitFor(() => {
-      expect(screen.getByText('System')).toBeDefined();
-    });
-    fireEvent.click(screen.getByText('System'));
+    await renderTab('System');
     await waitFor(() => {
       expect(screen.getByText('CPU')).toBeDefined();
       expect(screen.getByText('4')).toBeDefined(); // cpu_count
@@ -237,11 +198,7 @@ describe('SpoolBuddySettingsPage', () => {
   });
 
   it('System tab shows memory stats', async () => {
-    renderPage();
-    await waitFor(() => {
-      expect(screen.getByText('System')).toBeDefined();
-    });
-    fireEvent.click(screen.getByText('System'));
+    await renderTab('System');
     await waitFor(() => {
       expect(screen.getByText('Memory')).toBeDefined();
       expect(screen.getByText('512 / 1024 MB')).toBeDefined();
@@ -249,11 +206,7 @@ describe('SpoolBuddySettingsPage', () => {
   });
 
   it('System tab shows disk stats', async () => {
-    renderPage();
-    await waitFor(() => {
-      expect(screen.getByText('System')).toBeDefined();
-    });
-    fireEvent.click(screen.getByText('System'));
+    await renderTab('System');
     await waitFor(() => {
       expect(screen.getByText('Disk')).toBeDefined();
       expect(screen.getByText('8.2 / 29.7 GB')).toBeDefined();
@@ -261,11 +214,7 @@ describe('SpoolBuddySettingsPage', () => {
   });
 
   it('System tab shows OS info', async () => {
-    renderPage();
-    await waitFor(() => {
-      expect(screen.getByText('System')).toBeDefined();
-    });
-    fireEvent.click(screen.getByText('System'));
+    await renderTab('System');
     await waitFor(() => {
       expect(screen.getByText('Raspbian GNU/Linux 12')).toBeDefined();
       expect(screen.getByText('aarch64')).toBeDefined();
@@ -301,11 +250,7 @@ describe('SpoolBuddySettingsPage', () => {
       system_stats: null,
       online: true,
     }]);
-    renderPage();
-    await waitFor(() => {
-      expect(screen.getByText('System')).toBeDefined();
-    });
-    fireEvent.click(screen.getByText('System'));
+    await renderTab('System');
     await waitFor(() => {
       expect(screen.getByText('Waiting for system stats...')).toBeDefined();
     });

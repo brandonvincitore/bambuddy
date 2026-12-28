@@ -45,7 +45,6 @@ def scheduler():
     return PrintScheduler()
 
 
-@pytest.mark.asyncio
 async def test_future_start_after_not_dispatched(scheduler, db_session, printer_factory):
     row = await _make_row(db_session, printer_factory, start_after=_utcnow_naive() + timedelta(hours=2))
     with patch("backend.app.services.print_scheduler.printer_manager") as mock_pm:
@@ -55,7 +54,6 @@ async def test_future_start_after_not_dispatched(scheduler, db_session, printer_
     assert row.status == "pending"
 
 
-@pytest.mark.asyncio
 async def test_due_row_dispatches_and_goes_running(scheduler, db_session, printer_factory):
     row = await _make_row(
         db_session, printer_factory, start_after=_utcnow_naive() - timedelta(minutes=1), filament="PETG"
@@ -77,7 +75,6 @@ async def test_due_row_dispatches_and_goes_running(scheduler, db_session, printe
     assert scheduler._drying_in_progress.get(row.printer_id)
 
 
-@pytest.mark.asyncio
 async def test_null_start_after_dispatches_immediately(scheduler, db_session, printer_factory):
     row = await _make_row(db_session, printer_factory, start_after=None)
     with (
@@ -91,7 +88,6 @@ async def test_null_start_after_dispatches_immediately(scheduler, db_session, pr
     assert row.status == "running"
 
 
-@pytest.mark.asyncio
 async def test_busy_printer_stays_pending_with_reason(scheduler, db_session, printer_factory):
     row = await _make_row(db_session, printer_factory, start_after=None)
     with (
@@ -106,7 +102,6 @@ async def test_busy_printer_stays_pending_with_reason(scheduler, db_session, pri
     assert row.waiting_reason == "printer_busy"
 
 
-@pytest.mark.asyncio
 async def test_offline_printer_stays_pending(scheduler, db_session, printer_factory):
     row = await _make_row(db_session, printer_factory, start_after=None)
     with patch("backend.app.services.print_scheduler.printer_manager") as mock_pm:
@@ -117,40 +112,29 @@ async def test_offline_printer_stays_pending(scheduler, db_session, printer_fact
     assert row.waiting_reason == "printer_offline"
 
 
-@pytest.mark.asyncio
-async def test_ams_blocked_stays_pending(scheduler, db_session, printer_factory):
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [
+        (2, "ams_blocked"),
+        (3, "ams_retract_filament"),
+        (1, "ams_power_required"),
+        (8, "ams_power_required"),
+    ],
+)
+async def test_drying_block_stays_pending(scheduler, db_session, printer_factory, code, reason):
     row = await _make_row(db_session, printer_factory, start_after=None)
     with (
         patch("backend.app.services.print_scheduler.printer_manager") as mock_pm,
         patch.object(scheduler, "_is_printer_idle", return_value=True),
     ):
-        mock_pm.get_status.return_value = _mock_state(dry_sf_reason=[2])
+        mock_pm.get_status.return_value = _mock_state(dry_sf_reason=[code])
         await scheduler._check_scheduled_dryings(db_session)
     mock_pm.send_drying_command.assert_not_called()
     await db_session.refresh(row)
     assert row.status == "pending"
-    assert row.waiting_reason == "ams_blocked"
+    assert row.waiting_reason == reason
 
 
-@pytest.mark.asyncio
-async def test_retract_block_gets_its_own_waiting_reason(scheduler, db_session, printer_factory):
-    """Code 3 is user-actionable (retract the filament), so it says so rather
-    than bucketing into the generic blocked message.
-    """
-    row = await _make_row(db_session, printer_factory, start_after=None)
-    with (
-        patch("backend.app.services.print_scheduler.printer_manager") as mock_pm,
-        patch.object(scheduler, "_is_printer_idle", return_value=True),
-    ):
-        mock_pm.get_status.return_value = _mock_state(dry_sf_reason=[3])
-        await scheduler._check_scheduled_dryings(db_session)
-    mock_pm.send_drying_command.assert_not_called()
-    await db_session.refresh(row)
-    assert row.status == "pending"
-    assert row.waiting_reason == "ams_retract_filament"
-
-
-@pytest.mark.asyncio
 async def test_power_block_outranks_retract(scheduler, db_session, printer_factory):
     """Both blocking at once: power is the one that has to be fixed first."""
     row = await _make_row(db_session, printer_factory, start_after=None)
@@ -164,24 +148,6 @@ async def test_power_block_outranks_retract(scheduler, db_session, printer_facto
     assert row.waiting_reason == "ams_power_required"
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("code", [1, 8])
-async def test_power_block_gets_its_own_waiting_reason(scheduler, db_session, printer_factory, code):
-    """A run the user has to unblock says so, rather than waiting silently."""
-    row = await _make_row(db_session, printer_factory, start_after=None)
-    with (
-        patch("backend.app.services.print_scheduler.printer_manager") as mock_pm,
-        patch.object(scheduler, "_is_printer_idle", return_value=True),
-    ):
-        mock_pm.get_status.return_value = _mock_state(dry_sf_reason=[code])
-        await scheduler._check_scheduled_dryings(db_session)
-    mock_pm.send_drying_command.assert_not_called()
-    await db_session.refresh(row)
-    assert row.status == "pending"
-    assert row.waiting_reason == "ams_power_required"
-
-
-@pytest.mark.asyncio
 async def test_screen_only_model_fails_instead_of_dispatching(scheduler, db_session, printer_factory):
     """A P1S acks the publish and ignores it; dispatching would silently self-cancel."""
     printer = await printer_factory(model="P1S")
@@ -205,7 +171,6 @@ async def test_screen_only_model_fails_instead_of_dispatching(scheduler, db_sess
     assert row.completed_at is not None
 
 
-@pytest.mark.asyncio
 async def test_firmware_below_minimum_fails(scheduler, db_session, printer_factory):
     row = await _make_row(db_session, printer_factory, start_after=None)
     with (
@@ -223,7 +188,6 @@ async def test_firmware_below_minimum_fails(scheduler, db_session, printer_facto
     assert row.completed_at is not None
 
 
-@pytest.mark.asyncio
 async def test_empty_filament_backfills_from_loaded_tray(scheduler, db_session, printer_factory):
     """Matches the immediate endpoint, which sends the loaded type rather than PLA."""
     row = await _make_row(db_session, printer_factory, start_after=None, filament="")
@@ -243,7 +207,6 @@ async def test_empty_filament_backfills_from_loaded_tray(scheduler, db_session, 
     assert row.filament == "PETG"
 
 
-@pytest.mark.asyncio
 async def test_empty_filament_falls_back_to_pla(scheduler, db_session, printer_factory):
     await _make_row(db_session, printer_factory, start_after=None, filament="")
     with (
@@ -257,7 +220,6 @@ async def test_empty_filament_falls_back_to_pla(scheduler, db_session, printer_f
     assert mock_pm.send_drying_command.call_args.kwargs["filament"] == "PLA"
 
 
-@pytest.mark.asyncio
 async def test_finished_rows_pruned_after_retention(scheduler, db_session, printer_factory):
     printer = await printer_factory()
     stale = ScheduledDrying(
@@ -287,7 +249,6 @@ async def test_finished_rows_pruned_after_retention(scheduler, db_session, print
     assert recent.id in remaining
 
 
-@pytest.mark.asyncio
 async def test_prune_does_not_run_on_every_pass(scheduler, db_session, printer_factory):
     """The prune is throttled, because issuing the DELETE is what starts a
     write transaction and this method runs every 3s while the queue dispatches.
@@ -327,7 +288,6 @@ async def test_prune_does_not_run_on_every_pass(scheduler, db_session, printer_f
         assert second.id not in (await db_session.execute(select(ScheduledDrying.id))).scalars().all()
 
 
-@pytest.mark.asyncio
 async def test_a_finished_run_releases_the_printer_without_auto_drying(scheduler, db_session, printer_factory):
     """_drying_in_progress must not outlive the run that set it.
 
@@ -390,7 +350,6 @@ async def test_a_finished_run_releases_the_printer_without_auto_drying(scheduler
     assert tomorrow.waiting_reason is None
 
 
-@pytest.mark.asyncio
 async def test_a_route_cancel_releases_the_printer(scheduler, db_session, printer_factory):
     """The DELETE route flips the row to cancelled in the database and sends the
     stop, but knows nothing about the scheduler's in-memory map. The next pass
@@ -421,7 +380,6 @@ async def test_a_route_cancel_releases_the_printer(scheduler, db_session, printe
     assert printer_id not in scheduler._scheduled_drying_printer_ids
 
 
-@pytest.mark.asyncio
 async def test_running_completes_after_duration(scheduler, db_session, printer_factory):
     row = await _make_row(
         db_session,
@@ -438,7 +396,6 @@ async def test_running_completes_after_duration(scheduler, db_session, printer_f
     assert row.completed_at is not None
 
 
-@pytest.mark.asyncio
 async def test_running_interrupted_by_print_requeues(scheduler, db_session, printer_factory):
     row = await _make_row(
         db_session,
@@ -459,7 +416,6 @@ async def test_running_interrupted_by_print_requeues(scheduler, db_session, prin
     assert row.waiting_reason == "interrupted"
 
 
-@pytest.mark.asyncio
 async def test_running_stopped_while_idle_cancels(scheduler, db_session, printer_factory):
     """A stop on an idle printer is deliberate; the row must not resurrect."""
     row = await _make_row(
@@ -480,7 +436,6 @@ async def test_running_stopped_while_idle_cancels(scheduler, db_session, printer
     assert row.completed_at is not None
 
 
-@pytest.mark.asyncio
 async def test_running_within_grace_untouched(scheduler, db_session, printer_factory):
     row = await _make_row(
         db_session,
@@ -496,7 +451,6 @@ async def test_running_within_grace_untouched(scheduler, db_session, printer_fac
     assert row.status == "running"
 
 
-@pytest.mark.asyncio
 async def test_scheduled_drying_survives_auto_drying_stop_all(scheduler, db_session, printer_factory):
     """Regression (#2638): a running scheduled drying must not be stopped or
     untracked by _check_auto_drying's stop-all branch, even in the default
@@ -530,7 +484,6 @@ async def test_scheduled_drying_survives_auto_drying_stop_all(scheduler, db_sess
     assert row.printer_id in scheduler._scheduled_drying_printer_ids
 
 
-@pytest.mark.asyncio
 async def test_second_pending_row_for_same_printer_does_not_dispatch(scheduler, db_session, printer_factory):
     """Regression (#2638): two pending rows for the same printer must not both
     dispatch in the same tick; the second should see the first's dispatch and
@@ -562,7 +515,6 @@ async def test_second_pending_row_for_same_printer_does_not_dispatch(scheduler, 
     assert row2.waiting_reason == "already_drying"
 
 
-@pytest.mark.asyncio
 async def test_earliest_start_after_dispatches_first(scheduler, db_session, printer_factory):
     """Two rows due on one printer: the earlier schedule starts, not an arbitrary one."""
     printer = await printer_factory()
@@ -594,7 +546,6 @@ async def test_earliest_start_after_dispatches_first(scheduler, db_session, prin
     assert later.status == "pending"
 
 
-@pytest.mark.asyncio
 async def test_malformed_ams_id_does_not_throw_while_running(scheduler, db_session, printer_factory):
     """_update_running_scheduled_drying runs inside check_queue: a throw here
     would cost the whole pass, print dispatch included, on every tick.
@@ -629,7 +580,6 @@ def _parked_state(ams_id=0, dry_time=720):
     return state
 
 
-@pytest.mark.asyncio
 async def test_running_with_a_ticking_countdown_stays_running(scheduler, db_session, printer_factory):
     row = await _make_row(
         db_session, printer_factory, status="running", started_at=_utcnow_naive() - timedelta(minutes=30)
@@ -641,7 +591,6 @@ async def test_running_with_a_ticking_countdown_stays_running(scheduler, db_sess
     assert row.status == "running"
 
 
-@pytest.mark.asyncio
 async def test_running_with_a_parked_countdown_during_a_print_requeues(scheduler, db_session, printer_factory):
     """#2896: a timer the printer took but never runs would keep the row
     "running" forever. Mid-print it is re-queued like any interruption."""
@@ -663,7 +612,6 @@ async def test_running_with_a_parked_countdown_during_a_print_requeues(scheduler
     assert row.printer_id not in scheduler._scheduled_drying_printer_ids
 
 
-@pytest.mark.asyncio
 async def test_running_with_a_parked_countdown_on_an_idle_printer_fails(scheduler, db_session, printer_factory):
     """Parked with nothing else running is a refusal, not a user stop: the row
     fails with a reason instead of reading as cancelled or retrying forever."""
@@ -683,7 +631,6 @@ async def test_running_with_a_parked_countdown_on_an_idle_printer_fails(schedule
     assert row.completed_at is not None
 
 
-@pytest.mark.asyncio
 async def test_a_parked_timer_does_not_make_a_pending_run_wait(scheduler, db_session, printer_factory):
     """Auto-drying keeps tracking a parked unit so its stop paths still reach it,
     but a scheduled run must not wait "already_drying" on a timer that never ends."""
@@ -701,7 +648,6 @@ async def test_a_parked_timer_does_not_make_a_pending_run_wait(scheduler, db_ses
     assert row.status == "running"
 
 
-@pytest.mark.asyncio
 async def test_real_drying_still_makes_a_pending_run_wait(scheduler, db_session, printer_factory):
     row = await _make_row(db_session, printer_factory, start_after=None)
     scheduler._drying_in_progress[row.printer_id] = 1.0
@@ -717,29 +663,24 @@ async def test_real_drying_still_makes_a_pending_run_wait(scheduler, db_session,
 
 
 class TestDryingIsOnlyParked:
+    @pytest.mark.parametrize(
+        ("second_timer", "only_parked"),
+        [
+            pytest.param(0, True, id="every-timed-unit-parked"),
+            pytest.param(300, False, id="one-unit-still-drying"),
+        ],
+    )
     @patch("backend.app.services.print_scheduler.printer_manager")
-    def test_every_timed_unit_parked(self, mock_pm):
+    def test_only_parked_with_another_ams(self, mock_pm, second_timer, only_parked):
         state = MagicMock()
         state.raw_data = {
             "ams": [
                 {"id": 0, "dry_time": 720, "dry_countdown_stalled": True},
-                {"id": 1, "dry_time": 0},
+                {"id": 1, "dry_time": second_timer},
             ]
         }
         mock_pm.get_status.return_value = state
-        assert PrintScheduler._drying_is_only_parked(1) is True
-
-    @patch("backend.app.services.print_scheduler.printer_manager")
-    def test_one_running_unit_is_enough_to_count_as_drying(self, mock_pm):
-        state = MagicMock()
-        state.raw_data = {
-            "ams": [
-                {"id": 0, "dry_time": 720, "dry_countdown_stalled": True},
-                {"id": 1, "dry_time": 300},
-            ]
-        }
-        mock_pm.get_status.return_value = state
-        assert PrintScheduler._drying_is_only_parked(1) is False
+        assert PrintScheduler._drying_is_only_parked(1) is only_parked
 
     @patch("backend.app.services.print_scheduler.printer_manager")
     def test_no_timer_yet_is_not_parked(self, mock_pm):
@@ -768,7 +709,6 @@ def test_every_failure_detail_has_a_code():
     }
 
 
-@pytest.mark.asyncio
 async def test_a_printer_reading_its_ams_spools_waits_to_dry(scheduler, db_session, printer_factory):
     """A pre-dispatch RFID read is moving the AMS (#3131): drying starts after it."""
     row = await _make_row(db_session, printer_factory, start_after=None)

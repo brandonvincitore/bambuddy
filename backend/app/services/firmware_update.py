@@ -131,7 +131,6 @@ class FirmwareUpdateService:
             "errors": [],
         }
 
-        # Get printer from database
         stmt = select(Printer).where(Printer.id == printer_id)
         db_result = await db.execute(stmt)
         printer = db_result.scalar_one_or_none()
@@ -140,7 +139,6 @@ class FirmwareUpdateService:
             result["errors"].append("Printer not found")
             return result
 
-        # Check printer is connected
         mqtt_client = printer_manager.get_client(printer_id)
         if not mqtt_client or not mqtt_client.state:
             result["errors"].append("Printer not connected")
@@ -150,15 +148,12 @@ class FirmwareUpdateService:
         if state.state not in IDLE_STATES:
             result["errors"].append(PRINTER_BUSY_ERROR)
 
-        # Get current firmware version
         result["current_version"] = state.firmware_version
 
-        # Check SD card
         result["sd_card_present"] = state.sdcard
         if not state.sdcard:
             result["errors"].append("No SD card inserted in printer")
 
-        # Get storage info via FTP
         if state.sdcard:
             try:
                 storage_info = await get_storage_info_async(
@@ -171,7 +166,6 @@ class FirmwareUpdateService:
             except Exception as e:
                 logger.warning("Could not get storage info: %s", e)
 
-        # Check for firmware update
         firmware_service = get_firmware_service()
         model = printer.model or "Unknown"
 
@@ -216,9 +210,7 @@ class FirmwareUpdateService:
         elif not result["update_available"]:
             result["errors"].append("Firmware is already up to date")
 
-        # Check space
         if result["sd_card_free_space"] > 0:
-            # Need firmware size + buffer
             required = result["firmware_size"] + self.MIN_FREE_SPACE_BYTES
             result["space_sufficient"] = result["sd_card_free_space"] >= required
             if not result["space_sufficient"]:
@@ -230,7 +222,6 @@ class FirmwareUpdateService:
             # Couldn't determine space, assume sufficient
             result["space_sufficient"] = True
 
-        # Final check
         result["can_proceed"] = (
             result["sd_card_present"]
             and result["space_sufficient"]
@@ -254,12 +245,10 @@ class FirmwareUpdateService:
         """
         state = get_upload_state(printer_id)
 
-        # Check if already in progress
         if state.status in (FirmwareUploadStatus.DOWNLOADING, FirmwareUploadStatus.UPLOADING):
             logger.warning("Firmware upload already in progress for printer %s", printer_id)
             return False
 
-        # Get printer
         stmt = select(Printer).where(Printer.id == printer_id)
         db_result = await db.execute(stmt)
         printer = db_result.scalar_one_or_none()
@@ -269,16 +258,13 @@ class FirmwareUpdateService:
             state.error = "Printer not found"
             return False
 
-        # Get printer model
         model = printer.model or "Unknown"
 
-        # Reset state
         reset_upload_state(printer_id)
         state = get_upload_state(printer_id)
         state.status = FirmwareUploadStatus.PREPARING
         state.message = "Preparing firmware update..."
 
-        # Run the upload in background
         spawn_background_task(
             self._do_upload(
                 printer_id=printer_id,
@@ -317,7 +303,6 @@ class FirmwareUpdateService:
 
             state.firmware_filename = firmware_path.name
 
-            # Get firmware version for state
             if target_version:
                 state.firmware_version = target_version
             else:
@@ -350,7 +335,6 @@ class FirmwareUpdateService:
                         last_progress = progress
                         state.progress = min(99, progress)  # Cap at 99 until complete
 
-            # Get FTP retry settings
             ftp_retry_enabled, ftp_retry_count, ftp_retry_delay, ftp_timeout = await get_ftp_retry_settings()
 
             # Quiet MQTT while the printer receives the file is no stale link (#3538).
@@ -389,7 +373,6 @@ class FirmwareUpdateService:
             if not success:
                 raise Exception("Failed to upload firmware to printer")
 
-            # Complete
             state.status = FirmwareUploadStatus.COMPLETE
             state.progress = 100
             state.message = (

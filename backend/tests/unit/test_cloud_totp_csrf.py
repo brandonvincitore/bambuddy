@@ -48,7 +48,6 @@ def _service(*, csrf_token: str | None = "csrf-abc123", region: str = "global") 
 
 
 class TestCsrfHandshake:
-    @pytest.mark.asyncio
     async def test_fetches_the_token_before_posting_the_code(self):
         service = _service()
 
@@ -58,27 +57,15 @@ class TestCsrfHandshake:
         service._client.get.assert_awaited_once()
         assert service._client.get.await_args.args[0] == "https://bambulab.com/api/csrf"
 
-    @pytest.mark.asyncio
-    async def test_echoes_the_cookie_in_the_x_bbl_csrf_token_header(self):
-        service = _service(csrf_token="csrf-abc123")
-
-        await service.verify_totp("tfa-key", "123456")
-
+        service._client.post.assert_awaited_once()
         headers = service._client.post.await_args.kwargs["headers"]
         # Pinned deliberately: every other spelling tried against the live
         # endpoint still returned "missing_header".
         assert headers["x-bbl-csrf-token"] == "csrf-abc123"
 
-    @pytest.mark.asyncio
-    async def test_posts_to_the_tfa_endpoint_with_the_key_and_code(self):
-        service = _service()
-
-        await service.verify_totp("tfa-key", "123456")
-
         assert service._client.post.await_args.args[0] == "https://bambulab.com/api/sign-in/tfa"
         assert service._client.post.await_args.kwargs["json"] == {"tfaKey": "tfa-key", "tfaCode": "123456"}
 
-    @pytest.mark.asyncio
     async def test_uses_the_china_origin_for_the_china_region(self):
         service = _service(region="china")
 
@@ -87,7 +74,6 @@ class TestCsrfHandshake:
         assert service._client.get.await_args.args[0] == "https://bambulab.cn/api/csrf"
         assert service._client.post.await_args.args[0] == "https://bambulab.cn/api/sign-in/tfa"
 
-    @pytest.mark.asyncio
     async def test_does_not_post_the_code_when_no_token_could_be_obtained(self):
         service = _service(csrf_token=None)
 
@@ -99,7 +85,6 @@ class TestCsrfHandshake:
         # request Bambu is guaranteed to refuse.
         service._client.post.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_failing_csrf_fetch_is_reported_not_swallowed(self):
         service = _service()
         service._client.get = AsyncMock(side_effect=RuntimeError("connection reset"))
@@ -115,7 +100,6 @@ class TestCsrfRejectionMessage:
     """A CSRF refusal must not read as a wrong code — that misdiagnosis is what
     sent the reporter chasing clock drift and leading-zero parsing."""
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("reason", ["missing_cookie", "missing_header"])
     async def test_csrf_rejection_says_the_code_was_never_checked(self, reason):
         service = _service()
@@ -128,7 +112,6 @@ class TestCsrfRejectionMessage:
         assert "before checking your code" in result["message"]
         assert "Invalid" not in result["message"]
 
-    @pytest.mark.asyncio
     async def test_a_genuinely_wrong_code_still_reports_bambus_own_message(self):
         service = _service()
         service._client.post = AsyncMock(return_value=_response(400, '{"code":5,"error":"Login failed"}'))
@@ -138,7 +121,6 @@ class TestCsrfRejectionMessage:
         assert result["success"] is False
         assert result["message"] == "Login failed"
 
-    @pytest.mark.asyncio
     async def test_expired_session_keeps_its_dedicated_message(self):
         service = _service()
         service._client.post = AsyncMock(return_value=_response(400, '{"message":"tfaKey expired"}'))

@@ -4,10 +4,8 @@ Tests the pure logic functions in ldap_service.py:
 - Config parsing from settings dict
 - LDAP filter escaping (RFC 4515)
 - Group mapping resolution
-- LDAPConfig/LDAPUserInfo dataclass construction
-
-Network-dependent functions (authenticate_ldap_user, test_ldap_connection)
-are not tested here — they require a live LDAP server.
+- LDAPUserInfo optional fields
+- Authentication and directory queries with mocked LDAP connections
 """
 
 from types import SimpleNamespace
@@ -215,40 +213,11 @@ class TestResolveGroupMapping:
 class TestDataclasses:
     """Verify dataclass construction."""
 
-    def test_ldap_user_info(self):
-        info = LDAPUserInfo(
-            username="testuser",
-            email="test@example.com",
-            display_name="Test User",
-            groups=["cn=admins,dc=example,dc=com"],
-        )
-        assert info.username == "testuser"
-        assert info.email == "test@example.com"
-        assert info.display_name == "Test User"
-        assert info.groups == ["cn=admins,dc=example,dc=com"]
-
     def test_ldap_user_info_none_fields(self):
         info = LDAPUserInfo(username="testuser", email=None, display_name=None, groups=[])
         assert info.email is None
         assert info.display_name is None
         assert info.groups == []
-
-    def test_ldap_config(self):
-        config = LDAPConfig(
-            server_url="ldaps://ldap.example.com:636",
-            bind_dn="cn=admin,dc=example,dc=com",
-            bind_password="secret",
-            search_base="dc=example,dc=com",
-            user_filter="(uid={username})",
-            security="ldaps",
-            group_mapping={"cn=admins": "Administrators"},
-            auto_provision=True,
-            ca_cert_path="",
-            default_group="Viewers",
-        )
-        assert config.server_url == "ldaps://ldap.example.com:636"
-        assert config.auto_provision is True
-        assert config.default_group == "Viewers"
 
 
 # ---------------------------------------------------------------------------
@@ -262,20 +231,12 @@ class TestDataclasses:
 class _MockAttr:
     """Minimal stand-in for ldap3 Attribute objects.
 
-    Supports str(), bool(), .value, .values, and iteration — the operations
+    Supports str(), bool(), and iteration — the operations
     used by ldap_service against user entry attributes.
     """
 
     def __init__(self, value):
         self._value = value
-
-    @property
-    def value(self):
-        return self._value
-
-    @property
-    def values(self):
-        return self._value if isinstance(self._value, list) else [self._value]
 
     def __str__(self):
         return str(self._value)
@@ -342,7 +303,7 @@ class _MockConnection:
         self.search_calls: list[str] = []
         self.search_bases: list[str | None] = []
         self.search_attrs: list[list | None] = []
-        self.last_attrs: list | None = None
+        self.connection_kwargs = kwargs
         _MockConnection._instances.append(self)
 
     def open(self):
@@ -361,8 +322,7 @@ class _MockConnection:
         # **kwargs absorbs ldap3 options like size_limit that the real client supports
         self.search_calls.append(search_filter or "")
         self.search_bases.append(search_base)
-        self.last_attrs = list(attributes) if attributes is not None else None
-        self.search_attrs.append(self.last_attrs)
+        self.search_attrs.append(list(attributes) if attributes is not None else None)
         needle = _MockConnection._raise_object_class_error_on
         if needle and needle in (search_filter or ""):
             raise LDAPObjectClassError(f"invalid class in objectClass attribute: {needle}")
@@ -372,6 +332,11 @@ class _MockConnection:
                 return True
         self.entries = []
         return True
+
+
+class _BindFailConn(_MockConnection):
+    def bind(self):
+        raise RuntimeError("simulated bind failure")
 
 
 @pytest.fixture
@@ -583,7 +548,6 @@ class TestSearchLdapUsers:
 
     def test_filter_covers_all_common_attributes(self, mock_ldap):
         """The fixed OR filter must cover sAMAccountName, uid, mail, displayName, cn."""
-        _MockConnection._search_fixture = {}  # any matching attr; empty result is fine
         search_ldap_users(_base_config(), "jdoe")
 
         assert len(_MockConnection._instances) == 1
@@ -593,7 +557,6 @@ class TestSearchLdapUsers:
 
     def test_wildcard_in_query_is_escaped(self, mock_ldap):
         """A typed * in the query must not enumerate the whole directory."""
-        _MockConnection._search_fixture = {}
         search_ldap_users(_base_config(), "j*")
 
         sent = _MockConnection._instances[0].search_calls[0]
@@ -644,32 +607,19 @@ class TestSearchLdapUsers:
         """Bind failures must propagate so the route can return 503 instead of [] (which
         would look indistinguishable from 'no matches found' to the admin)."""
 
-        class _BindFailConn(_MockConnection):
-            def bind(self):
-                raise RuntimeError("simulated bind failure")
-
         monkeypatch.setattr("backend.app.services.ldap_service.Connection", _BindFailConn)
 
         with pytest.raises(RuntimeError):
             search_ldap_users(_base_config(), "anyone")
 
-    def test_connection_skips_client_side_attribute_validation(self, mock_ldap, monkeypatch):
+    def test_connection_skips_client_side_attribute_validation(self, mock_ldap):
         """OpenLDAP directories don't define sAMAccountName/displayName in their schema,
         so ldap3 would raise LDAPAttributeError client-side before sending the query
         — break the regression by asserting Connection is opened with check_names=False
         for directory search."""
-        captured_kwargs: dict = {}
-
-        class _CapturingConn(_MockConnection):
-            def __init__(self, *args, **kwargs):
-                captured_kwargs.update(kwargs)
-                super().__init__(*args, **kwargs)
-
-        monkeypatch.setattr("backend.app.services.ldap_service.Connection", _CapturingConn)
-
         search_ldap_users(_base_config(), "anyone")
 
-        assert captured_kwargs.get("check_names") is False, (
+        assert _MockConnection._instances[0].connection_kwargs.get("check_names") is False, (
             "search_ldap_users must open the connection with check_names=False — "
             "otherwise ldap3 rejects sAMAccountName/displayName on OpenLDAP schemas"
         )
@@ -680,14 +630,9 @@ class TestSearchLdapUsers:
         its hard-coded exclusion list. So search_ldap_users MUST request `["*"]`
         — not the explicit AD-flavoured names — or OpenLDAP servers raise
         `LDAPAttributeError: invalid attribute type in attribute list: sAMAccountName`."""
-        _MockConnection._search_fixture = {}
         search_ldap_users(_base_config(), "anyone")
 
-        # The mock's search() captures search_filter in search_calls but not
-        # attributes — so monkeypatch its signature briefly to capture both.
-        # Easier: re-grep ldap3 here. The mock's search() accepts kwargs via
-        # **kwargs; we just need to verify the attributes arg was the wildcard.
-        sent_attrs = _MockConnection._instances[0].last_attrs  # set by patched search
+        sent_attrs = _MockConnection._instances[0].search_attrs[-1]
         assert sent_attrs == ["*"], (
             f"Expected attributes=['*'] to bypass ldap3 schema validation; got {sent_attrs!r}. "
             "Explicit AD attribute names (sAMAccountName, displayName) make ldap3 throw on "
@@ -699,7 +644,6 @@ class TestLookupLdapUser:
     """Service-bind lookup used by the manual-provision route."""
 
     def test_returns_none_when_user_missing(self, mock_ldap):
-        _MockConnection._search_fixture = {}  # nothing matches
 
         result = lookup_ldap_user(_base_config(), "nobody")
 
@@ -736,10 +680,6 @@ class TestLookupLdapUser:
         assert len(_MockConnection._instances) == 1
 
     def test_raises_when_service_bind_fails(self, mock_ldap, monkeypatch):
-        class _BindFailConn(_MockConnection):
-            def bind(self):
-                raise RuntimeError("simulated bind failure")
-
         monkeypatch.setattr("backend.app.services.ldap_service.Connection", _BindFailConn)
 
         with pytest.raises(RuntimeError):
@@ -854,7 +794,6 @@ class TestMemberOfIsRequestedByName:
     def test_memberof_requested_when_the_server_publishes_no_schema(self, mock_ldap):
         """Without a schema ldap3 checks no names, and the server ignores an
         attribute it doesn't know."""
-        mock_ldap.server_fixture = _MockServer()
         mock_ldap._search_fixture = {"(uid=tofm)": [_MockEntry(_USER_DN, uid="tofm")]}
 
         authenticate_ldap_user(_base_config(), "tofm", "password")
@@ -956,7 +895,7 @@ class TestGroupsListingTheUserByDn:
 
         assert info.groups == [_ADMINS_DN]
 
-    def test_a_failed_group_search_still_logs_the_user_in(self, mock_ldap, caplog):
+    def test_a_failed_group_search_still_logs_the_user_in(self, mock_ldap, caplog, monkeypatch):
         """The user gets the groups found by other means, and the log names the
         failure without the DN it may contain (#2681)."""
 
@@ -966,17 +905,11 @@ class TestGroupsListingTheUserByDn:
                     raise LDAPObjectClassError(f"size limit on {_USER_DN}")
                 return super().search(search_base=search_base, search_filter=search_filter, **kwargs)
 
-        import backend.app.services.ldap_service as ldap_service
-
         mock_ldap.server_fixture = self._server(object_classes=["groupOfNames"])
         mock_ldap._search_fixture = {"(uid=tofm)": [_MockEntry(_USER_DN, uid="tofm")]}
-        original = ldap_service.Connection
-        ldap_service.Connection = _GroupSearchFails
-        try:
-            with caplog.at_level("WARNING", logger="backend.app.services.ldap_service"):
-                info = authenticate_ldap_user(_base_config(search_base=_PEOPLE_BASE), "tofm", "password")
-        finally:
-            ldap_service.Connection = original
+        monkeypatch.setattr("backend.app.services.ldap_service.Connection", _GroupSearchFails)
+        with caplog.at_level("WARNING", logger="backend.app.services.ldap_service"):
+            info = authenticate_ldap_user(_base_config(search_base=_PEOPLE_BASE), "tofm", "password")
 
         assert info is not None
         assert info.groups == []

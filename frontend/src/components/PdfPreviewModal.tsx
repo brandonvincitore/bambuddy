@@ -385,7 +385,6 @@ export function PdfPreviewModal({ libraryFileId, filename, fileSize, onClose, on
   }, [doc, pageNum, renderZoom, layoutVersion, t]);
 
   const pageCount = doc?.numPages ?? 0;
-  const iconButtonClass = previewIconButtonClass;
 
   return (
     <PreviewModalShell
@@ -400,7 +399,7 @@ export function PdfPreviewModal({ libraryFileId, filename, fileSize, onClose, on
               <button
                 onClick={() => setPageNum((p) => Math.max(1, p - 1))}
                 disabled={pageNum <= 1}
-                className={`${iconButtonClass} disabled:opacity-40 disabled:cursor-not-allowed`}
+                className={`${previewIconButtonClass} disabled:opacity-40 disabled:cursor-not-allowed`}
                 aria-label={t('fileManager.preview.prevPage')}
               >
                 <ChevronLeft className="w-4 h-4" />
@@ -411,7 +410,7 @@ export function PdfPreviewModal({ libraryFileId, filename, fileSize, onClose, on
               <button
                 onClick={() => setPageNum((p) => Math.min(pageCount, p + 1))}
                 disabled={pageNum >= pageCount}
-                className={`${iconButtonClass} disabled:opacity-40 disabled:cursor-not-allowed`}
+                className={`${previewIconButtonClass} disabled:opacity-40 disabled:cursor-not-allowed`}
                 aria-label={t('fileManager.preview.nextPage')}
               >
                 <ChevronRight className="w-4 h-4" />
@@ -422,14 +421,14 @@ export function PdfPreviewModal({ libraryFileId, filename, fileSize, onClose, on
             <>
               <button
                 onClick={() => zoomAt(1 / ZOOM_STEP)}
-                className={iconButtonClass}
+                className={previewIconButtonClass}
                 aria-label={t('fileManager.preview.zoomOut')}
               >
                 <ZoomOut className="w-4 h-4" />
               </button>
               <button
                 onClick={() => zoomAt(ZOOM_STEP)}
-                className={iconButtonClass}
+                className={previewIconButtonClass}
                 aria-label={t('fileManager.preview.zoomIn')}
               >
                 <ZoomIn className="w-4 h-4" />
@@ -439,7 +438,6 @@ export function PdfPreviewModal({ libraryFileId, filename, fileSize, onClose, on
         </>
       }
     >
-      {/* Page */}
       <div
         ref={containerRef}
         data-testid="pdf-preview-page"

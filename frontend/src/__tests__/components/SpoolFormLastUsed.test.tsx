@@ -377,49 +377,6 @@ describe('SpoolFormModal last used values (#3619)', () => {
     });
   });
 
-  it('saves remembered suppliers in Spoolman mode, which has no inheritance', async () => {
-    store.set(SPOOLMAN_KEY, JSON.stringify({ v: 1, brand: 'Remote', material: 'PETG', supplier_ids: [8] }));
-    renderForm({ spoolmanMode: true });
-    await screen.findByText(/Started with your last spool/);
-    await settle();
-    submit();
-    await waitFor(() => expect(mApi.createSpoolmanInventorySpool).toHaveBeenCalled());
-    await waitFor(() => expect(mApi.setSpoolmanSpoolSuppliers).toHaveBeenCalledWith(77, [expect.objectContaining({ supplier_id: 8 })]));
-  });
-
-  it('leaves the suppliers the backend inherited alone', async () => {
-    store.set(KEY, JSON.stringify(remembered));
-    mApi.createSpool.mockResolvedValue({ id: 99, suppliers: [{ id: 1, supplier_id: 2, supplier_name: 'Inherited' }] });
-    renderForm();
-    await screen.findByText(/Started with your last spool/);
-    await settle();
-    submit();
-    await waitFor(() => expect(mApi.createSpool).toHaveBeenCalled());
-    await waitFor(() => expect(JSON.parse(store.get(KEY)!).label_weight).toBe(750));
-    await new Promise((r) => setTimeout(r, 50));
-    expect(mApi.setSpoolSuppliers).not.toHaveBeenCalled();
-    mApi.createSpool.mockResolvedValue({ id: 99 });
-  });
-
-  it('leaves the suppliers the backend inherited alone on a bulk create', async () => {
-    store.set(KEY, JSON.stringify({ ...remembered, location_id: undefined }));
-    mApi.bulkCreateSpools.mockResolvedValue([
-      { id: 100, suppliers: [{ id: 1, supplier_id: 2, supplier_name: 'Inherited' }] },
-      { id: 101, suppliers: [{ id: 2, supplier_id: 2, supplier_name: 'Inherited' }] },
-    ]);
-    renderForm();
-    await screen.findByText(/Started with your last spool/);
-    await settle();
-    fireEvent.click(screen.getByRole('switch', { name: /Quick Add/ }));
-    await waitFor(() => expect(document.querySelector('input[max="100"]')).not.toBeNull());
-    fireEvent.change(document.querySelector('input[max="100"]')!, { target: { value: '2' } });
-    submit();
-    await waitFor(() => expect(mApi.bulkCreateSpools).toHaveBeenCalled());
-    await new Promise((r) => setTimeout(r, 100));
-    expect(mApi.setSpoolSuppliers).not.toHaveBeenCalled();
-    mApi.bulkCreateSpools.mockResolvedValue([{ id: 100 }, { id: 101 }]);
-  });
-
   it('saves remembered suppliers on a bulk create when nothing was inherited', async () => {
     store.set(KEY, JSON.stringify({ ...remembered, location_id: undefined }));
     renderForm();
@@ -480,6 +437,7 @@ describe('SpoolFormModal last used values (#3619)', () => {
       fireEvent.change(document.querySelector('input[max="100"]')!, { target: { value: '2' } });
       submit();
       expect(await savedIds()).toEqual([2]);
+      expect(mApi.bulkCreateSpools).toHaveBeenCalled();
       expect(mApi.setSpoolSuppliers).not.toHaveBeenCalled();
     });
 
@@ -524,6 +482,7 @@ describe('SpoolFormModal last used values (#3619)', () => {
       await settle();
       submit();
       expect(await savedIds(SPOOLMAN_KEY)).toEqual([8]);
+      expect(mApi.createSpoolmanInventorySpool).toHaveBeenCalled();
       await waitFor(() => expect(mApi.setSpoolmanSpoolSuppliers).toHaveBeenCalledWith(77, [expect.objectContaining({ supplier_id: 8 })]));
     });
   });
@@ -620,19 +579,6 @@ describe('SpoolFormModal last used values (#3619)', () => {
     expect(mApi.createSpool.mock.calls[0][0].slicer_filament).toBe('GFL99');
   });
 
-  it('fills an empty preset from the profile default', async () => {
-    store.set(KEY, JSON.stringify({ v: 1, brand: 'Polymaker', material: 'PLA', subtype: 'Basic' }));
-    mApi.resolveProfileDefault.mockResolvedValue({
-      slicer_filament: 'PFUS01', slicer_filament_name: 'Default PLA', presets: [], k_profiles: [], default_ids: [1],
-    });
-    renderForm();
-    await waitFor(() => expect(mApi.resolveProfileDefault).toHaveBeenCalled());
-    await new Promise((r) => setTimeout(r, 50));
-    submit();
-    await waitFor(() => expect(mApi.createSpool).toHaveBeenCalled());
-    expect(mApi.createSpool.mock.calls[0][0].slicer_filament).toBe('PFUS01');
-  });
-
   it('keeps the remembered empty spool entry when several share the weight', async () => {
     store.set(KEY, JSON.stringify({ v: 1, brand: 'Polymaker', material: 'PLA', subtype: 'Basic', slicer_filament: 'GFL99', core_weight: 200, core_weight_catalog_id: 6 }));
     renderForm();
@@ -646,7 +592,7 @@ describe('SpoolFormModal last used values (#3619)', () => {
     expect(mApi.createSpool.mock.calls[0][0].core_weight_catalog_id).toBe(6);
   });
 
-  it('remembers whether the preset came from a profile default', async () => {
+  it('submits the profile default for an empty preset and remembers its provenance', async () => {
     mApi.resolveProfileDefault.mockResolvedValue({
       slicer_filament: 'PFUS01', slicer_filament_name: 'Default PLA', presets: [], k_profiles: [], default_ids: [1],
     });
@@ -656,6 +602,7 @@ describe('SpoolFormModal last used values (#3619)', () => {
     await new Promise((r) => setTimeout(r, 50));
     submit();
     await waitFor(() => expect(mApi.createSpool).toHaveBeenCalled());
+    expect(mApi.createSpool.mock.calls[0][0].slicer_filament).toBe('PFUS01');
     await waitFor(() => expect(JSON.parse(store.get(KEY)!).slicer_filament).toBe('PFUS01'));
     expect(JSON.parse(store.get(KEY)!).preset_from_default).toBe(true);
   });

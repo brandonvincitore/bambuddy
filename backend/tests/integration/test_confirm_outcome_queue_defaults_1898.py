@@ -34,12 +34,10 @@ async def _set_setting(db_session, key: str, value: str) -> None:
 
 
 class TestTheDefaultForAQueueItemNobodyToggled:
-    @pytest.mark.asyncio
     async def test_off_when_nothing_is_configured(self, db_session):
         assert await confirm_outcome_for_new_queue_item(db_session) is False
         assert await confirm_outcome_for_new_queue_item(db_session, started_outside_bambuddy=True) is False
 
-    @pytest.mark.asyncio
     async def test_the_per_job_default_covers_every_path(self, db_session):
         """Same setting the print dialog seeds its own toggle from."""
         await _set_setting(db_session, "default_confirm_outcome", "true")
@@ -47,7 +45,6 @@ class TestTheDefaultForAQueueItemNobodyToggled:
         assert await confirm_outcome_for_new_queue_item(db_session) is True
         assert await confirm_outcome_for_new_queue_item(db_session, started_outside_bambuddy=True) is True
 
-    @pytest.mark.asyncio
     async def test_the_external_setting_only_covers_external_origins(self, db_session):
         """A Bambu Studio plate counts; a pipeline run Bambuddy started itself
         does not -- that one follows the per-job default like any queued job."""
@@ -56,7 +53,6 @@ class TestTheDefaultForAQueueItemNobodyToggled:
         assert await confirm_outcome_for_new_queue_item(db_session, started_outside_bambuddy=True) is True
         assert await confirm_outcome_for_new_queue_item(db_session) is False
 
-    @pytest.mark.asyncio
     async def test_an_odd_stored_value_counts_as_off(self, db_session):
         await _set_setting(db_session, "default_confirm_outcome", "None")
 
@@ -111,7 +107,6 @@ class TestTheLibraryBulkAdd:
         assert len(added) == 1
         return added[0]["queue_item_id"]
 
-    @pytest.mark.asyncio
     async def test_follows_the_default(self, async_client, db_session, test_engine, sliced_library_file):
         await _set_setting(db_session, "default_confirm_outcome", "true")
 
@@ -119,7 +114,6 @@ class TestTheLibraryBulkAdd:
 
         assert (await _read_item(test_engine, item_id)).confirm_outcome is True
 
-    @pytest.mark.asyncio
     async def test_stays_off_for_an_install_that_never_asked_for_it(
         self, async_client, db_session, test_engine, sliced_library_file
     ):

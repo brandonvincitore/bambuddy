@@ -15,9 +15,8 @@ timelapse session.
 Fix: the three start_session call sites in on_print_start were unified
 behind `_maybe_start_layer_timelapse(printer, printer_id, archive_id)`,
 which gates on the same `external_camera_enabled and external_camera_url`
-check. Testing the helper directly (instead of driving the whole
-on_print_start flow) keeps this regression locked in without dragging in
-unrelated side effects (plate detection, DB queries, MQTT relay, etc.).
+check. Direct tests pin the helper's gating and session arguments without
+running print-start side effects such as plate detection, DB queries, or MQTT relay.
 """
 
 from types import SimpleNamespace
@@ -41,10 +40,7 @@ def _make_printer(*, external_camera_enabled: bool, external_camera_url: str | N
 
 
 def test_starts_timelapse_when_external_camera_enabled():
-    """Queue/VP-dispatched prints land in the expected-archive branch and must
-    start the timelapse session there (the #1353 root cause). The helper is
-    called from all three on_print_start paths (expected-archive promotion,
-    fallback archive, fresh archive) so testing it once covers all three."""
+    """The shared helper starts a session for a configured external camera."""
     printer = _make_printer(
         external_camera_enabled=True,
         external_camera_url="http://camera.local:5000/snapshot.jpg",

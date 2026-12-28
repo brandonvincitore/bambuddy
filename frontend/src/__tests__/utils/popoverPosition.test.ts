@@ -160,14 +160,6 @@ describe('computePopoverPosition (#1669, iOS Safari visualViewport)', () => {
       configurable: true,
     });
 
-    // Trigger near the visual-viewport bottom: bottom=650 + gap 4 + height
-    // 320 = 974 > 700-8. Without the fix (innerHeight=800), 974 > 800-8 is
-    // also true so it would flip — fine. But subtract: 650+324=974 > 792 (yes)
-    // — so flip happens with either. To prove visualViewport matters we need
-    // a trigger that fits *under innerHeight* but overflows *under
-    // visualViewport*: bottom=400, height=320, total=724. 724 < 800-8 = 792
-    // (no flip with innerHeight), but 724 > 700-8 = 692 (flip with
-    // visualViewport).
     const trigger = { top: 380, bottom: 400, left: 400, right: 440 };
     const pos = computePopoverPosition({
       triggerRect: trigger,

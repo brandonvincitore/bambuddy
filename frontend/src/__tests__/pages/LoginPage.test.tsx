@@ -192,13 +192,11 @@ describe('LoginPage', () => {
         expect(screen.getByRole('button', { name: /Logging in/i })).toBeInTheDocument();
       });
 
-      // Release the login request
       resolveLogin!();
     });
   });
 
   describe('2FA flow', () => {
-    // Helper: login as a 2FA user and get to the 2FA step
     async function loginWith2FA(twoFAMethods = ['totp', 'backup']) {
       const user = userEvent.setup();
 
@@ -237,7 +235,6 @@ describe('LoginPage', () => {
       await loginWith2FA();
 
       await waitFor(() => {
-        // The code input field is rendered
         expect(screen.getByRole('textbox', { name: /Verification Code/i })).toBeInTheDocument();
       });
     });
@@ -307,7 +304,6 @@ describe('LoginPage', () => {
         expect(screen.getByRole('heading', { name: /Two-Factor Authentication/i })).toBeInTheDocument();
       });
 
-      // Multiple method buttons should be visible
       expect(screen.getByRole('button', { name: /Authenticator/i })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /Email/i })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /Backup/i })).toBeInTheDocument();
@@ -331,7 +327,6 @@ describe('LoginPage', () => {
         expect(screen.getByRole('heading', { name: /Two-Factor Authentication/i })).toBeInTheDocument();
       });
 
-      // For email method the "Send code" button should be shown
       await waitFor(() => {
         expect(screen.getByRole('button', { name: /Send Code/i })).toBeInTheDocument();
       });
@@ -349,7 +344,6 @@ describe('LoginPage', () => {
 
     beforeEach(() => {
       vi.mocked(localStorage.setItem).mockClear();
-      sessionStorage.clear();
       server.use(
         http.post('/api/v1/auth/login', () =>
           HttpResponse.json({
@@ -366,11 +360,7 @@ describe('LoginPage', () => {
     it('renders Remember Me checkbox on credentials step', async () => {
       render(<LoginPage />);
 
-      await waitFor(() => {
-        expect(screen.getByLabelText(/Remember Me/i)).toBeInTheDocument();
-      });
-
-      expect(screen.getByRole('checkbox', { name: /Remember Me/i })).not.toBeChecked();
+      expect(await screen.findByRole('checkbox', { name: /Remember Me/i })).not.toBeChecked();
     });
 
     it.each([
@@ -560,13 +550,11 @@ describe('LoginPage', () => {
 
     beforeEach(() => {
       vi.mocked(localStorage.setItem).mockClear();
-      sessionStorage.clear();
     });
 
     afterEach(() => {
       window.location.hash = '';
       window.history.pushState({}, '', '/login');
-      sessionStorage.clear();
     });
 
     it('persists token to localStorage after OIDC redirect when Remember Me was set', async () => {
@@ -750,7 +738,6 @@ describe('LoginPage', () => {
 
     beforeEach(() => {
       vi.mocked(localStorage.setItem).mockClear();
-      sessionStorage.clear();
       server.use(
         http.get('/api/v1/auth/advanced-auth/status', () =>
           HttpResponse.json({
@@ -767,10 +754,6 @@ describe('LoginPage', () => {
           HttpResponse.json({ auth_url: 'https://auth.test/authorize?state=xyz' })
         )
       );
-    });
-
-    afterEach(() => {
-      sessionStorage.clear();
     });
 
     it('renders Remember Me checkbox on SSO login page when local login is disabled', async () => {
@@ -875,7 +858,6 @@ describe('LoginPage', () => {
   // the round-trip lands them on "/" instead (#2784 review).
   describe('OIDC autologin keeps the post-login destination', () => {
     beforeEach(() => {
-      sessionStorage.clear();
       server.use(
         http.get('/api/v1/auth/advanced-auth/status', () =>
           HttpResponse.json({
@@ -968,14 +950,6 @@ describe('LoginPage', () => {
   // #1333: icon proxy — login page renders <img src> from /icon endpoint
   // rather than the upstream icon_url, so the strict img-src CSP holds.
   describe('OIDC icon proxy (#1333)', () => {
-    beforeEach(() => {
-      server.use(
-        http.get('/api/v1/auth/status', () =>
-          HttpResponse.json({ auth_enabled: true, setup_required: false })
-        ),
-      );
-    });
-
     it('renders provider icon via the proxy URL when has_icon is true', async () => {
       server.use(
         http.get('/api/v1/auth/oidc/providers', () =>
@@ -1180,10 +1154,6 @@ describe('LoginPage', () => {
       is_active: true,
       created_at: new Date().toISOString(),
     };
-
-    afterEach(() => {
-      setAuthToken(null);
-    });
 
     it('redirects an already-authenticated visitor away from /login', async () => {
       // A live session: token present, /api/v1/auth/me answers 200.

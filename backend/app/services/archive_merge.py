@@ -43,6 +43,7 @@ from backend.app.models.print_log import INCLUDE_OPEN_RUNS, RUN_OPEN, PrintLogEn
 from backend.app.models.print_queue import PrintQueueItem
 from backend.app.services import archive_work
 from backend.app.services.archive_gcode_hash import refresh_gcode_hash_async
+from backend.app.services.archive_scope import runs_by_archive
 from backend.app.services.print_cost_estimate import refresh_plate_estimates
 from backend.app.utils.archive_paths import archive_dir, archive_photos_dir, find_archive_photo
 from backend.app.utils.local_time import utcnow_naive
@@ -123,14 +124,7 @@ async def find_groups(db: AsyncSession, visible: list) -> list[MergeGroup]:
             )
         ).all()
     )
-    member_runs: dict[int, list[PrintLogEntry]] = {}
-    for run in await db.scalars(
-        select(PrintLogEntry)
-        .where(PrintLogEntry.archive_id.in_([a.id for a in members]))
-        .execution_options(**{INCLUDE_OPEN_RUNS: True})
-    ):
-        if run.archive_id is not None:
-            member_runs.setdefault(run.archive_id, []).append(run)
+    member_runs = await runs_by_archive(db, [a.id for a in members])
     groups = []
     for group in by_key.values():
         if len(group) < 2:
@@ -500,15 +494,12 @@ async def _merge(
     survivor_dir = archive_dir(survivor)
     photos_dir = archive_photos_dir(survivor)
 
-    def place(source: Path, target_dir: Path) -> Path | None:
-        return files.place(source, target_dir)
-
     def place_all() -> list[tuple[dict[str, str], dict[str, str], dict[str, str]]]:
         placed = []
         for plan in plans:
-            photos = {n: p.name for n, s in plan.photos.items() if (p := place(s, photos_dir)) is not None}
-            videos = {r: _relpath(p) for r, s in plan.videos.items() if (p := place(s, survivor_dir)) is not None}
-            extras = {a: _relpath(p) for a, s in plan.extras.items() if (p := place(s, survivor_dir)) is not None}
+            photos = {n: p.name for n, s in plan.photos.items() if (p := files.place(s, photos_dir)) is not None}
+            videos = {r: _relpath(p) for r, s in plan.videos.items() if (p := files.place(s, survivor_dir)) is not None}
+            extras = {a: _relpath(p) for a, s in plan.extras.items() if (p := files.place(s, survivor_dir)) is not None}
             placed.append((photos, videos, extras))
         return placed
 

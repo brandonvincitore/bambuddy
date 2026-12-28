@@ -116,15 +116,6 @@ describe('isMatchingCalibration (#1688)', () => {
     // normalise to "GFG98" — match without any name parsing.
     expect(
       isMatchingCalibration(
-        { name: 'My Custom K Profile', filament_id: 'GFG98' },
-        formData,
-      ),
-    ).toBe(true);
-  });
-
-  it('id-match wins even when the K-profile name would not parse to anything sensible', () => {
-    expect(
-      isMatchingCalibration(
         { name: 'literal-garbage-no-material', filament_id: 'GFG98' },
         formData,
       ),

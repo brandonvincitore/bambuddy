@@ -38,7 +38,6 @@ def _make_async_session_returning(rows: list):
 
 
 class TestInternalInventoryOverrides:
-    @pytest.mark.asyncio
     async def test_returns_remaining_grams_for_bound_slots(self, scheduler):
         """Two slots bound; both come back keyed by global_tray_id with the
         correct ``label_weight - weight_used`` in grams. This is the
@@ -65,7 +64,6 @@ class TestInternalInventoryOverrides:
             out = await scheduler._build_inventory_remain_overrides(db, printer_id=1, loaded=loaded)
         assert out == {0: 950.0, 3: 50.0}
 
-    @pytest.mark.asyncio
     async def test_skips_external_slots(self, scheduler):
         """VT / external slots are tracked separately from AMS inventory
         bindings — the override builder must not assign them an inventory
@@ -81,7 +79,6 @@ class TestInternalInventoryOverrides:
         db.execute.assert_not_called()
         assert out == {}
 
-    @pytest.mark.asyncio
     async def test_empty_loaded_returns_empty(self, scheduler):
         """No loaded filaments → no overrides. The scheduler short-circuits
         before this is called in practice, but the function must be
@@ -92,7 +89,6 @@ class TestInternalInventoryOverrides:
         assert out == {}
         db.execute.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_negative_remaining_clamped_to_zero(self, scheduler):
         """An over-consumed spool (weight_used > label_weight) shouldn't
         produce a negative grams value — clamped to 0 so the sort treats
@@ -108,7 +104,6 @@ class TestInternalInventoryOverrides:
             out = await scheduler._build_inventory_remain_overrides(db, printer_id=1, loaded=loaded)
         assert out == {0: 0.0}
 
-    @pytest.mark.asyncio
     async def test_slot_without_binding_absent_from_overrides(self, scheduler):
         """A slot that has loaded filament but no inventory binding must
         not appear in the override map — the sort then falls back to MQTT
@@ -133,7 +128,6 @@ class TestInternalInventoryOverrides:
 
 
 class TestSpoolmanModeOverrides:
-    @pytest.mark.asyncio
     async def test_spoolman_remaining_grams_used_when_available(self, scheduler):
         """Spoolman mode: each bound slot's spoolman_spool_id is fetched
         through ``_spoolman_remaining_grams``; the result is the same
@@ -163,7 +157,6 @@ class TestSpoolmanModeOverrides:
             out = await scheduler._build_inventory_remain_overrides(db, printer_id=1, loaded=loaded)
         assert out == {0: 720.0, 2: 80.0}
 
-    @pytest.mark.asyncio
     async def test_spoolman_unreachable_skips_silently(self, scheduler):
         """If Spoolman is unreachable for one spool, ``_spoolman_remaining_grams``
         returns None and that slot is omitted from the override map —

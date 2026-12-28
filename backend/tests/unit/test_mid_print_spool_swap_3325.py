@@ -109,12 +109,13 @@ class TestRecordAssignment:
             await spool_swaps.record_assignment(db_session, printer_id, *EXT, spool_id, INV)
         await db_session.commit()
 
-    @pytest.mark.asyncio
-    async def test_a_swap_while_printing_is_logged_at_the_current_layer(self, db_session, printer_factory):
+    @pytest.mark.parametrize("restarted", [False, True], ids=["live-log", "restart"])
+    async def test_a_swap_while_printing_is_logged_at_the_current_layer(self, db_session, printer_factory, restarted):
         printer = await printer_factory()
         db_session.add(ActivePrintSession(printer_id=printer.id, started_at=datetime.now(), spool_change_log=_log()))
         await db_session.commit()
-        state = SimpleNamespace(layer_num=57, spool_change_log=_log())
+        # After a restart only the persisted row has the start spool.
+        state = SimpleNamespace(layer_num=57, spool_change_log=[] if restarted else _log())
 
         await self._record(db_session, printer.id, state)
 
@@ -123,7 +124,6 @@ class TestRecordAssignment:
         await db_session.refresh(row)
         assert row.spool_change_log == state.spool_change_log
 
-    @pytest.mark.asyncio
     async def test_nothing_is_logged_without_a_print(self, db_session, printer_factory):
         printer = await printer_factory()
         state = SimpleNamespace(layer_num=0, spool_change_log=[])
@@ -132,7 +132,6 @@ class TestRecordAssignment:
 
         assert state.spool_change_log == []
 
-    @pytest.mark.asyncio
     async def test_an_assignment_that_rolls_back_is_not_logged(self, db_session, printer_factory):
         printer = await printer_factory()
         db_session.add(ActivePrintSession(printer_id=printer.id, started_at=datetime.now(), spool_change_log=_log()))
@@ -145,23 +144,6 @@ class TestRecordAssignment:
 
         assert state.spool_change_log == _log()
 
-    @pytest.mark.asyncio
-    async def test_after_a_restart_the_start_spool_is_kept(self, db_session, printer_factory):
-        # Bambuddy restarted during the runout pause: the state's log is empty
-        # until the printer reports RUNNING, the row still has the start spool.
-        printer = await printer_factory()
-        db_session.add(ActivePrintSession(printer_id=printer.id, started_at=datetime.now(), spool_change_log=_log()))
-        await db_session.commit()
-        state = SimpleNamespace(layer_num=57, spool_change_log=[])
-
-        await self._record(db_session, printer.id, state)
-
-        assert spool_swaps.segments(state.spool_change_log, INV, *EXT) == [(4, 0), (9, 57)]
-        row = await db_session.get(ActivePrintSession, printer.id)
-        await db_session.refresh(row)
-        assert row.spool_change_log == state.spool_change_log
-
-    @pytest.mark.asyncio
     async def test_the_same_spool_again_is_not_logged(self, db_session, printer_factory):
         printer = await printer_factory()
         db_session.add(ActivePrintSession(printer_id=printer.id, started_at=datetime.now()))
@@ -171,9 +153,6 @@ class TestRecordAssignment:
         await self._record(db_session, printer.id, state, spool_id=4)
 
         assert state.spool_change_log == _log()
-
-
-# --- The built-in inventory -------------------------------------------------
 
 
 def _spool(spool_id: int):
@@ -270,40 +249,32 @@ async def _track(
 
 
 class TestBuiltInInventory:
-    @pytest.mark.asyncio
     async def test_the_print_is_split_between_the_two_spools(self):
         results, charged = await _track(_log((9, 60)))
         assert charged == [(4, 30.0), (9, 20.0)]
         assert [r["spool_id"] for r in results] == [4, 9]
 
-    @pytest.mark.asyncio
     async def test_a_printer_that_forgot_its_layer_count_still_splits(self):
         # P1S firmware zeroes total_layer_num at print end; the G-code's own
         # last layer bounds the split instead.
         _, charged = await _track(_log((9, 60)), layer_num=0, total_layers=0)
         assert charged == [(4, 30.0), (9, 20.0)]
 
-    @pytest.mark.asyncio
     async def test_without_a_swap_the_live_spool_takes_it_all(self):
         _, charged = await _track(_log())
         assert charged == [(9, 50.0)]
 
-    @pytest.mark.asyncio
     async def test_a_failed_print_splits_up_to_where_it_stopped(self):
         # Stopped at layer 80 of 100: 40 g of the slot's 50 g by the G-code,
         # the swap at 60 splits it 30 / 10.
         _, charged = await _track(_log((9, 60)), status="failed", layer_num=0, last_layer_num=80)
         assert charged == [(4, 30.0), (9, 10.0)]
 
-    @pytest.mark.asyncio
     async def test_an_ams_backup_segment_is_split_too(self):
         # AMS backup moved the print from AMS slot 0 to the external spool at
         # layer 40, and that spool was swapped by hand at 60.
         _, charged = await _track(_log((9, 60)), tray_change_log=[(0, 0), (254, 40)])
         assert charged == [(20, 20.0), (4, 10.0), (9, 20.0)]
-
-
-# --- Spoolman ---------------------------------------------------------------
 
 
 def _client():
@@ -319,7 +290,6 @@ def _splitter(log, end_layer=100, completed=True):
 
 
 class TestSpoolman:
-    @pytest.mark.asyncio
     async def test_the_print_is_split_between_the_two_spools(self):
         from backend.app.services.spoolman_tracking import _PrintCost, _report_spool_usage_for_slots
 
@@ -344,7 +314,6 @@ class TestSpoolman:
         assert [c.args for c in client.use_spool.await_args_list] == [(4, 30.0), (9, 20.0)]
         assert cost.priced_grams == pytest.approx(50.0)
 
-    @pytest.mark.asyncio
     async def test_without_a_swap_nothing_changes(self):
         from backend.app.services.spoolman_tracking import _report_spool_usage_for_slots
 
@@ -376,7 +345,6 @@ class TestSpoolman:
 
         assert swaps.shares(*EXT, 1, 40.0) == pytest.approx([(4, 10.0), (9, 30.0)])
 
-    @pytest.mark.asyncio
     async def test_a_tray_change_segment_is_split_too(self):
         from backend.app.services.spoolman_tracking import _report_spool_usage_split_by_tray_changes
 
@@ -406,9 +374,6 @@ class TestSpoolman:
         assert charged[1:] == [(4, 10.0), (9, 20.0)]
 
 
-# --- Print start and restart --------------------------------------------------
-
-
 class TestPrintStartAndRestart:
     def _state(self):
         state = MagicMock()
@@ -418,7 +383,6 @@ class TestPrintStartAndRestart:
         state.spool_change_log = []
         return state
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("spoolman", [False, True])
     async def test_print_start_logs_the_spool_each_tray_starts_with(self, db_session, printer_factory, spoolman):
         from backend.app.models.spool_assignment import SpoolAssignment
@@ -446,7 +410,6 @@ class TestPrintStartAndRestart:
         row = await db_session.get(ActivePrintSession, printer.id)
         assert row.spool_change_log == state.spool_change_log
 
-    @pytest.mark.asyncio
     async def test_a_restart_puts_the_log_back(self, db_session, printer_factory):
         from backend.app.main import _restore_usage_tracking_session
 
@@ -526,16 +489,13 @@ class TestBuiltInRemainDelta:
             printer_id=1, data={"status": "completed"}, printer_manager=printer_manager, db=db, archive_id=None
         )
 
-    @pytest.mark.asyncio
     async def test_a_swapped_tray_is_not_charged_its_remain_drop(self):
         assert await self._complete(_log((2, 40), start=5, key=(0, 0))) == []
 
-    @pytest.mark.asyncio
     async def test_an_assignment_corrected_before_the_first_layer_is_still_charged(self):
         results = await self._complete(_log((2, 0), start=5, key=(0, 0)))
         assert [(r["spool_id"], r["weight_used"]) for r in results] == [(2, 100.0)]
 
-    @pytest.mark.asyncio
     async def test_a_tray_that_kept_its_spool_still_is(self):
         results = await self._complete(_log(start=2, key=(0, 0)))
         assert [(r["spool_id"], r["weight_used"]) for r in results] == [(2, 100.0)]

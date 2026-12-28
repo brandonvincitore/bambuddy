@@ -61,7 +61,6 @@ def _is_broad_except(handler: ast.ExceptHandler) -> bool:
     """
     if handler.type is None:
         return True  # bare `except:`
-    # Single Name catching Exception
     if isinstance(handler.type, ast.Name) and handler.type.id == "Exception":
         return True
     # Tuple catching Exception alongside other types — e.g. `except (Exception, OSError):`
@@ -99,7 +98,6 @@ def test_no_fail_open_in_auth_modules() -> None:
             # on that line (1-indexed in ast, 0-indexed in our list).
             line_text = source_lines[node.lineno - 1]
             if TAG_MARKER not in line_text:
-                # Show enough context for the operator to find the block.
                 handler_preview = line_text.strip()
                 findings.append(
                     f"  {relative}:{node.lineno}  {handler_preview}\n"

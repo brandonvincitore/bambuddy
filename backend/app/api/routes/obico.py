@@ -1,7 +1,5 @@
 """API routes for Obico AI failure detection."""
 
-import logging
-
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,8 +12,6 @@ from backend.app.core.printer_scope import PrinterScope
 from backend.app.models.user import User
 from backend.app.services.obico_detection import obico_detection_service, pop_frame
 from backend.app.services.secret_fields import SECRET_PLACEHOLDER, same_value
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/obico", tags=["obico"])
 

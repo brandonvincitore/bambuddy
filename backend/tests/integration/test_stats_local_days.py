@@ -78,7 +78,6 @@ async def _tokyo_morning_print(printer_factory, db_session, monkeypatch):
     printer = await printer_factory()
     db_session.add(PrintLogEntry(print_name="morning", printer_id=printer.id, status="failed", created_at=TOKYO_EARLY))
     await db_session.commit()
-    return printer
 
 
 @pytest.mark.parametrize(

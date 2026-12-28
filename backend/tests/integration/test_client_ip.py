@@ -4,7 +4,6 @@ Covers:
 - Direct connection without TRUSTED_PROXY_IPS → returns client.host
 - Trusted proxy with XFF → walks right-to-left, returns first non-proxy IP
 - Spoofed XFF from an untrusted client → client.host is returned
-- Multiple trusted proxies in chain → returns leftmost non-proxy entry
 - All XFF entries are trusted proxies → falls back to leftmost
 - Empty XFF header with trusted proxy → returns direct_ip
 - No client (client=None) → returns unique per-request token

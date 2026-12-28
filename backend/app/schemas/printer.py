@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field, field_serializer, field_validator, model_
 from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
 from backend.app.schemas.printer_location import normalize_location_name
 
+_HOST_PATTERN = r"^(\d{1,3}(\.\d{1,3}){3}|[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*)$"
+
 
 def _mask_url_login(url: str | None) -> str | None:
     """A stored camera URL with its login secret masked.
@@ -132,7 +134,7 @@ class PrinterBase(BaseModel):
     ip_address: str = Field(
         ...,
         max_length=253,
-        pattern=r"^(\d{1,3}(\.\d{1,3}){3}|[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*)$",
+        pattern=_HOST_PATTERN,
     )
     model: str | None = None
     location: str | None = None  # Group/location name
@@ -174,7 +176,7 @@ class PrinterUpdate(IgnoresNullForRequiredColumns):
     ip_address: str | None = Field(
         default=None,
         max_length=253,
-        pattern=r"^(\d{1,3}(\.\d{1,3}){3}|[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*)$",
+        pattern=_HOST_PATTERN,
     )
     access_code: str | None = None
     model: str | None = None
@@ -231,12 +233,6 @@ class PrinterResponse(PrinterBase):
     wear_cost_per_hour: float | None = None  # #694
     dispatch_priority: int | None = None  # #2915
     require_plate_clear: bool | None = None  # #2860, null follows the app setting
-    external_camera_url: str | None = None
-    external_camera_type: str | None = None
-    external_camera_enabled: bool = False
-    external_camera_snapshot_url: str | None = None  # #1177
-    camera_rotation: int = 0  # 0, 90, 180, 270 degrees
-    camera_light_auto: bool = False  # #1655
     plate_detection_enabled: bool = False
     plate_detection_roi: PlateDetectionROI | None = None
     plate_capacity: int | None = None  # #3575

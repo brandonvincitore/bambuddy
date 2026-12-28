@@ -1,16 +1,30 @@
 """Unit tests for bug report service and route."""
 
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 
-class TestBugReportService:
-    """Tests for bug_report.submit_report()."""
+@pytest.fixture
+def relay():
+    db = AsyncMock(add=MagicMock())
+    client = AsyncMock()
+    client.__aenter__.return_value = client
 
-    @pytest.mark.asyncio
+    with (
+        patch("backend.app.services.bug_report.httpx.AsyncClient", return_value=client),
+        patch("backend.app.services.bug_report.async_session") as session,
+        patch("backend.app.services.bug_report._rate_limit_timestamps", []),
+        patch("backend.app.services.bug_report.BUG_REPORT_RELAY_URL", "https://example.com/api/bug-report"),
+    ):
+        session.return_value.__aenter__.return_value = db
+        yield client, db
+
+
+class TestBugReportService:
     @pytest.mark.unit
-    async def test_submit_success(self):
+    async def test_submit_success(self, relay):
         """Successful relay call saves report and returns issue details."""
         from backend.app.services.bug_report import submit_report
 
@@ -23,42 +37,24 @@ class TestBugReportService:
             "issue_number": 99,
         }
 
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock()
-        mock_db.commit = AsyncMock()
+        mock_client, mock_db = relay
+        mock_client.post.return_value = mock_response
 
-        with (
-            patch("backend.app.services.bug_report.httpx.AsyncClient") as mock_client_cls,
-            patch("backend.app.services.bug_report.async_session") as mock_session,
-            patch("backend.app.services.bug_report._rate_limit_timestamps", []),
-            patch("backend.app.services.bug_report.BUG_REPORT_RELAY_URL", "https://example.com/api/bug-report"),
-        ):
-            mock_client = AsyncMock()
-            mock_client.post = AsyncMock(return_value=mock_response)
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_client_cls.return_value = mock_client
-
-            mock_session.return_value.__aenter__ = AsyncMock(return_value=mock_db)
-            mock_session.return_value.__aexit__ = AsyncMock(return_value=False)
-
-            result = await submit_report(
-                description="Test bug",
-                reporter_email="user@test.com",
-                screenshot_base64=None,
-                support_info=None,
-            )
+        result = await submit_report(
+            description="Test bug",
+            reporter_email="user@test.com",
+            screenshot_base64=None,
+            support_info=None,
+        )
 
         assert result["success"] is True
         assert result["issue_number"] == 99
         assert result["issue_url"] == "https://github.com/maziggy/bambuddy/issues/99"
         mock_db.add.assert_called_once()
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_submit_rate_limited(self):
         """Returns failure when rate limit exceeded."""
-        import time
 
         from backend.app.services.bug_report import submit_report
 
@@ -75,7 +71,6 @@ class TestBugReportService:
         assert result["success"] is False
         assert "Rate limit" in result["message"]
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_submit_no_relay_url(self):
         """Returns failure when relay URL is not configured."""
@@ -95,83 +90,48 @@ class TestBugReportService:
         assert result["success"] is False
         assert "not configured" in result["message"]
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
-    async def test_submit_relay_http_error(self):
+    async def test_submit_relay_http_error(self, relay):
         """Non-200 relay response saves failed report."""
         from backend.app.services.bug_report import submit_report
 
         mock_response = MagicMock()
         mock_response.status_code = 500
 
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock()
-        mock_db.commit = AsyncMock()
+        mock_client, mock_db = relay
+        mock_client.post.return_value = mock_response
 
-        with (
-            patch("backend.app.services.bug_report.httpx.AsyncClient") as mock_client_cls,
-            patch("backend.app.services.bug_report.async_session") as mock_session,
-            patch("backend.app.services.bug_report._rate_limit_timestamps", []),
-            patch("backend.app.services.bug_report.BUG_REPORT_RELAY_URL", "https://example.com/api/bug-report"),
-        ):
-            mock_client = AsyncMock()
-            mock_client.post = AsyncMock(return_value=mock_response)
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_client_cls.return_value = mock_client
-
-            mock_session.return_value.__aenter__ = AsyncMock(return_value=mock_db)
-            mock_session.return_value.__aexit__ = AsyncMock(return_value=False)
-
-            result = await submit_report(
-                description="Test",
-                reporter_email=None,
-                screenshot_base64=None,
-                support_info=None,
-            )
+        result = await submit_report(
+            description="Test",
+            reporter_email=None,
+            screenshot_base64=None,
+            support_info=None,
+        )
 
         assert result["success"] is False
         assert "not available" in result["message"]
         mock_db.add.assert_called_once()
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
-    async def test_submit_relay_connection_error(self):
+    async def test_submit_relay_connection_error(self, relay):
         """Connection failure saves failed report."""
         from backend.app.services.bug_report import submit_report
 
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock()
-        mock_db.commit = AsyncMock()
+        mock_client, _ = relay
+        mock_client.post.side_effect = ConnectionError("Connection refused")
 
-        with (
-            patch("backend.app.services.bug_report.httpx.AsyncClient") as mock_client_cls,
-            patch("backend.app.services.bug_report.async_session") as mock_session,
-            patch("backend.app.services.bug_report._rate_limit_timestamps", []),
-            patch("backend.app.services.bug_report.BUG_REPORT_RELAY_URL", "https://example.com/api/bug-report"),
-        ):
-            mock_client = AsyncMock()
-            mock_client.post = AsyncMock(side_effect=ConnectionError("Connection refused"))
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_client_cls.return_value = mock_client
-
-            mock_session.return_value.__aenter__ = AsyncMock(return_value=mock_db)
-            mock_session.return_value.__aexit__ = AsyncMock(return_value=False)
-
-            result = await submit_report(
-                description="Test",
-                reporter_email=None,
-                screenshot_base64=None,
-                support_info=None,
-            )
+        result = await submit_report(
+            description="Test",
+            reporter_email=None,
+            screenshot_base64=None,
+            support_info=None,
+        )
 
         assert result["success"] is False
         assert "Failed to submit" in result["message"]
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
-    async def test_submit_relay_failure_response(self):
+    async def test_submit_relay_failure_response(self, relay):
         """Relay returns success=false in JSON body."""
         from backend.app.services.bug_report import submit_report
 
@@ -182,88 +142,57 @@ class TestBugReportService:
             "message": "GitHub API error",
         }
 
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock()
-        mock_db.commit = AsyncMock()
+        mock_client, _ = relay
+        mock_client.post.return_value = mock_response
 
-        with (
-            patch("backend.app.services.bug_report.httpx.AsyncClient") as mock_client_cls,
-            patch("backend.app.services.bug_report.async_session") as mock_session,
-            patch("backend.app.services.bug_report._rate_limit_timestamps", []),
-            patch("backend.app.services.bug_report.BUG_REPORT_RELAY_URL", "https://example.com/api/bug-report"),
-        ):
-            mock_client = AsyncMock()
-            mock_client.post = AsyncMock(return_value=mock_response)
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_client_cls.return_value = mock_client
-
-            mock_session.return_value.__aenter__ = AsyncMock(return_value=mock_db)
-            mock_session.return_value.__aexit__ = AsyncMock(return_value=False)
-
-            result = await submit_report(
-                description="Test",
-                reporter_email=None,
-                screenshot_base64=None,
-                support_info=None,
-            )
+        result = await submit_report(
+            description="Test",
+            reporter_email=None,
+            screenshot_base64=None,
+            support_info=None,
+        )
 
         assert result["success"] is False
         assert "GitHub API error" in result["message"]
 
 
 class TestStartLogging:
-    """Tests for the start-logging endpoint handler."""
-
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_enables_debug_when_not_already_enabled(self):
         """Debug logging is enabled and printers are pushed."""
         from backend.app.api.routes.bug_report import start_logging
 
-        apply_calls = []
-        mock_db = AsyncMock()
-
         with (
-            patch("backend.app.api.routes.bug_report.async_session") as mock_session,
+            patch("backend.app.api.routes.bug_report.async_session"),
             patch("backend.app.api.routes.bug_report._get_debug_setting", return_value=(False, None)),
             patch("backend.app.api.routes.bug_report._set_debug_setting", new_callable=AsyncMock) as mock_set,
-            patch(
-                "backend.app.api.routes.bug_report._apply_log_level",
-                side_effect=lambda v: apply_calls.append(v),
-            ),
+            patch("backend.app.api.routes.bug_report._apply_log_level") as mock_apply,
             patch("backend.app.api.routes.bug_report.printer_manager") as mock_pm,
         ):
             mock_pm._clients = {"printer1": MagicMock()}
-            mock_session.return_value.__aenter__ = AsyncMock(return_value=mock_db)
-            mock_session.return_value.__aexit__ = AsyncMock(return_value=False)
 
             result = await start_logging()
 
         assert result.started is True
         assert result.was_debug is False
-        assert apply_calls == [True]
+        mock_apply.assert_called_once_with(True)
         mock_set.assert_called_once()
         mock_pm.request_status_update.assert_called_once_with("printer1")
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_skips_enable_when_already_debug(self):
         """Debug logging not toggled when already enabled."""
-        mock_db = AsyncMock()
 
         from backend.app.api.routes.bug_report import start_logging
 
         with (
-            patch("backend.app.api.routes.bug_report.async_session") as mock_session,
+            patch("backend.app.api.routes.bug_report.async_session"),
             patch("backend.app.api.routes.bug_report._get_debug_setting", return_value=(True, None)),
             patch("backend.app.api.routes.bug_report._set_debug_setting", new_callable=AsyncMock) as mock_set,
             patch("backend.app.api.routes.bug_report._apply_log_level") as mock_apply,
             patch("backend.app.api.routes.bug_report.printer_manager") as mock_pm,
         ):
             mock_pm._clients = {}
-            mock_session.return_value.__aenter__ = AsyncMock(return_value=mock_db)
-            mock_session.return_value.__aexit__ = AsyncMock(return_value=False)
 
             result = await start_logging()
 
@@ -272,24 +201,20 @@ class TestStartLogging:
         mock_apply.assert_not_called()
         mock_set.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_pushes_all_connected_printers(self):
         """Sends status update request to all connected printers."""
-        mock_db = AsyncMock()
 
         from backend.app.api.routes.bug_report import start_logging
 
         with (
-            patch("backend.app.api.routes.bug_report.async_session") as mock_session,
+            patch("backend.app.api.routes.bug_report.async_session"),
             patch("backend.app.api.routes.bug_report._get_debug_setting", return_value=(True, None)),
             patch("backend.app.api.routes.bug_report._set_debug_setting", new_callable=AsyncMock),
             patch("backend.app.api.routes.bug_report._apply_log_level"),
             patch("backend.app.api.routes.bug_report.printer_manager") as mock_pm,
         ):
             mock_pm._clients = {"printer1": MagicMock(), "printer2": MagicMock()}
-            mock_session.return_value.__aenter__ = AsyncMock(return_value=mock_db)
-            mock_session.return_value.__aexit__ = AsyncMock(return_value=False)
 
             await start_logging()
 
@@ -297,51 +222,34 @@ class TestStartLogging:
 
 
 class TestStopLogging:
-    """Tests for the stop-logging endpoint handler."""
-
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_collects_logs_and_restores_level(self):
         """Collects logs and restores log level when was_debug=False."""
         from backend.app.api.routes.bug_report import stop_logging
 
-        apply_calls = []
-        mock_db = AsyncMock()
-
         with (
-            patch("backend.app.api.routes.bug_report.async_session") as mock_session,
+            patch("backend.app.api.routes.bug_report.async_session"),
             patch("backend.app.api.routes.bug_report._set_debug_setting", new_callable=AsyncMock) as mock_set,
-            patch(
-                "backend.app.api.routes.bug_report._apply_log_level",
-                side_effect=lambda v: apply_calls.append(v),
-            ),
+            patch("backend.app.api.routes.bug_report._apply_log_level") as mock_apply,
             patch("backend.app.api.routes.bug_report._get_recent_sanitized_logs", return_value="DEBUG log line"),
         ):
-            mock_session.return_value.__aenter__ = AsyncMock(return_value=mock_db)
-            mock_session.return_value.__aexit__ = AsyncMock(return_value=False)
-
             result = await stop_logging(was_debug=False)
 
         assert result.logs == "DEBUG log line"
-        assert apply_calls == [False]
+        mock_apply.assert_called_once_with(False)
         mock_set.assert_called_once()
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_skips_restore_when_was_debug(self):
         """Does not restore log level when was_debug=True."""
         from backend.app.api.routes.bug_report import stop_logging
 
         with (
-            patch("backend.app.api.routes.bug_report.async_session") as mock_session,
+            patch("backend.app.api.routes.bug_report.async_session"),
             patch("backend.app.api.routes.bug_report._set_debug_setting", new_callable=AsyncMock) as mock_set,
             patch("backend.app.api.routes.bug_report._apply_log_level") as mock_apply,
             patch("backend.app.api.routes.bug_report._get_recent_sanitized_logs", return_value="logs"),
         ):
-            mock_db = AsyncMock()
-            mock_session.return_value.__aenter__ = AsyncMock(return_value=mock_db)
-            mock_session.return_value.__aexit__ = AsyncMock(return_value=False)
-
             result = await stop_logging(was_debug=True)
 
         assert result.logs == "logs"
@@ -350,9 +258,6 @@ class TestStopLogging:
 
 
 class TestSubmitBugReportRoute:
-    """Tests for the submit_bug_report route handler."""
-
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_uses_provided_debug_logs(self):
         """When debug_logs is provided, it is used as recent_logs."""
@@ -380,7 +285,6 @@ class TestSubmitBugReportRoute:
         call_kwargs = mock_submit.call_args[1]
         assert call_kwargs["support_info"]["recent_logs"] == "pre-collected debug logs"
 
-    @pytest.mark.asyncio
     @pytest.mark.unit
     async def test_no_logs_when_debug_logs_not_provided(self):
         """When debug_logs is None, recent_logs is not added."""
@@ -406,8 +310,6 @@ class TestSubmitBugReportRoute:
 
 
 class TestRateLimit:
-    """Tests for rate limiting in bug report service."""
-
     def test_check_rate_limit_allows_first(self):
         """First request within window is allowed."""
         from backend.app.services.bug_report import _check_rate_limit
@@ -417,7 +319,6 @@ class TestRateLimit:
 
     def test_check_rate_limit_blocks_at_max(self):
         """Requests at max limit are blocked."""
-        import time
 
         from backend.app.services.bug_report import _check_rate_limit
 
@@ -429,7 +330,6 @@ class TestRateLimit:
 
     def test_check_rate_limit_clears_old(self):
         """Old timestamps outside window are cleared."""
-        import time
 
         from backend.app.services.bug_report import _check_rate_limit
 

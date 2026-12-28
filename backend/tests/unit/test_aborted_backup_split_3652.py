@@ -32,9 +32,9 @@ def _spool(spool_id):
     return spool
 
 
-def _db():
+def _db(spool_by_tray):
     """Archive and queue lookups answer as for a direct print; spools by id."""
-    spools = {sid: _spool(sid) for sid in SPOOL_BY_TRAY.values()}
+    spools = {sid: _spool(sid) for sid in spool_by_tray.values()}
     archive = MagicMock()
     archive.id = 100
     archive.file_path = "archives/100/test.3mf"
@@ -95,7 +95,7 @@ async def _run(*, status, layer_num, last_layer_num, progress, layer_usage=None)
             print_name="part-a",
             handled_trays=set(),
             printer_manager=printer_manager,
-            db=_db(),
+            db=_db(SPOOL_BY_TRAY),
             ams_mapping=[3],
             spool_assignments=snapshot,
             last_layer_num=last_layer_num,
@@ -111,25 +111,21 @@ def _by_tray(results):
 
 
 class TestAbortedBackupSplit3652:
-    @pytest.mark.asyncio
     async def test_aborted_print_splits_up_to_stop_layer(self):
         # 50 g partial (50 %): 39 of 50 printed layers on tray 3, 11 on tray 2.
         results = await _run(status="aborted", layer_num=50, last_layer_num=50, progress=50)
         assert _by_tray(results) == {3: 39.0, 2: 11.0}
 
-    @pytest.mark.asyncio
     async def test_firmware_reset_layer_uses_last_layer_num(self):
         # Firmware reset layer_num to 0 on cancel; the captured layer counts.
         results = await _run(status="failed", layer_num=0, last_layer_num=50, progress=50)
         assert _by_tray(results) == {3: 39.0, 2: 11.0}
 
-    @pytest.mark.asyncio
     async def test_unknown_stop_layer_keeps_total_layers(self):
         # No layer known at all: the whole print's layer count, as before #3652.
         results = await _run(status="failed", layer_num=0, last_layer_num=0, progress=50)
         assert _by_tray(results) == {3: 19.5, 2: 30.5}
 
-    @pytest.mark.asyncio
     async def test_completed_print_unchanged(self):
         results = await _run(status="completed", layer_num=100, last_layer_num=100, progress=100)
         assert _by_tray(results) == {3: 39.0, 2: 61.0}
@@ -188,21 +184,18 @@ async def _spoolman_partial(*, layer_num, layer_usage):
 class TestAbortedBackupSplitParity3652:
     """Both inventories split an aborted print alike, with and without G-code."""
 
-    @pytest.mark.asyncio
     async def test_spoolman_follows_the_gcode(self):
         # Stopped at layer 50: 1443 of 1483.7 mm before the switch, so tray 3
         # took 97 % of the partial grams, not the 39/50 a linear split gives.
         charged = await _spoolman_partial(layer_num=50, layer_usage=GCODE)
         assert charged[30] / (charged[30] + charged[20]) == pytest.approx(1443.0 / 1483.7, abs=0.01)
 
-    @pytest.mark.asyncio
     async def test_both_inventories_charge_the_same_with_gcode(self):
         spoolman = await _spoolman_partial(layer_num=50, layer_usage=GCODE)
         builtin = await _run(status="aborted", layer_num=50, last_layer_num=50, progress=50, layer_usage=GCODE)
         by_spool = {SPOOL_BY_TRAY[tray]: grams for tray, grams in _by_tray(builtin).items()}
         assert spoolman == pytest.approx(by_spool, abs=0.1)
 
-    @pytest.mark.asyncio
     async def test_both_inventories_charge_the_same_without_gcode(self):
         spoolman = await _spoolman_partial(layer_num=50, layer_usage=None)
         builtin = await _run(status="aborted", layer_num=50, last_layer_num=50, progress=50)

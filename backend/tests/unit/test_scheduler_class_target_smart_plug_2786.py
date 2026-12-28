@@ -40,28 +40,7 @@ async def queue_db():
     session_maker = async_sessionmaker(engine, expire_on_commit=False)
 
     async with session_maker() as db:
-        db.add_all(
-            [
-                Printer(
-                    id=1,
-                    name="X1C-1",
-                    serial_number="X1C0001",
-                    ip_address="10.0.0.1",
-                    access_code="x",
-                    model="X1C",
-                    is_active=True,
-                ),
-                Printer(
-                    id=2,
-                    name="X1C-2",
-                    serial_number="X1C0002",
-                    ip_address="10.0.0.2",
-                    access_code="x",
-                    model="X1C",
-                    is_active=True,
-                ),
-            ]
-        )
+        db.add_all([_printer(1), _printer(2)])
         await db.commit()
 
     try:
@@ -85,20 +64,22 @@ async def _add_plug(ctx, printer_id, *, auto_on=True, enabled=True, name=None):
         return plug.id
 
 
+def _printer(printer_id, model="X1C"):
+    return Printer(
+        id=printer_id,
+        name=f"{model}-{printer_id}",
+        serial_number=f"{model}{printer_id:04d}",
+        ip_address=f"10.0.0.{printer_id}",
+        access_code="x",
+        model=model,
+        is_active=True,
+    )
+
+
 async def _add_printer(ctx, printer_id, *, model="X1C"):
     """One more machine, for the cases that need a farm rather than a pair."""
     async with ctx.session_maker() as db:
-        db.add(
-            Printer(
-                id=printer_id,
-                name=f"{model}-{printer_id}",
-                serial_number=f"{model}{printer_id:04d}",
-                ip_address=f"10.0.0.{printer_id}",
-                access_code="x",
-                model=model,
-                is_active=True,
-            )
-        )
+        db.add(_printer(printer_id, model))
         await db.commit()
 
 
@@ -159,7 +140,7 @@ async def _run(
     ctx,
     scheduler,
     *,
-    power_on=AsyncMock,
+    power_on=None,
     connected=False,
     awaiting_plate_clear=(),
     require_plate_clear=True,
@@ -172,7 +153,7 @@ async def _run(
     ``power_on`` is the patched ``_power_on_and_wait``; the tests assert on the
     printer ids it was called with, which is the whole behaviour under test.
     """
-    power_on_mock = power_on() if isinstance(power_on, type) else power_on
+    power_on_mock = AsyncMock(return_value=True) if power_on is None else power_on
     with ExitStack() as stack:
         for p in [
             patch("backend.app.services.print_scheduler.async_session", ctx.session_maker),
@@ -240,14 +221,13 @@ def _woken_printer_ids(power_on_mock):
 
 
 class TestClassTargetWakesAPrinter:
-    @pytest.mark.asyncio
     async def test_offline_printers_are_powered_on_for_an_any_model_job(self, queue_db):
         """The bug: this used to do nothing at all."""
         await _add_plug(queue_db, 1)
         await _add_plug(queue_db, 2)
         item_id = await _add_item(queue_db, target_model="X1C")
 
-        power_on = await _run(queue_db, PrintScheduler(), power_on=AsyncMock(return_value=True))
+        power_on = await _run(queue_db, PrintScheduler())
 
         assert _woken_printer_ids(power_on) == [1]
         # Assignment is left to the next pass, once the printer has reported.
@@ -255,7 +235,6 @@ class TestClassTargetWakesAPrinter:
         assert item.status == "pending"
         assert item.printer_id is None
 
-    @pytest.mark.asyncio
     async def test_a_printer_awaiting_plate_clear_is_passed_over(self, queue_db):
         """Waking it buys nothing -- the plate-clear gate would hold it anyway.
 
@@ -271,13 +250,11 @@ class TestClassTargetWakesAPrinter:
         power_on = await _run(
             queue_db,
             PrintScheduler(),
-            power_on=AsyncMock(return_value=True),
             awaiting_plate_clear=(1,),
         )
 
         assert _woken_printer_ids(power_on) == [2]
 
-    @pytest.mark.asyncio
     async def test_nothing_is_woken_when_every_candidate_awaits_plate_clear(self, queue_db):
         await _add_plug(queue_db, 1)
         await _add_plug(queue_db, 2)
@@ -286,13 +263,11 @@ class TestClassTargetWakesAPrinter:
         power_on = await _run(
             queue_db,
             PrintScheduler(),
-            power_on=AsyncMock(return_value=True),
             awaiting_plate_clear=(1, 2),
         )
 
         power_on.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_plate_clear_gate_off_wakes_anyway(self, queue_db):
         """With the gate disabled the flag is not a reason to skip a printer."""
         await _add_plug(queue_db, 1)
@@ -301,14 +276,12 @@ class TestClassTargetWakesAPrinter:
         power_on = await _run(
             queue_db,
             PrintScheduler(),
-            power_on=AsyncMock(return_value=True),
             awaiting_plate_clear=(1,),
             require_plate_clear=False,
         )
 
         assert _woken_printer_ids(power_on) == [1]
 
-    @pytest.mark.asyncio
     async def test_at_most_one_printer_is_woken_per_pass(self, queue_db):
         """Each wake blocks the queue loop for the boot wait.
 
@@ -320,11 +293,10 @@ class TestClassTargetWakesAPrinter:
         await _add_item(queue_db, target_model="X1C", position=1)
         await _add_item(queue_db, target_model="X1C", position=2)
 
-        power_on = await _run(queue_db, PrintScheduler(), power_on=AsyncMock(return_value=True))
+        power_on = await _run(queue_db, PrintScheduler())
 
         assert _woken_printer_ids(power_on) == [1]
 
-    @pytest.mark.asyncio
     async def test_a_failed_power_on_is_not_retried_in_the_same_pass(self, queue_db):
         await _add_plug(queue_db, 1)
         await _add_plug(queue_db, 2)
@@ -342,7 +314,6 @@ class TestClassTargetWakesAPrinter:
             assert "Busy" not in reason
             assert "Offline" in reason
 
-    @pytest.mark.asyncio
     async def test_a_dead_plug_does_not_starve_its_siblings(self, queue_db):
         """One unreachable plug must not hold every sibling of its model hostage.
 
@@ -363,7 +334,6 @@ class TestClassTargetWakesAPrinter:
 
         assert _woken_printer_ids(power_on) == [1, 2]
 
-    @pytest.mark.asyncio
     async def test_a_printer_is_tried_again_once_its_cooloff_expires(self, queue_db):
         """The skip is a cool-off, not a blacklist — a fixed plug is picked up."""
         await _add_plug(queue_db, 1)
@@ -377,7 +347,6 @@ class TestClassTargetWakesAPrinter:
 
         assert _woken_printer_ids(power_on) == [1, 1]
 
-    @pytest.mark.asyncio
     async def test_an_expired_cooloff_is_not_left_behind(self, queue_db):
         """The map holds one key per currently-failing printer, not per printer
         this process has ever failed to wake."""
@@ -389,12 +358,11 @@ class TestClassTargetWakesAPrinter:
         await _run(queue_db, scheduler, power_on=AsyncMock(return_value=False))
         assert 1 in scheduler._wake_failures
 
-        await _run(queue_db, scheduler, power_on=AsyncMock(return_value=True))
+        await _run(queue_db, scheduler)
         assert scheduler._wake_failures == {}
 
 
 class TestWhatIsNotWokenUp:
-    @pytest.mark.asyncio
     async def test_a_printer_with_no_auto_on_plug_is_left_alone_and_said_so(self, queue_db):
         """The first question asked of the reporter was whether Auto On was on.
 
@@ -406,7 +374,7 @@ class TestWhatIsNotWokenUp:
         await _add_plug(queue_db, 2, enabled=False)
         item_id = await _add_item(queue_db, target_model="X1C")
 
-        power_on = await _run(queue_db, PrintScheduler(), power_on=AsyncMock(return_value=True))
+        power_on = await _run(queue_db, PrintScheduler())
 
         power_on.assert_not_awaited()
         item = await _get_item(queue_db, item_id)
@@ -414,7 +382,6 @@ class TestWhatIsNotWokenUp:
         assert "no Auto On smart plug" in item.waiting_reason
         assert "X1C-1" in item.waiting_reason and "X1C-2" in item.waiting_reason
 
-    @pytest.mark.asyncio
     async def test_an_incompatible_file_never_wakes_anything(self, queue_db):
         """The cross-model gate (#2578) runs before the wake, not after it.
 
@@ -425,11 +392,10 @@ class TestWhatIsNotWokenUp:
         await _add_plug(queue_db, 1)
         await _add_item(queue_db, target_model="X1C", sliced_for="A1")
 
-        power_on = await _run(queue_db, PrintScheduler(), power_on=AsyncMock(return_value=True))
+        power_on = await _run(queue_db, PrintScheduler())
 
         power_on.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_job_scheduled_for_later_does_not_switch_anything_on_now(self, queue_db):
         """Otherwise a print set for 3am powers a printer up the moment it is queued."""
         await _add_plug(queue_db, 1)
@@ -439,21 +405,19 @@ class TestWhatIsNotWokenUp:
             scheduled_time=datetime.now(timezone.utc) + timedelta(hours=6),
         )
 
-        power_on = await _run(queue_db, PrintScheduler(), power_on=AsyncMock(return_value=True))
+        power_on = await _run(queue_db, PrintScheduler())
 
         power_on.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_manual_start_job_does_not_switch_anything_on(self, queue_db):
         """Manual start means the user presses play; nothing happens until they do."""
         await _add_plug(queue_db, 1)
         await _add_item(queue_db, target_model="X1C", manual_start=True)
 
-        power_on = await _run(queue_db, PrintScheduler(), power_on=AsyncMock(return_value=True))
+        power_on = await _run(queue_db, PrintScheduler())
 
         power_on.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_an_already_connected_printer_is_not_powered_on(self, queue_db):
         await _add_plug(queue_db, 1)
         await _add_plug(queue_db, 2)
@@ -462,7 +426,6 @@ class TestWhatIsNotWokenUp:
         power_on = await _run(
             queue_db,
             PrintScheduler(),
-            power_on=AsyncMock(return_value=True),
             connected=(1, 2),
         )
 
@@ -470,13 +433,12 @@ class TestWhatIsNotWokenUp:
 
 
 class TestFixedPrinterBranchStillWakes:
-    @pytest.mark.asyncio
     async def test_an_item_pinned_to_a_printer_still_powers_it_on(self, queue_db):
         """The branch that always worked, pinned so a refactor cannot drop it."""
         await _add_plug(queue_db, 2)
         await _add_item(queue_db, printer_id=2)
 
-        power_on = await _run(queue_db, PrintScheduler(), power_on=AsyncMock(return_value=True))
+        power_on = await _run(queue_db, PrintScheduler())
 
         assert _woken_printer_ids(power_on) == [2]
 
@@ -491,7 +453,6 @@ class TestFilamentIsCheckedBeforeSwitchingOn:
     reported trays after the power goes.
     """
 
-    @pytest.mark.asyncio
     async def test_only_the_printer_that_can_take_the_job_is_woken(self, queue_db):
         """The reporter's farm, minus the machines that were busy anyway."""
         for pid in (3, 4):
@@ -507,7 +468,6 @@ class TestFilamentIsCheckedBeforeSwitchingOn:
         power_on = await _run(
             queue_db,
             PrintScheduler(),
-            power_on=AsyncMock(return_value=True),
             statuses={
                 1: _external("ASA", "4B5320FF"),  # olive
                 2: _external("ASA", "898989FF"),  # grey
@@ -518,7 +478,6 @@ class TestFilamentIsCheckedBeforeSwitchingOn:
 
         assert _woken_printer_ids(power_on) == [4]
 
-    @pytest.mark.asyncio
     async def test_a_printer_we_have_never_heard_from_is_still_woken(self, queue_db):
         """No reading is not the same as no filament, and must not exclude.
 
@@ -537,13 +496,11 @@ class TestFilamentIsCheckedBeforeSwitchingOn:
         power_on = await _run(
             queue_db,
             PrintScheduler(),
-            power_on=AsyncMock(return_value=True),
             statuses={1: _external("PLA", "FFFFFFFF")},  # printer 2: nothing known
         )
 
         assert _woken_printer_ids(power_on) == [2]
 
-    @pytest.mark.asyncio
     async def test_an_empty_reading_counts_as_unknown(self, queue_db):
         """A powered-down AMS printer reports empty, which tells us nothing."""
         await _add_plug(queue_db, 1)
@@ -557,13 +514,11 @@ class TestFilamentIsCheckedBeforeSwitchingOn:
         power_on = await _run(
             queue_db,
             PrintScheduler(),
-            power_on=AsyncMock(return_value=True),
             statuses={1: {"ams": [], "vt_tray": []}, 2: _external("PLA", "FFFFFFFF")},
         )
 
         assert _woken_printer_ids(power_on) == [1]
 
-    @pytest.mark.asyncio
     async def test_ams_trays_are_read_the_same_as_the_external_spool(self, queue_db):
         await _add_plug(queue_db, 1)
         await _add_plug(queue_db, 2)
@@ -576,7 +531,6 @@ class TestFilamentIsCheckedBeforeSwitchingOn:
         power_on = await _run(
             queue_db,
             PrintScheduler(),
-            power_on=AsyncMock(return_value=True),
             statuses={
                 1: _ams(_tray("PLA", "FFFFFFFF"), _tray("PLA", "F98C36FF")),
                 2: _ams(_tray("PETG", "00FF00FF"), _tray("PLA", "161616FF")),
@@ -585,7 +539,6 @@ class TestFilamentIsCheckedBeforeSwitchingOn:
 
         assert _woken_printer_ids(power_on) == [2]
 
-    @pytest.mark.asyncio
     async def test_a_missing_filament_type_rules_a_printer_out(self, queue_db):
         await _add_plug(queue_db, 1)
         await _add_plug(queue_db, 2)
@@ -594,13 +547,11 @@ class TestFilamentIsCheckedBeforeSwitchingOn:
         power_on = await _run(
             queue_db,
             PrintScheduler(),
-            power_on=AsyncMock(return_value=True),
             statuses={1: _external("PLA", "FFFFFFFF"), 2: _external("PETG", "FFFFFFFF")},
         )
 
         assert _woken_printer_ids(power_on) == [2]
 
-    @pytest.mark.asyncio
     async def test_a_preferred_colour_nobody_has_still_wakes_the_first_printer(self, queue_db):
         """Preference overrides only order the field -- unless nothing matches.
 
@@ -620,13 +571,11 @@ class TestFilamentIsCheckedBeforeSwitchingOn:
         power_on = await _run(
             queue_db,
             PrintScheduler(),
-            power_on=AsyncMock(return_value=True),
             statuses={1: _external("PLA", "FFFFFFFF"), 2: _external("PLA", "F98C36FF")},
         )
 
         power_on.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_job_with_no_filament_requirement_wakes_as_before(self, queue_db):
         await _add_plug(queue_db, 1)
         await _add_plug(queue_db, 2)
@@ -635,13 +584,11 @@ class TestFilamentIsCheckedBeforeSwitchingOn:
         power_on = await _run(
             queue_db,
             PrintScheduler(),
-            power_on=AsyncMock(return_value=True),
             statuses={1: _external("PLA", "FFFFFFFF"), 2: _external("PLA", "161616FF")},
         )
 
         assert _woken_printer_ids(power_on) == [1]
 
-    @pytest.mark.asyncio
     async def test_the_filament_variant_is_honoured(self, queue_db):
         """Bambu reports every PLA variant as PLA; only tray_info_idx separates them (#2650)."""
         await _add_plug(queue_db, 1)
@@ -657,7 +604,6 @@ class TestFilamentIsCheckedBeforeSwitchingOn:
         power_on = await _run(
             queue_db,
             PrintScheduler(),
-            power_on=AsyncMock(return_value=True),
             statuses={
                 1: _external("PLA", "FFFFFFFF", idx="GFA00"),  # Basic, not Matte
                 2: _external("PLA", "FFFFFFFF", idx="GFA01"),
@@ -666,7 +612,6 @@ class TestFilamentIsCheckedBeforeSwitchingOn:
 
         assert _woken_printer_ids(power_on) == [2]
 
-    @pytest.mark.asyncio
     async def test_the_waiting_reason_says_filament_not_offline(self, queue_db):
         """Not switching a printer on must not look like nothing happening.
 
@@ -685,7 +630,6 @@ class TestFilamentIsCheckedBeforeSwitchingOn:
         power_on = await _run(
             queue_db,
             PrintScheduler(),
-            power_on=AsyncMock(return_value=True),
             statuses={1: _external("PLA", "FFFFFFFF"), 2: _external("PLA", "F98C36FF")},
         )
 
@@ -693,7 +637,6 @@ class TestFilamentIsCheckedBeforeSwitchingOn:
         item = await _get_item(queue_db, item_id)
         assert item.waiting_reason == "No matching material/color. Waiting on PLA (Black)"
 
-    @pytest.mark.asyncio
     async def test_a_reading_kept_after_the_client_was_dropped_still_counts(self, queue_db):
         """Waking a printer replaces its client, which drops its status.
 
@@ -712,13 +655,11 @@ class TestFilamentIsCheckedBeforeSwitchingOn:
         power_on = await _run(
             queue_db,
             PrintScheduler(),
-            power_on=AsyncMock(return_value=True),
             remembered={1: _external("PLA", "FFFFFFFF"), 2: _external("PLA", "161616FF")},
         )
 
         assert _woken_printer_ids(power_on) == [2]
 
-    @pytest.mark.asyncio
     async def test_what_the_printer_reported_beats_what_was_remembered(self, queue_db):
         """The kept reading is a fallback, never an override.
 
@@ -737,7 +678,6 @@ class TestFilamentIsCheckedBeforeSwitchingOn:
         power_on = await _run(
             queue_db,
             PrintScheduler(),
-            power_on=AsyncMock(return_value=True),
             statuses={1: _external("PLA", "161616FF"), 2: _external("PLA", "FFFFFFFF")},
             remembered={1: _external("PLA", "FFFFFFFF"), 2: _external("PLA", "161616FF")},
         )

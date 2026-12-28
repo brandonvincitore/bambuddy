@@ -35,28 +35,19 @@ class GitLabBackend(GitProviderBackend):
         """
         if not url or len(url) > 500:
             raise ValueError("Invalid Git URL: URL too long or empty")
-        match = re.match(r"https?://[\w.\-]+(:\d+)?/(.+?)(?:\.git)?/?$", url)
-        if match:
-            full_path = match.group(2)
-            if "/" not in full_path:
-                raise ValueError(f"Cannot parse repository URL: {url}")
-            namespace, _, repo = full_path.rpartition("/")
-            return namespace, repo
-        match = re.match(r"git@[\w.\-]+:(.+?)(?:\.git)?$", url)
-        if match:
-            full_path = match.group(1)
-            if "/" not in full_path:
-                raise ValueError(f"Cannot parse repository URL: {url}")
-            namespace, _, repo = full_path.rpartition("/")
-            return namespace, repo
-        raise ValueError(f"Cannot parse repository URL: {url}")
+        match = re.match(r"https?://[\w.\-]+(?::\d+)?/(.+?)(?:\.git)?/?$", url) or re.match(
+            r"git@[\w.\-]+:(.+?)(?:\.git)?$", url
+        )
+        if not match or "/" not in match.group(1):
+            raise ValueError(f"Cannot parse repository URL: {url}")
+        namespace, _, repo = match.group(1).rpartition("/")
+        return namespace, repo
 
     async def test_connection(self, repo_url: str, token: str, client: httpx.AsyncClient) -> dict:
         try:
-            owner, repo = self.parse_repo_url(repo_url)
+            encoded_path = self._encoded_project(repo_url)
             api_base = self.get_api_base(repo_url)
             headers = self.get_headers(token)
-            encoded_path = urllib.parse.quote(f"{owner}/{repo}", safe="")
 
             response = await client.get(f"{api_base}/projects/{encoded_path}", headers=headers)
 
@@ -385,10 +376,9 @@ class GitLabBackend(GitProviderBackend):
         client: httpx.AsyncClient,
     ) -> dict:
         try:
-            owner, repo = self.parse_repo_url(repo_url)
+            encoded_path = self._encoded_project(repo_url)
             api_base = self.get_api_base(repo_url)
             headers = self.get_headers(token)
-            encoded_path = urllib.parse.quote(f"{owner}/{repo}", safe="")
 
             encoded_branch = urllib.parse.quote(branch, safe="")
             branch_response = await client.get(

@@ -20,7 +20,6 @@ from backend.app.core.trace import (
     TRACE_ID_PLACEHOLDER,
     TraceIDFilter,
     generate_trace_id,
-    get_trace_id,
     normalise_inbound_trace_id,
     trace_id_var,
 )
@@ -48,12 +47,12 @@ def _record(message: str = "irrelevant") -> logging.LogRecord:
 
 
 class TestPlaceholderWhenUnset:
-    def test_get_trace_id_returns_placeholder_outside_request(self):
+    def test_trace_id_returns_placeholder_outside_request(self):
         """Code paths with no HTTP request scope (startup, MQTT
         callbacks, scheduled tasks) must see the placeholder rather
         than ``None``, so the format-string column is always populated
         and missing values stay greppable."""
-        assert get_trace_id() == TRACE_ID_PLACEHOLDER
+        assert trace_id_var.get() == TRACE_ID_PLACEHOLDER
 
     def test_filter_sets_placeholder_when_no_request_context(self):
         """The filter must annotate every record, including those
@@ -74,7 +73,6 @@ class TestRequestScopePropagation:
         TraceIDFilter().filter(record)
         assert record.trace_id == "abc12345"
 
-    @pytest.mark.asyncio
     async def test_id_propagates_into_spawned_task(self):
         """asyncio copies the current context into ``create_task``, so
         background work spawned from inside a request inherits the same
@@ -85,12 +83,11 @@ class TestRequestScopePropagation:
         captured: list[str] = []
 
         async def _child():
-            captured.append(get_trace_id())
+            captured.append(trace_id_var.get())
 
         await asyncio.create_task(_child())
         assert captured == ["parent01"]
 
-    @pytest.mark.asyncio
     async def test_concurrent_requests_do_not_leak_ids_into_each_other(self):
         """Two concurrent requests each see only their own trace ID —
         if the filter ever started reading from the wrong context (e.g.
@@ -102,7 +99,7 @@ class TestRequestScopePropagation:
             # Yield to the scheduler so the other coroutine has a chance
             # to overwrite a poorly-scoped global if one existed.
             await asyncio.sleep(0)
-            seen[label] = get_trace_id()
+            seen[label] = trace_id_var.get()
 
         await asyncio.gather(
             _request("a", "aaaaaaaa"),

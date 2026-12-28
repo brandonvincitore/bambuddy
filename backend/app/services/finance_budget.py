@@ -79,7 +79,6 @@ async def _cost_center_spend(db: AsyncSession, cost_center_id: int, *, monthly: 
     spend_expr = case((WalletTransaction.amount < 0, -WalletTransaction.amount), else_=0.0)
     conditions = [
         WalletTransaction.cost_center_id == cost_center_id,
-        WalletTransaction.cost_center_id.is_not(None),
         WalletTransaction.is_voided.is_(False),
     ]
     if monthly:
@@ -148,8 +147,7 @@ async def get_cost_center_reserved_map(
         .group_by(BudgetReservation.cost_center_id)
     )
     for center_id, value in reservation_rows.all():
-        if center_id is not None:
-            reserved_map[int(center_id)] = reserved_map.get(int(center_id), 0.0) + float(value or 0.0)
+        reserved_map[center_id] = reserved_map.get(center_id, 0.0) + float(value or 0.0)
     return reserved_map
 
 

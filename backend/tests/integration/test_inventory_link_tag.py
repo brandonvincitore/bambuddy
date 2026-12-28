@@ -7,12 +7,6 @@ that row with ``scalar_one_or_none()``, which raises ``MultipleResultsFound``
 when two active spools carry one tag. Nothing prevents that duplicate: no
 unique index, no conflict check on PATCH /spools/{id}, and POST /spools/bulk
 copies one tag into every row it creates.
-
-That exception escaped the route as an unhandled error. (It used to be
-reported as 503 "Authentication service temporarily unavailable", because the
-auth middleware ran the request inside the try that guards its auth probe; the
-middleware now guards only the probe, so such an error is a 500.) Either way
-the route is what must not raise.
 """
 
 from datetime import datetime, timezone
@@ -51,7 +45,6 @@ async def spool_factory(db_session: AsyncSession):
 class TestLinkTagNamesTheHolder:
     """The 409 carries the id the route already had in hand."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tag_uid_conflict_names_the_spool_holding_it(self, async_client: AsyncClient, spool_factory):
         holder = await spool_factory(tag_uid=TAG)
@@ -65,7 +58,6 @@ class TestLinkTagNamesTheHolder:
         assert detail["spool_id"] == holder.id
         assert detail["field"] == "tag_uid"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tray_uuid_conflict_names_the_spool_holding_it(self, async_client: AsyncClient, spool_factory):
         holder = await spool_factory(tray_uuid=TRAY_UUID)
@@ -79,7 +71,6 @@ class TestLinkTagNamesTheHolder:
         # Which identifier collided, so a client knows what it would be moving.
         assert detail["field"] == "tray_uuid"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_free_tag_still_links(self, async_client: AsyncClient, spool_factory):
         """Regression guard: the conflict rewrite must not refuse a clean link."""
@@ -90,7 +81,6 @@ class TestLinkTagNamesTheHolder:
         assert resp.status_code == 200
         assert resp.json()["tag_uid"] == TAG
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_archived_holder_still_yields_the_tag(self, async_client: AsyncClient, spool_factory):
         """Regression guard: tag recycling off archived spools is untouched."""
@@ -107,7 +97,6 @@ class TestLinkTagNamesTheHolder:
 class TestLinkTagDuplicateHolders:
     """Two active spools on one tag is a 409 naming the lowest id, not a crash."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_duplicate_tag_uid_holders_yield_a_409_not_a_crash(self, async_client: AsyncClient, spool_factory):
         first = await spool_factory(tag_uid=TAG)
@@ -119,7 +108,6 @@ class TestLinkTagDuplicateHolders:
         assert resp.status_code == 409
         assert resp.json()["detail"]["spool_id"] == first.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_duplicate_tray_uuid_holders_yield_a_409_not_a_crash(self, async_client: AsyncClient, spool_factory):
         first = await spool_factory(tray_uuid=TRAY_UUID)
@@ -131,7 +119,6 @@ class TestLinkTagDuplicateHolders:
         assert resp.status_code == 409
         assert resp.json()["detail"]["spool_id"] == first.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_create_is_one_route_to_that_duplicate(self, async_client: AsyncClient, spool_factory):
         """POST /spools/bulk copies a single payload -- tag included -- N times.

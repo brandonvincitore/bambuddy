@@ -9,13 +9,9 @@ Two contracts pinned here:
    shape — the frontend toast reads exact field names + types.
 """
 
-from __future__ import annotations
-
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-
-import pytest
 
 from backend.app.core.printer_scope import ALL_PRINTERS
 from backend.app.core.websocket import ConnectionManager
@@ -35,7 +31,6 @@ def _mock_conn(user_id: int | None):
     return conn
 
 
-@pytest.mark.asyncio
 async def test_broadcast_to_user_filters_by_principal_user_id():
     """A targeted broadcast only reaches the principal's connections."""
     mgr = ConnectionManager()
@@ -51,7 +46,6 @@ async def test_broadcast_to_user_filters_by_principal_user_id():
     anon.send_text.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_broadcast_to_user_none_fans_out_to_all():
     """Auth-disabled installs route ``user_id=None`` to every connection
     via the regular broadcast — matches the legacy single-user toast
@@ -67,7 +61,6 @@ async def test_broadcast_to_user_none_fans_out_to_all():
     b.send_text.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_send_queue_item_uploading_carries_total_bytes():
     mgr = ConnectionManager()
     target = _mock_conn(42)
@@ -93,7 +86,6 @@ async def test_send_queue_item_uploading_carries_total_bytes():
     }
 
 
-@pytest.mark.asyncio
 async def test_send_queue_item_upload_progress_computes_pct_server_side():
     """The toast renders the pct field verbatim — the backend has to
     compute it. Avoid divide-by-zero on a zero-byte upload."""
@@ -121,7 +113,6 @@ async def test_send_queue_item_upload_progress_computes_pct_server_side():
     assert payload["pct"] == 0
 
 
-@pytest.mark.asyncio
 async def test_send_queue_item_failed_carries_reason_key():
     """The frontend looks up ``dispatchToast.failed.{reason}`` — so the
     backend must hand the toast a reason string the i18n can match."""

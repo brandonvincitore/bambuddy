@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from backend.app.api.routes.settings import _restore_sqlite_db
+
 
 def _seed_live_db_with_uncheckpointed_wal(live_db: Path) -> sqlite3.Connection:
     """Create a SQLite DB in WAL mode with frames that haven't been
@@ -127,9 +129,7 @@ def test_sqlite_backup_api_replaces_live_db_safely(tmp_path):
     with exactly the backup contents. No fresh-install state leaks
     through.
 
-    Mirrors the production path in ``backend/app/api/routes/settings.py``
-    (``restore_backup``) so a regression in either the route or the
-    helper used by it surfaces here.
+    Exercises the production helper used by the restore route.
     """
     live = tmp_path / "live.db"
     backup = tmp_path / "backup.db"
@@ -138,17 +138,10 @@ def test_sqlite_backup_api_replaces_live_db_safely(tmp_path):
     _make_backup_db(backup, energy="0.12", currency="USD")
 
     # The production path: SQLite online backup API.
-    src_conn = sqlite3.connect(str(backup))
     try:
-        dst_conn = sqlite3.connect(str(live))
-        try:
-            src_conn.backup(dst_conn)
-        finally:
-            dst_conn.close()
+        _restore_sqlite_db(backup, live)
     finally:
-        src_conn.close()
-
-    reader.close()
+        reader.close()
 
     settings = _read_settings(live)
     assert settings == {"energy_cost_per_kwh": "0.12", "currency": "USD"}, (
@@ -178,15 +171,7 @@ def test_sqlite_backup_api_works_when_no_wal_frames(tmp_path):
 
     _make_backup_db(backup, energy="0.12", currency="USD")
 
-    src_conn = sqlite3.connect(str(backup))
-    try:
-        dst_conn = sqlite3.connect(str(live))
-        try:
-            src_conn.backup(dst_conn)
-        finally:
-            dst_conn.close()
-    finally:
-        src_conn.close()
+    _restore_sqlite_db(backup, live)
 
     settings = _read_settings(live)
     assert settings == {"energy_cost_per_kwh": "0.12", "currency": "USD"}
@@ -219,19 +204,11 @@ def test_sqlite_backup_api_handles_various_db_sizes(tmp_path, backup_size_pages)
     conn.commit()
     conn.close()
 
-    src_conn = sqlite3.connect(str(backup))
     try:
-        dst_conn = sqlite3.connect(str(live))
-        try:
-            src_conn.backup(dst_conn)
-        finally:
-            dst_conn.close()
+        _restore_sqlite_db(backup, live)
     finally:
-        src_conn.close()
+        reader.close()
 
-    reader.close()
-
-    # Verify both tables round-tripped intact.
     conn = sqlite3.connect(str(live))
     try:
         energy = conn.execute("SELECT value FROM settings WHERE key = 'energy_cost_per_kwh'").fetchone()

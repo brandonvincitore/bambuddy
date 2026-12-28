@@ -168,7 +168,6 @@ class TestFromAmsPushes:
 
 
 class TestPrinterManager:
-    @pytest.mark.asyncio
     async def test_the_callback_gets_the_printer_id(self):
         manager = PrinterManager()
         printer = MagicMock(id=7, ip_address="192.168.1.100", serial_number="00M09A123456789", access_code="1234")

@@ -10,6 +10,7 @@ switch, which is not a user stop) may send a stop command.
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -78,7 +79,6 @@ def test_a_stop_on_an_idle_printer_leaves_no_mark(marks, state, marked):
     missed when a new MQTT client first sees that print mid-way; its later
     failure was then reported as the user's cancel. A printer in an unknown
     state is still marked."""
-    from types import SimpleNamespace
 
     status = SimpleNamespace(state=state) if state is not None else None
     with (
@@ -93,7 +93,6 @@ def test_a_stop_on_an_idle_printer_leaves_no_mark(marks, state, marked):
 def test_the_queue_marks_an_idle_printer_too(marks):
     """The queue stops a job it knows it started; a printer that reads idle
     there may simply not have reported yet."""
-    from types import SimpleNamespace
 
     with (
         patch("backend.app.services.print_control.printer_manager.stop_print", return_value=True),

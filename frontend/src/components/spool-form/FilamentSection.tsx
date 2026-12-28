@@ -75,7 +75,6 @@ export function FilamentSection({
   // A linked Spoolman filament supplies its catalog identity.
   const canSplitPresetProductLine = splitPresetProductLine && formData.spoolman_filament_id === null;
 
-  // Close dropdowns on outside click
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
       if (presetRef.current && !presetRef.current.contains(e.target as Node)) {
@@ -95,7 +94,6 @@ export function FilamentSection({
     return () => document.removeEventListener('mousedown', handleClick);
   }, []);
 
-  // Filtered presets based on search
   const filteredPresets = useMemo(() => {
     if (!presetSearch) return filamentOptions;
     const search = presetSearch.toLowerCase();
@@ -105,7 +103,6 @@ export function FilamentSection({
     );
   }, [filamentOptions, presetSearch]);
 
-  // Filtered brands
   const filteredBrands = useMemo(() => {
     if (!brandSearch) return availableBrands;
     const search = brandSearch.toLowerCase();
@@ -156,7 +153,6 @@ export function FilamentSection({
     }
   }, [formData.label_weight, isLabelFocused]);
 
-  // Handle preset selection
   const handlePresetSelect = (option: FilamentOption) => {
     updateField('slicer_filament', option.code);
     setPresetInputValue(option.displayName);
@@ -418,7 +414,6 @@ export function FilamentSection({
       {!personal && !quickAdd && cloudStatus}
       {(!personal || detailsRequired) && preset}
 
-      {/* Material */}
       <div className="ws-spool-editor-material">
         <label {...materialPicker.label} className="block text-sm font-medium text-bambu-gray mb-1">
           {t('inventory.material')}{(!personal || !formData.spoolman_filament_id) && ' *'}
@@ -459,7 +454,6 @@ export function FilamentSection({
                   )}
                 </>
               )}
-              {/* Allow custom material */}
               {materialSearch && !filteredMaterials.includes(materialSearch) && (
                 <button
                   type="button"
@@ -496,7 +490,6 @@ export function FilamentSection({
         )}
       </div>
 
-      {/* Brand (dropdown with search) */}
       <div>
         <label {...brandPicker.label} className="block text-sm font-medium text-bambu-gray mb-1">
           {t('inventory.brand')}{detailsRequired && ' *'}
@@ -537,7 +530,6 @@ export function FilamentSection({
                     )}
                   </>
                 )}
-                {/* Allow custom brand */}
                 {brandSearch && !filteredBrands.includes(brandSearch) && (
                   <button
                     type="button"
@@ -560,7 +552,6 @@ export function FilamentSection({
           )}
       </div>
 
-      {/* Variant / Subtype */}
       <div>
         <label {...subtypePicker.label} className="block text-sm font-medium text-bambu-gray mb-1">
           {t('inventory.subtype')}{detailsRequired && ' *'}
@@ -626,7 +617,6 @@ export function FilamentSection({
           )}
       </div>
 
-      {/* Label Weight */}
       <div className="ws-spool-editor-weight">
         <label htmlFor={personal ? fieldsId + '-labelWeight' : undefined} className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.labelWeight')}</label>
         <div className="relative">

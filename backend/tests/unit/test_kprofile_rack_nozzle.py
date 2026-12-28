@@ -100,6 +100,10 @@ class TestTheCommandFields:
         assert kprofile_nozzle_fields(pos, "SN4") == {}
 
 
+def _sent(client):
+    return json.loads(client._client.publish.call_args.args[1])["print"]
+
+
 class TestWritingToThePrinter:
     @pytest.fixture
     def client(self):
@@ -107,10 +111,6 @@ class TestWritingToThePrinter:
         client.state.connected = True
         client._client = MagicMock()
         return client
-
-    @staticmethod
-    def _sent(client):
-        return json.loads(client._client.publish.call_args[0][1])["print"]
 
     def test_set_names_the_nozzle(self, client):
         client.set_kprofile(
@@ -123,13 +123,13 @@ class TestWritingToThePrinter:
             nozzle_sn="SN-HOTEND-000004",
         )
 
-        entry = self._sent(client)["filaments"][0]
+        entry = _sent(client)["filaments"][0]
         assert (entry["nozzle_pos"], entry["nozzle_sn"]) == (19, "SN-HOTEND-000004")
 
     def test_set_without_a_nozzle_sends_what_it_did_before(self, client):
         client.set_kprofile(filament_id="GFL99", name="test", k_value="0.022000")
 
-        entry = self._sent(client)["filaments"][0]
+        entry = _sent(client)["filaments"][0]
         assert "nozzle_pos" not in entry
         assert "nozzle_sn" not in entry
 
@@ -142,7 +142,7 @@ class TestWritingToThePrinter:
             ]
         )
 
-        first, second, plain = self._sent(client)["filaments"]
+        first, second, plain = _sent(client)["filaments"]
         assert (first["nozzle_pos"], first["nozzle_sn"]) == (16, "A")
         assert (second["nozzle_pos"], second["nozzle_sn"]) == (18, "C")
         assert "nozzle_pos" not in plain
@@ -152,7 +152,7 @@ class TestWritingToThePrinter:
             cali_idx=1, filament_id="Pb452a8e", nozzle_id="HS00-0.4", nozzle_pos=18, nozzle_sn="SN-HOTEND-000003"
         )
 
-        command = self._sent(client)
+        command = _sent(client)
         assert (command["nozzle_pos"], command["nozzle_sn"]) == (18, "SN-HOTEND-000003")
 
     def test_a_dual_nozzle_delete_names_it_too(self, client):
@@ -160,14 +160,14 @@ class TestWritingToThePrinter:
 
         client.delete_kprofile(cali_idx=1, filament_id="GFA00", nozzle_id="HH00-0.4", nozzle_pos=17, nozzle_sn="B")
 
-        command = self._sent(client)
+        command = _sent(client)
         assert "setting_id" not in command  # still the dual-nozzle form
         assert (command["nozzle_pos"], command["nozzle_sn"]) == (17, "B")
 
     def test_delete_without_a_nozzle_sends_what_it_did_before(self, client):
         client.delete_kprofile(cali_idx=1, filament_id="GFA00", nozzle_id="HS00-0.4")
 
-        assert "nozzle_pos" not in self._sent(client)
+        assert "nozzle_pos" not in _sent(client)
 
 
 class TestAPrinterWithoutARackIsSentWhatItWasBefore:
@@ -186,10 +186,6 @@ class TestAPrinterWithoutARackIsSentWhatItWasBefore:
         client.state.connected = True
         client._client = MagicMock()
         return client
-
-    @staticmethod
-    def _sent(client):
-        return json.loads(client._client.publish.call_args[0][1])["print"]
 
     @staticmethod
     def _entry(**over):
@@ -212,7 +208,7 @@ class TestAPrinterWithoutARackIsSentWhatItWasBefore:
     def test_set(self, client):
         client.set_kprofile(filament_id="GFL99", name="t", k_value="0.022000", setting_id="S")
 
-        assert self._sent(client) == {
+        assert _sent(client) == {
             "command": "extrusion_cali_set",
             "filaments": [self._entry()],
             "nozzle_diameter": "0.4",
@@ -224,7 +220,7 @@ class TestAPrinterWithoutARackIsSentWhatItWasBefore:
             filament_id="GFL99", name="t", k_value="0.022000", extruder_id=1, setting_id="S", slot_id=2, cali_idx=2
         )
 
-        assert self._sent(client)["filaments"] == [self._entry(cali_idx=2, extruder_id=1)]
+        assert _sent(client)["filaments"] == [self._entry(cali_idx=2, extruder_id=1)]
 
     def test_a_batch(self, client):
         profile = {
@@ -239,7 +235,7 @@ class TestAPrinterWithoutARackIsSentWhatItWasBefore:
         # With and without the keys a rack profile carries: neither reaches the printer.
         client.set_kprofiles_batch([profile, {**profile, "nozzle_pos": None, "nozzle_sn": None}])
 
-        assert self._sent(client) == {
+        assert _sent(client) == {
             "command": "extrusion_cali_set",
             "filaments": [self._entry(), self._entry()],
             "nozzle_diameter": "0.4",
@@ -261,12 +257,12 @@ class TestAPrinterWithoutARackIsSentWhatItWasBefore:
         # A dual-nozzle printer's delete carries no setting_id, before and now.
         if client.model not in ("H2D", "H2C"):
             expected["setting_id"] = "S"
-        assert self._sent(client) == expected
+        assert _sent(client) == expected
 
     def test_selecting_a_profile_on_a_slot(self, client):
         client.extrusion_cali_sel(0, 1, 3, "GFL99", nozzle_diameter="0.4")
 
-        assert self._sent(client) == {
+        assert _sent(client) == {
             "ams_id": 0,
             "cali_idx": 3,
             "command": "extrusion_cali_sel",
@@ -380,7 +376,6 @@ class TestBackingUpTheTable:
             await GitHubBackupService()._collect_kprofiles(db_session, files)
         return files["kprofiles/H3CTEST0000001/0.4.json"]["profiles"]
 
-    @pytest.mark.asyncio
     async def test_a_rack_profile_is_saved_with_its_nozzle(self, db_session, printer_factory):
         table = BambuMQTTClient._parse_kprofile_entries(RACK_TABLE, "0.4", log_errors=True)
 
@@ -391,7 +386,6 @@ class TestBackingUpTheTable:
             (18, "SN-HOTEND-000003"),
         ]
 
-    @pytest.mark.asyncio
     async def test_other_printers_backups_do_not_change(self, db_session, printer_factory):
         entry = {"cali_idx": 3, "filament_id": "GFA00", "name": "Bambu PLA", "k_value": "0.020000"}
         table = BambuMQTTClient._parse_kprofile_entries([entry], "0.4", log_errors=True)
@@ -499,15 +493,12 @@ class TestTheStoredProfileLookupIsPerRackNozzle:
                 nozzle_pos=nozzle_pos,
             )
 
-    @pytest.mark.asyncio
     async def test_the_row_of_the_slots_own_hotend_is_found(self):
         assert (await self._find(18)).cali_idx == 1
 
-    @pytest.mark.asyncio
     async def test_a_hotend_with_no_row_gets_none_not_a_neighbours(self):
         assert await self._find(20) is None
 
-    @pytest.mark.asyncio
     async def test_without_a_rack_the_first_row_still_answers(self):
         assert (await self._find(None)).cali_idx == 3
 

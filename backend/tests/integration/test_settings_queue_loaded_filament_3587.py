@@ -15,7 +15,6 @@ async def _row(db_session, key):
     return None if row is None else row.value
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_defaults(async_client: AsyncClient):
     data = (await async_client.get(URL)).json()
@@ -23,7 +22,6 @@ async def test_defaults(async_client: AsyncClient):
     assert data["queue_max_wait_hours"] == 48
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_bool_round_trip(async_client: AsyncClient):
     assert (await async_client.put(URL, json={"queue_loaded_filament_first": True})).status_code == 200
@@ -32,7 +30,6 @@ async def test_bool_round_trip(async_client: AsyncClient):
     assert (await async_client.get(URL)).json()["queue_loaded_filament_first"] is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_null_toggle_is_refused(async_client: AsyncClient, db_session):
     """null would be stored as "None"; unlike the hours, the toggle has no "no limit"."""
@@ -42,14 +39,12 @@ async def test_null_toggle_is_refused(async_client: AsyncClient, db_session):
     assert await _row(db_session, "queue_loaded_filament_first") in ("true", "True")
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_hours_round_trip(async_client: AsyncClient):
     assert (await async_client.put(URL, json={"queue_max_wait_hours": 12})).status_code == 200
     assert (await async_client.get(URL)).json()["queue_max_wait_hours"] == 12
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_null_hours_round_trip(async_client: AsyncClient, db_session):
     response = await async_client.put(URL, json={"queue_max_wait_hours": None})
@@ -58,7 +53,6 @@ async def test_null_hours_round_trip(async_client: AsyncClient, db_session):
     assert (await async_client.get(URL)).json()["queue_max_wait_hours"] is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_missing_row_reads_default(async_client: AsyncClient, db_session):
     await async_client.put(URL, json={"queue_max_wait_hours": 5})
@@ -68,7 +62,6 @@ async def test_missing_row_reads_default(async_client: AsyncClient, db_session):
     assert (await async_client.get(URL)).json()["queue_max_wait_hours"] == 48
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("value", [0, 8761])
 async def test_hours_out_of_range_is_refused(async_client: AsyncClient, value):
@@ -77,7 +70,6 @@ async def test_hours_out_of_range_is_refused(async_client: AsyncClient, value):
     assert (await async_client.get(URL)).json()["queue_max_wait_hours"] == 48
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(("stored", "expected"), [(" 12 ", 12), ("0", 48), ("8761", 48), ("junk", 48), ("", None)])
 async def test_a_stored_value_is_read_like_the_scheduler_reads_it(

@@ -60,7 +60,6 @@ class TestCandidateSelection:
 
         return _attach_first_unclaimed_timelapse
 
-    @pytest.mark.asyncio
     async def test_nothing_new_since_baseline_is_not_an_attach(self, attach):
         result = await attach(
             42,
@@ -73,7 +72,6 @@ class TestCandidateSelection:
         )
         assert result is False
 
-    @pytest.mark.asyncio
     async def test_attaches_the_one_new_file_and_deletes_it_from_the_printer(self, attach):
         download = AsyncMock(return_value=b"x" * 1000)
         delete = AsyncMock(return_value=True)
@@ -104,7 +102,6 @@ class TestCandidateSelection:
         delete.assert_awaited_once()
         assert delete.await_args.args[2] == "/timelapse/video_2026-07-22_06-18-39.avi"
 
-    @pytest.mark.asyncio
     async def test_skips_a_previous_prints_late_landing_video(self, attach):
         """Two files are new since the baseline because the previous print's
         video only landed after this print started. It is already attached to
@@ -136,7 +133,6 @@ class TestCandidateSelection:
         assert result is True
         assert service.attach_timelapse.await_args.args[2] == "this_print.avi"
 
-    @pytest.mark.asyncio
     async def test_claimed_match_survives_the_mp4_conversion(self, attach):
         """Attached AVIs are converted to MP4 afterwards, which keeps the stem
         but changes the extension — so exclusion has to compare stems."""
@@ -151,7 +147,6 @@ class TestCandidateSelection:
         )
         assert result is False
 
-    @pytest.mark.asyncio
     async def test_all_new_files_claimed_keeps_polling(self, attach):
         result = await attach(42, _printer(), [_video("a.avi"), _video("b.avi")], set(), {"a", "b"}, 1, logger)
         assert result is False
@@ -167,7 +162,6 @@ class TestDownloadVerificationGatesTheDelete:
 
         return _attach_first_unclaimed_timelapse
 
-    @pytest.mark.asyncio
     async def test_passes_the_listed_size_to_the_downloader(self, attach):
         download = AsyncMock(return_value=b"z" * 4096)
         service = MagicMock()
@@ -185,7 +179,6 @@ class TestDownloadVerificationGatesTheDelete:
 
         assert download.await_args.kwargs["expected_size"] == 4096
 
-    @pytest.mark.asyncio
     async def test_short_download_does_not_attach_or_delete(self, attach):
         """download_file_bytes_async returns None on a size mismatch. The
         printer must keep its copy so the next poll round can retry."""
@@ -206,7 +199,6 @@ class TestDownloadVerificationGatesTheDelete:
         service.attach_timelapse.assert_not_awaited()
         delete.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_failed_attach_does_not_delete(self, attach):
         delete = AsyncMock()
         service = MagicMock()
@@ -261,7 +253,6 @@ class TestDeleteIsBestEffort:
     """A printer that refuses the delete must not break the flow — the video
     is already in the archive, and the diff excludes it by name from then on."""
 
-    @pytest.mark.asyncio
     async def test_reports_success_on_delete(self):
         from backend.app.services.bambu_ftp import DeleteResult, delete_archived_timelapse
 
@@ -271,7 +262,6 @@ class TestDeleteIsBestEffort:
             assert await delete_archived_timelapse("1.2.3.4", "code", "/timelapse/v.avi", verified=True) is True
         assert d.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_not_found_is_success_and_is_not_retried(self):
         """550 means the printer already cleaned up; waiting cannot change it."""
         from backend.app.services.bambu_ftp import DeleteResult, delete_archived_timelapse
@@ -282,7 +272,6 @@ class TestDeleteIsBestEffort:
             assert await delete_archived_timelapse("1.2.3.4", "code", "/timelapse/v.avi", verified=True) is True
         assert d.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_failure_retries_then_gives_up_without_raising(self):
         from backend.app.services.bambu_ftp import DeleteResult, delete_archived_timelapse
 
@@ -292,7 +281,6 @@ class TestDeleteIsBestEffort:
         ):
             assert await delete_archived_timelapse("1.2.3.4", "code", "/timelapse/v.avi", verified=True) is False
 
-    @pytest.mark.asyncio
     async def test_raising_transport_does_not_propagate(self):
         from backend.app.services.bambu_ftp import delete_archived_timelapse
 
@@ -307,7 +295,6 @@ class TestBaselineIsPersisted:
     """The baseline has to outlive the process: a restart mid-print used to
     lose it, and the manual scan never had access to it at all."""
 
-    @pytest.mark.asyncio
     async def test_written_to_the_archive_row_at_print_start(self):
         from backend.app.main import _capture_timelapse_baseline_at_start
 
@@ -327,7 +314,6 @@ class TestBaselineIsPersisted:
         assert archive.timelapse_baseline == ["a.avi", "b.avi"]
         session.commit.assert_awaited()
 
-    @pytest.mark.asyncio
     async def test_no_archive_id_keeps_it_in_memory_only(self):
         from backend.app.main import _capture_timelapse_baseline_at_start, _timelapse_baselines
 
@@ -347,7 +333,6 @@ class TestBaselineIsPersisted:
         session.commit.assert_not_awaited()
         _timelapse_baselines.pop(1, None)
 
-    @pytest.mark.asyncio
     async def test_listing_failure_stores_null_not_an_empty_baseline(self):
         """An empty list would make every video on the printer look new; NULL
         correctly means "no baseline" and falls back to a fresh snapshot."""
@@ -422,7 +407,6 @@ class TestManualScanUsesTheBaseline:
         ):
             return await archives_mod.scan_timelapse(archive.id, None, ALL_PRINTERS)
 
-    @pytest.mark.asyncio
     async def test_attaches_the_single_unclaimed_new_file(self):
         """The printer's clock is six days out here — exactly the reporter's
         case. Nothing in this path looks at a timestamp."""
@@ -437,7 +421,6 @@ class TestManualScanUsesTheBaseline:
         assert result["status"] == "attached"
         assert result["filename"] == "video_2026-07-22_06-18-39.avi"
 
-    @pytest.mark.asyncio
     async def test_deletes_from_the_printer_after_attaching(self):
         delete = AsyncMock()
         archive = self._archive(["old.avi"])
@@ -447,7 +430,6 @@ class TestManualScanUsesTheBaseline:
         delete.assert_awaited_once()
         assert delete.await_args.args[2] == "/timelapse/new.avi"
 
-    @pytest.mark.asyncio
     async def test_baseline_showing_nothing_new_does_not_guess(self):
         """With a baseline saying no new video exists, the clock strategies
         must not run — otherwise a coincidental timestamp match attaches
@@ -461,7 +443,6 @@ class TestManualScanUsesTheBaseline:
 
         assert result["status"] == "not_found"
 
-    @pytest.mark.asyncio
     async def test_ambiguous_baseline_offers_only_the_plausible_files(self):
         archive = self._archive(["old.avi"])
         listing = [_video("old.avi"), _video("candidate_a.avi"), _video("candidate_b.avi")]
@@ -471,7 +452,6 @@ class TestManualScanUsesTheBaseline:
         assert result["status"] == "not_found"
         assert {f["name"] for f in result["available_files"]} == {"candidate_a.avi", "candidate_b.avi"}
 
-    @pytest.mark.asyncio
     async def test_archives_without_a_baseline_keep_the_old_strategies(self):
         """Rows predating the persisted baseline still get the best guess the
         endpoint can make, rather than nothing at all."""
@@ -522,7 +502,6 @@ class TestFinishPhotoUpgrade:
     the archive kept the live grab — taken after the end G-code dropped the
     bed, which is the worse of the two photos. The upgrade runs afterwards."""
 
-    @pytest.mark.asyncio
     async def test_replaces_the_live_grab_in_place(self, tmp_path):
         """Archive 454 ended up with two finish photos of the same moment. The
         frame now goes over the live grab's file, under its name: one photo,
@@ -554,7 +533,6 @@ class TestFinishPhotoUpgrade:
         session.commit.assert_awaited()
         assert ws.send_archive_updated.await_args.args[0]["photo_added"] == "finish_live_grab.jpg"
 
-    @pytest.mark.asyncio
     async def test_adds_the_frame_when_the_live_grab_was_deleted_meanwhile(self, tmp_path):
         """Nothing to replace: the user removed it from the gallery. Writing
         over a name the archive no longer lists would hide the frame."""
@@ -580,7 +558,6 @@ class TestFinishPhotoUpgrade:
         assert archive.photos == ["finish_from_timelapse.jpg"]
         assert (photos / "finish_from_timelapse.jpg").read_bytes() == b"frame"
 
-    @pytest.mark.asyncio
     async def test_puts_the_timelapse_frame_first_without_a_live_grab_to_replace(self):
         """First, because the gallery opens at index 0."""
         from backend.app.main import _upgrade_finish_photo_from_timelapse
@@ -603,7 +580,6 @@ class TestFinishPhotoUpgrade:
         session.commit.assert_awaited()
         ws.send_archive_updated.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_waits_far_longer_than_the_notification_can(self):
         from backend.app.main import (
             _FINISH_PHOTO_TIMELAPSE_POLL_TIMEOUT_SECONDS,
@@ -620,7 +596,6 @@ class TestFinishPhotoUpgrade:
         # Covers the 546s worst case seen in the support bundles.
         assert _FINISH_PHOTO_UPGRADE_TIMEOUT_SECONDS >= 600
 
-    @pytest.mark.asyncio
     async def test_video_never_arrives_leaves_the_archive_alone(self):
         from backend.app.main import _upgrade_finish_photo_from_timelapse
 
@@ -633,7 +608,6 @@ class TestFinishPhotoUpgrade:
 
         session.commit.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_is_idempotent(self):
         """A second run must not list the same photo twice."""
         from backend.app.main import _upgrade_finish_photo_from_timelapse
@@ -654,7 +628,6 @@ class TestFinishPhotoUpgrade:
         assert archive.photos == ["finish_from_timelapse.jpg", "finish_live_grab.jpg"]
         session.commit.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_missing_archive_does_not_raise(self):
         from backend.app.main import _upgrade_finish_photo_from_timelapse
 
@@ -671,7 +644,6 @@ class TestFinishPhotoUpgrade:
 
         session.commit.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_refuses_to_delete_an_unverified_download(self):
         """The safety rule lives with the destructive call, not at the call
         sites — an unverified transfer may be a truncated file, and deleting
@@ -682,7 +654,6 @@ class TestFinishPhotoUpgrade:
             assert await delete_archived_timelapse("1.2.3.4", "code", "/timelapse/v.avi", verified=False) is False
         d.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_verified_is_required_not_defaulted(self):
         """A future call site must not be able to silently skip the check."""
         import inspect
@@ -700,7 +671,6 @@ class TestStaleBaselineCannotSurvive:
     state before the *last* one — and unlike NULL, a stale list reads as
     authoritative and suppresses the fresh-snapshot fallback."""
 
-    @pytest.mark.asyncio
     async def test_failed_capture_clears_rather_than_leaves_the_old_value(self):
         from backend.app.main import _capture_timelapse_baseline_at_start
 
@@ -719,7 +689,6 @@ class TestStaleBaselineCannotSurvive:
         assert archive.timelapse_baseline is None
         session.commit.assert_awaited()
 
-    @pytest.mark.asyncio
     async def test_successful_capture_overwrites_the_old_value(self):
         from backend.app.main import _capture_timelapse_baseline_at_start
 
@@ -747,7 +716,6 @@ class TestFileMustHaveStoppedGrowing:
     survivable while the printer kept its copy; it isn't now that a successful
     attach deletes it."""
 
-    @pytest.mark.asyncio
     async def test_same_size_afterwards_is_settled(self):
         from backend.app.services.bambu_ftp import remote_file_settled
 
@@ -757,7 +725,6 @@ class TestFileMustHaveStoppedGrowing:
         ):
             assert await remote_file_settled("1.2.3.4", "code", "/timelapse/v.avi", 4096) is True
 
-    @pytest.mark.asyncio
     async def test_grown_since_download_is_not_settled(self):
         """We hold a prefix of the video, not the video."""
         from backend.app.services.bambu_ftp import remote_file_settled
@@ -768,7 +735,6 @@ class TestFileMustHaveStoppedGrowing:
         ):
             assert await remote_file_settled("1.2.3.4", "code", "/timelapse/v.avi", 4096) is False
 
-    @pytest.mark.asyncio
     async def test_vanished_counts_as_settled(self):
         """Nothing left that can grow, and nothing left to delete either."""
         from backend.app.services.bambu_ftp import remote_file_settled
@@ -779,7 +745,6 @@ class TestFileMustHaveStoppedGrowing:
         ):
             assert await remote_file_settled("1.2.3.4", "code", "/timelapse/v.avi", 4096) is True
 
-    @pytest.mark.asyncio
     async def test_listing_failure_is_not_settled(self):
         """ "Could not check" must not read as "safe to delete"."""
         from backend.app.services.bambu_ftp import remote_file_settled
@@ -787,7 +752,6 @@ class TestFileMustHaveStoppedGrowing:
         with patch("backend.app.services.bambu_ftp.list_files_async", AsyncMock(return_value=[])):
             assert await remote_file_settled("1.2.3.4", "code", "/timelapse/v.avi", 4096) is False
 
-    @pytest.mark.asyncio
     async def test_scan_discards_a_still_growing_video_without_deleting(self):
         from backend.app.main import _attach_first_unclaimed_timelapse
 
@@ -810,7 +774,6 @@ class TestFileMustHaveStoppedGrowing:
         service.attach_timelapse.assert_not_awaited()
         delete.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_scan_attaches_once_the_video_has_settled(self):
         from backend.app.main import _attach_first_unclaimed_timelapse
 
@@ -843,7 +806,6 @@ class TestAScanWithoutABaselineSkipsClaimedVideos:
     _archive = TestManualScanUsesTheBaseline._archive
     _scan = TestManualScanUsesTheBaseline._scan
 
-    @pytest.mark.asyncio
     async def test_a_short_name_does_not_take_another_archive_s_video(self):
         archive = self._archive(None)
         archive.filename = "1.3mf"  # "1" is in every video's timestamp
@@ -853,7 +815,6 @@ class TestAScanWithoutABaselineSkipsClaimedVideos:
 
         assert result.get("filename") != "video_2026-07-28_21-19-10.avi"
 
-    @pytest.mark.asyncio
     async def test_a_claimed_video_is_still_offered_for_picking_by_hand(self):
         """Picking by hand is how a wrong match is put right."""
         archive = self._archive(None)

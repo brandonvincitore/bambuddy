@@ -449,7 +449,6 @@ export function AssignToAmsModal({
     setPendingSlot(null);
   }, [pendingSlot, doAssign]);
 
-  // Build single-slot items (HT + External)
   const singleSlots = useMemo(() => {
     const items: {
       key: string; label: string; amsId: number; trayId: number;
@@ -527,7 +526,6 @@ export function AssignToAmsModal({
       className={dialogClasses}
       onClick={(event) => event.stopPropagation()}
     >
-      {/* Header */}
       <div className="flex items-center justify-between bg-bambu-dark-secondary px-5 py-3 border-b border-[var(--border-color)] shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-7 h-7 rounded-full shrink-0" style={colorStyle} />
@@ -588,7 +586,6 @@ export function AssignToAmsModal({
         </div>
       )}
 
-      {/* Status message */}
       {statusMessage && (
         <div className={`mx-5 mt-3 p-3 rounded-lg flex items-center gap-3 border shrink-0 ${
           statusType === 'info'
@@ -611,7 +608,6 @@ export function AssignToAmsModal({
       )}
 
       <div className="flex-1 min-h-0 flex flex-col">
-        {/* AMS slots */}
         <section className="flex min-h-[18rem] flex-col gap-3 bg-bambu-dark p-4 lg:min-h-0 lg:overflow-y-auto">
           {showPrinterPicker && (
             <div className="flex items-center gap-2 text-sm font-medium text-white shrink-0">
@@ -646,7 +642,6 @@ export function AssignToAmsModal({
             </div>
           ) : (
             <>
-              {/* Regular AMS — 2-col grid */}
               {regularAms.length > 0 && (
                 <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
                   {regularAms.map((unit) => (
@@ -672,7 +667,6 @@ export function AssignToAmsModal({
                 </div>
               )}
 
-              {/* Single-slot items (HT + External) */}
               {singleSlots.length > 0 && (
                 <div className="flex flex-wrap gap-2 shrink-0">
                   {singleSlots.map(({ key, label, amsId, trayId, tray, isEmpty, nozzleSide, effectiveFill }) => {
@@ -736,7 +730,6 @@ export function AssignToAmsModal({
         </section>
       </div>
 
-      {/* Footer */}
       <div className="flex items-center gap-3 bg-bambu-dark-secondary px-5 py-3 border-t border-[var(--border-color)] shrink-0">
         {requiresSlotConfirmation && (
           <div className="min-w-0 flex-1 text-sm">

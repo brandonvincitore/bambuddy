@@ -52,7 +52,6 @@ def _threemf(usage):
     return (
         settings,
         patch("backend.app.utils.threemf_tools.extract_filament_usage_from_3mf", return_value=usage),
-        patch("backend.app.utils.threemf_tools.extract_layer_filament_usage_from_3mf", return_value=None),
         path,
     )
 
@@ -64,8 +63,8 @@ async def _track(usage, ams_mapping, mqtt_mapping=MAPPING, last_loaded_tray=3):
     )
     handled: set = set()
     db = _mock_db_sequential([_make_archive(archive_id=32), None, _make_assignment(spool_id=38, ams_id=0, tray_id=3)])
-    settings, extract, layers, path = _threemf(usage)
-    with settings as mock_settings, extract, layers:
+    settings, extract, path = _threemf(usage)
+    with settings as mock_settings, extract:
         mock_settings.base_dir.__truediv__ = MagicMock(return_value=path)
         results = await _track_from_3mf(
             printer_id=1,
@@ -118,8 +117,8 @@ class TestTheCompletion:
         # The 3MF path's archive, queue item and assignment; then what the
         # fallback would read if it ran: the assignment and the spool.
         db = _mock_db_sequential([_make_archive(archive_id=32), None, assignment, assignment, spool])
-        settings, extract, layers, path = _threemf(USAGE)
-        with settings as mock_settings, extract, layers:
+        settings, extract, path = _threemf(USAGE)
+        with settings as mock_settings, extract:
             mock_settings.base_dir.__truediv__ = MagicMock(return_value=path)
             results = await on_print_complete(
                 printer_id=1,

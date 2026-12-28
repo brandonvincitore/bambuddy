@@ -49,7 +49,6 @@ function SpoolWeightPicker({
 
   // When value changes, auto-select if there's only one matching entry or keep selection if it still matches
   useEffect(() => {
-    // If no catalog loaded yet, skip matching logic
     if (catalog.length === 0) {
       return;
     }
@@ -91,7 +90,6 @@ function SpoolWeightPicker({
     [filtered, brand, brandAliases],
   );
 
-  // Find all entries matching the current weight
   const matchingEntries = useMemo(() => {
     return catalog.filter(e => e.weight === value);
   }, [catalog, value]);
@@ -100,7 +98,6 @@ function SpoolWeightPicker({
   const displayValue = useMemo(() => {
     if (isOpen) return search;
 
-    // If a catalog ID is explicitly selected, use that
     if (catalogId) {
       const entry = catalog.find(e => e.id === catalogId);
       if (entry) return entry.name;
@@ -111,7 +108,6 @@ function SpoolWeightPicker({
       return matchingEntries[0].name;
     }
 
-    // Leave empty if there are no matches
     return '';
   }, [isOpen, search, catalogId, catalog, matchingEntries]);
 
@@ -348,7 +344,6 @@ export function AdditionalSection({
         </div>
       </div>
 
-      {/* Cost per kg */}
       <div>
         <label htmlFor={personal ? 'spool-cost-per-kg' : undefined} className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.costPerKg', 'Cost per kg')}</label>
         <div className="flex items-center gap-2">
@@ -456,7 +451,6 @@ export function AdditionalSection({
         </p>
       </div>
 
-      {/* Storage Location */}
       <div>
         <label className="block text-sm font-medium text-bambu-gray mb-1" htmlFor="spool-storage-location">
           {t('inventory.storageLocation')}
@@ -542,7 +536,6 @@ export function AdditionalSection({
         </div>
       )}
 
-      {/* Note */}
       <div className="sm:col-span-2">
         <label htmlFor={personal ? 'spool-note' : undefined} className="block text-sm font-medium text-bambu-gray mb-1">{t('inventory.note')}</label>
         <textarea id={personal ? 'spool-note' : undefined}

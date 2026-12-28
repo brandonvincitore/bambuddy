@@ -38,19 +38,12 @@ async def _capture_argv() -> tuple[str, ...]:
 
 
 class TestTheLiveStreamDoesNotCapProbing:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("flag", ["-probesize", "-analyzeduration"])
     async def test_no_probe_ceiling_is_imposed(self, flag):
-        """Re-adding either of these is the regression, and it is silent.
-
-        Nothing fails, no error is logged, the connection test still passes —
-        the live view just stops producing frames on the subset of cameras
-        that need longer than a 32-byte probe to describe themselves.
-        """
+        """The connection test can pass while a short probe stalls the live view."""
         argv = await _stream_argv()
         assert flag not in argv, f"{flag} is back in the external live stream: {argv!r}"
 
-    @pytest.mark.asyncio
     async def test_the_low_latency_flags_are_kept(self):
         """The probe cap went; the rest of the fast-start tuning did not.
 
@@ -64,7 +57,6 @@ class TestTheLiveStreamDoesNotCapProbing:
         assert argv[argv.index("-fflags") + 1] == "nobuffer"
         assert argv[argv.index("-flags") + 1] == "low_delay"
 
-    @pytest.mark.asyncio
     async def test_both_rtsp_paths_probe_alike(self):
         """The asymmetry itself is the bug, whichever way it is reintroduced.
 

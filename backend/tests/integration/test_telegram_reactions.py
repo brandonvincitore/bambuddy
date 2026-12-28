@@ -144,13 +144,7 @@ async def _pending_count(db_session) -> int:
     return len((await db_session.execute(select(TelegramPendingVerdict))).scalars().all())
 
 
-# ---------------------------------------------------------------------------
-# Shared verdict helper
-# ---------------------------------------------------------------------------
-
-
 class TestApplyOutcomeVerdict:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_first_verdict_wins_and_mirrors(self, db_session, printer_factory, archive_factory):
         printer = await printer_factory()
@@ -174,7 +168,6 @@ class TestApplyOutcomeVerdict:
         assert await apply_outcome_verdict(db_session, archive, "good", source="reaction") is False
         assert archive.user_verdict == "reject"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_unknown_verdict(self, db_session, printer_factory, archive_factory):
         printer = await printer_factory()
@@ -183,11 +176,6 @@ class TestApplyOutcomeVerdict:
             await apply_outcome_verdict(db_session, archive, "meh", source="reaction")
         with pytest.raises(ValueError):
             await apply_outcome_verdict(db_session, archive, "good", source="carrier-pigeon")
-
-
-# ---------------------------------------------------------------------------
-# Sending the prompt
-# ---------------------------------------------------------------------------
 
 
 class _SendCapture:
@@ -222,7 +210,6 @@ class TestSendingThePrompt:
         assert ok
         return client
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reactions_mode_drops_buttons_and_records_message(
         self, db_session, printer_factory, archive_factory, telegram_provider
@@ -247,7 +234,6 @@ class TestSendingThePrompt:
         assert row.has_caption is False
         assert row.message_text and TELEGRAM_REACTION_HINT in row.message_text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_both_mode_keeps_buttons_and_records_message(
         self, db_session, printer_factory, archive_factory, telegram_provider
@@ -264,7 +250,6 @@ class TestSendingThePrompt:
         row = await db_session.scalar(select(TelegramPendingVerdict))
         assert row is not None and row.has_caption is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_buttons_mode_is_unchanged(self, db_session, printer_factory, archive_factory, telegram_provider):
         printer = await printer_factory()
@@ -285,7 +270,6 @@ class TestSendingThePrompt:
         assert TELEGRAM_REACTION_HINT not in body["text"]
         assert await _pending_count(db_session) == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_prompt_without_a_live_token_records_nothing(
         self, db_session, printer_factory, archive_factory, telegram_provider
@@ -302,7 +286,6 @@ class TestSendingThePrompt:
 
         assert await _pending_count(db_session) == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_missing_message_id_records_nothing(
         self, db_session, printer_factory, archive_factory, telegram_provider
@@ -326,11 +309,6 @@ class TestSendingThePrompt:
         assert await _pending_count(db_session) == 0
 
 
-# ---------------------------------------------------------------------------
-# Poller
-# ---------------------------------------------------------------------------
-
-
 class TestVerdictFromReaction:
     def test_thumbs_map_and_others_ignored(self):
         assert verdict_from_reaction([{"type": "emoji", "emoji": THUMBS_UP}]) == "good"
@@ -342,7 +320,6 @@ class TestVerdictFromReaction:
 
 
 class TestPoller:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_thumbs_up_marks_good_deletes_row_and_edits_message(
         self, poller, db_session, printer_factory, archive_factory, telegram_provider, pending_factory
@@ -376,7 +353,6 @@ class TestPoller:
         # The getUpdates that follows confirms the update we handled.
         assert poller._offsets[BOT_TOKEN] == 10
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_getupdates_request_shape(self, poller, telegram_provider):
         provider = await telegram_provider()
@@ -387,7 +363,6 @@ class TestPoller:
         assert call["url"] == f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates"
         assert call["json"] == {"timeout": 50, "allowed_updates": ["message_reaction"], "offset": 42}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_offset_belongs_to_the_bot_not_the_provider(self, poller, telegram_provider):
         """update_ids are a per-bot sequence: after a provider is re-pointed at
@@ -404,7 +379,6 @@ class TestPoller:
         assert call["url"].startswith("https://api.telegram.org/bot999:newtoken/")
         assert "offset" not in call["json"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_thumbs_down_rejects(
         self, poller, db_session, printer_factory, archive_factory, telegram_provider, pending_factory
@@ -422,7 +396,6 @@ class TestPoller:
         assert archive.user_verdict == "reject"
         assert poller._http_client.calls[1]["json"]["text"].endswith("❌ marked as reject")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_caption_message_is_edited_with_editMessageCaption(
         self, poller, db_session, printer_factory, archive_factory, telegram_provider, pending_factory
@@ -439,7 +412,6 @@ class TestPoller:
         assert poller._http_client.urls() == ["getUpdates", "editMessageCaption"]
         assert poller._http_client.calls[1]["json"]["caption"].endswith("✅ marked as good")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unknown_message_is_ignored(
         self, poller, db_session, printer_factory, archive_factory, telegram_provider, pending_factory
@@ -461,7 +433,6 @@ class TestPoller:
         assert poller._http_client.urls() == ["getUpdates"]
         assert poller._offsets[BOT_TOKEN] == 14
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_other_emoji_and_removed_reaction_are_ignored(
         self, poller, db_session, printer_factory, archive_factory, telegram_provider, pending_factory
@@ -479,7 +450,6 @@ class TestPoller:
         assert archive.user_verdict is None
         assert await _pending_count(db_session) == 1, "the prompt stays open for a later thumbs"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reaction_after_a_verdict_is_a_noop(
         self, poller, db_session, printer_factory, archive_factory, telegram_provider, pending_factory
@@ -500,7 +470,6 @@ class TestPoller:
         assert await _pending_count(db_session) == 0
         assert poller._http_client.urls() == ["getUpdates"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_earlier_runs_prompt_cannot_answer_a_reprint(
         self, poller, db_session, printer_factory, archive_factory, telegram_provider, monkeypatch
@@ -525,11 +494,7 @@ class TestPoller:
 
         # Run 2 starts: the reprint reset in main.py (the expected_archive_id path).
         archive.status = "printing"
-        archive.user_verdict = None
-        archive.user_verdict_source = None
-        archive.user_verdict_at = None
         archive.confirm_token = None
-        archive.confirm_token_used_at = None
         await db_session.commit()
 
         # A thumbs-up on run 1's message while run 2 is printing.
@@ -557,7 +522,6 @@ class TestPoller:
         assert archive.user_verdict == "reject"
         assert archive.user_verdict_source == "reaction"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_prompt_whose_link_was_used_is_retired(
         self, poller, db_session, printer_factory, archive_factory, telegram_provider, pending_factory
@@ -580,7 +544,6 @@ class TestPoller:
         assert await _pending_count(db_session) == 0
         assert poller._http_client.urls() == ["getUpdates"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_second_reaction_on_same_message_is_a_noop(
         self, poller, db_session, printer_factory, archive_factory, telegram_provider, pending_factory
@@ -601,7 +564,6 @@ class TestPoller:
         assert archive.user_verdict == "good"
         assert poller._http_client.urls() == ["getUpdates", "editMessageText", "getUpdates"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_failed_edit_does_not_lose_the_verdict(
         self, poller, db_session, printer_factory, archive_factory, telegram_provider, pending_factory
@@ -621,7 +583,6 @@ class TestPoller:
         assert archive.user_verdict == "good"
         assert await _pending_count(db_session) == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_conflict_is_surfaced_and_cooled_down(self, poller, db_session, telegram_provider):
         """409 = webhook set or a second poller: report it on the provider and
@@ -653,7 +614,6 @@ class TestPoller:
         assert sleeps == [CONFLICT_COOLDOWN]
         assert len(poller._http_client.calls) == 2, "one getUpdates per cooldown, not a tight loop"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bad_bot_token_is_surfaced_and_cooled_down(self, poller, db_session, telegram_provider):
         """401/404 = wrong or deleted bot token: it never fixes itself, so it
@@ -684,7 +644,6 @@ class TestPoller:
         assert sleeps == [CONFLICT_COOLDOWN]
         assert len(poller._http_client.calls) == 2
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_conflict_is_recorded_on_every_provider_of_the_bot(self, poller, db_session, telegram_provider):
         first = await telegram_provider(name="X1C")
@@ -699,7 +658,6 @@ class TestPoller:
             await db_session.refresh(provider)
             assert provider.last_error and "Conflict" in provider.last_error
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_network_errors_back_off_exponentially(self, poller, telegram_provider):
         provider = await telegram_provider()
@@ -718,7 +676,6 @@ class TestPoller:
         assert sleeps == [1, 2, 4, 8, 16, 32, 60, 60]
         assert max(sleeps) == MAX_BACKOFF
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_prune_drops_rows_older_than_a_week(
         self, poller, db_session, printer_factory, archive_factory, telegram_provider, pending_factory
@@ -726,7 +683,6 @@ class TestPoller:
         printer = await printer_factory()
         archive = await archive_factory(printer.id, confirm_requested=True)
         provider = await telegram_provider()
-        _track(poller, provider)
         await pending_factory(provider.id, archive.id, message_id=1, created_at=utcnow_naive() - timedelta(days=8))
         fresh = await pending_factory(provider.id, archive.id, message_id=2)
 
@@ -735,7 +691,6 @@ class TestPoller:
         rows = (await db_session.execute(select(TelegramPendingVerdict))).scalars().all()
         assert [r.id for r in rows] == [fresh.id]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_sync_follows_provider_mode_enabled_and_token(self, poller, db_session, telegram_provider):
         never = _NeverAnswers()
@@ -775,7 +730,6 @@ class TestPoller:
         assert poller._tasks == {}
         assert never.is_closed
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_providers_sharing_a_bot_share_one_poll(
         self, poller, db_session, printer_factory, archive_factory, telegram_provider, pending_factory
@@ -812,7 +766,6 @@ class TestPoller:
         assert await _pending_count(db_session) == 0
         assert poller._http_client.urls() == ["getUpdates", "editMessageText", "editMessageText"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reaction_for_another_bots_provider_is_not_matched(
         self, poller, db_session, printer_factory, archive_factory, telegram_provider, pending_factory
@@ -854,13 +807,7 @@ class _NeverAnswers:
         self.is_closed = True
 
 
-# ---------------------------------------------------------------------------
-# Provider API round trip
-# ---------------------------------------------------------------------------
-
-
 class TestProviderApi:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_mode_round_trips_and_defaults_to_buttons(self, async_client: AsyncClient):
         with patch("backend.app.api.routes.notifications.telegram_reaction_poller.sync", new=AsyncMock()) as sync:
@@ -903,7 +850,6 @@ class TestProviderApi:
             assert deleted.status_code == 200
             assert sync.await_count == 4
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_legacy_null_mode_reads_as_buttons(
         self, async_client: AsyncClient, notification_provider_factory, db_session
@@ -923,7 +869,6 @@ class TestProviderApi:
         assert response.status_code == 200
         assert response.json()["telegram_verdict_mode"] == "buttons"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleting_a_provider_cascades_its_pending_rows(
         self,
@@ -961,7 +906,6 @@ class TestAPromptForOnePlate:
         await db_session.commit()
         return archive, runs
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_sent_prompt_remembers_its_runs_token(
         self, db_session, printer_factory, archive_factory, telegram_provider
@@ -984,7 +928,6 @@ class TestAPromptForOnePlate:
         row = await db_session.scalar(select(TelegramPendingVerdict))
         assert (row.archive_id, row.confirm_token) == (archive.id, "plate-1")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_reaction_answers_its_own_plate(
         self, poller, db_session, printer_factory, archive_factory, telegram_provider, pending_factory

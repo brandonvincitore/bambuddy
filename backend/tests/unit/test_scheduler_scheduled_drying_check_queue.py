@@ -8,7 +8,7 @@ prints, and what matters to one that does is that the two do not interfere.
 """
 
 from contextlib import ExitStack
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -16,26 +16,15 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-import backend.app.models  # noqa: F401 - populate Base.metadata
 from backend.app.core.database import Base
 from backend.app.models.library import LibraryFile
 from backend.app.models.print_queue import PrintQueueItem
 from backend.app.models.printer import Printer
 from backend.app.models.scheduled_drying import ScheduledDrying
 from backend.app.services.print_scheduler import PrintScheduler
+from backend.tests.unit.test_scheduler_scheduled_drying import _mock_state as _state, _utcnow_naive
 
 pytestmark = pytest.mark.unit
-
-
-def _utcnow_naive() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
-def _state(dry_time=0):
-    state = MagicMock()
-    state.firmware_version = "01.09.00.00"
-    state.raw_data = {"ams": [{"id": 0, "dry_time": dry_time, "dry_sf_reason": []}]}
-    return state
 
 
 @pytest.fixture
@@ -123,7 +112,6 @@ async def _run(ctx, scheduler, *, state, launched=None):
         return await scheduler.check_queue()
 
 
-@pytest.mark.asyncio
 async def test_a_pass_with_no_scheduled_rows_still_dispatches_prints(queue_db):
     """The case every existing install is in: the feature is present and unused."""
     await _add_print_item(queue_db)
@@ -136,7 +124,6 @@ async def test_a_pass_with_no_scheduled_rows_still_dispatches_prints(queue_db):
     assert launched.call_args[0][0]  # at least one dispatch id
 
 
-@pytest.mark.asyncio
 async def test_a_due_row_dispatches_through_the_real_queue_pass(queue_db):
     row = await _add_drying_row(queue_db)
     scheduler = PrintScheduler()
@@ -149,7 +136,6 @@ async def test_a_due_row_dispatches_through_the_real_queue_pass(queue_db):
     assert 1 in scheduler._drying_in_progress
 
 
-@pytest.mark.asyncio
 async def test_a_scheduled_row_does_not_stop_the_queue(queue_db):
     """A drying row and a print item in the same pass: the print still goes."""
     await _add_drying_row(queue_db)
@@ -163,7 +149,6 @@ async def test_a_scheduled_row_does_not_stop_the_queue(queue_db):
     assert launched.call_args[0][0]
 
 
-@pytest.mark.asyncio
 async def test_a_failed_row_does_not_stop_the_queue(queue_db):
     """An unsupported model fails the row at dispatch. That is the one path that
     writes an error mid-pass, so the print behind it must still dispatch."""

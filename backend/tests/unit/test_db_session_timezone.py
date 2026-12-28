@@ -120,7 +120,6 @@ def istanbul_tz():
 class TestSqliteIsTheReference:
     """SQLite is what Postgres is being made to match, so pin its behaviour."""
 
-    @pytest.mark.asyncio
     async def test_server_default_writes_utc_not_local(self, istanbul_tz):
         """``server_default=func.now()`` compiles to ``CURRENT_TIMESTAMP``, which
         SQLite defines as UTC regardless of the host clock. If this ever changed,
@@ -151,7 +150,6 @@ class TestSqliteIsTheReference:
 class TestQueueAgeUsesUtc:
     """The support bundle's ``oldest_pending_age_seconds`` (#2855)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.usefixtures("printer_1")
     async def test_age_of_a_fresh_item_is_near_zero_on_a_non_utc_host(self, db_session, istanbul_tz):
         """The old code subtracted a naive *local* now() from a naive UTC column,

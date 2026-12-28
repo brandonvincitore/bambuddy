@@ -56,18 +56,17 @@ function renderAt(search: string) {
   );
 }
 
+beforeEach(() => {
+  vi.spyOn(api, 'getCamWallPrinters').mockResolvedValue(FEED);
+  // AuthProvider probes /auth/me on mount; a kiosk browser has no session.
+  vi.spyOn(global, 'fetch').mockResolvedValue(new Response(null, { status: 401 }));
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe('CamWallPage — kiosk mode', () => {
-  beforeEach(() => {
-    vi.spyOn(api, 'getCamWallPrinters').mockResolvedValue(FEED);
-    // AuthProvider probes /auth/me on mount; a kiosk browser has no session.
-    vi.spyOn(global, 'fetch').mockResolvedValue(new Response(null, { status: 401 }));
-    localStorage.clear();
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it('fetches the wall with the URL token and renders a tile per printer', async () => {
     renderAt(`?token=${KIOSK_TOKEN}`);
 
@@ -131,17 +130,7 @@ describe('CamWallPage — kiosk mode', () => {
 });
 
 describe('CamWallPage — signed out, no token', () => {
-  beforeEach(() => {
-    vi.spyOn(api, 'getCamWallPrinters').mockResolvedValue(FEED);
-    localStorage.clear();
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it('does not reach for the kiosk feed without a token', async () => {
-    vi.spyOn(global, 'fetch').mockResolvedValue(new Response(null, { status: 401 }));
     renderAt('');
     await act(async () => {
       await Promise.resolve();
@@ -155,16 +144,6 @@ describe('CamWallPage — signed out, no token', () => {
 });
 
 describe('CamWallPage — tile size (#2735)', () => {
-  beforeEach(() => {
-    vi.spyOn(api, 'getCamWallPrinters').mockResolvedValue(FEED);
-    vi.spyOn(global, 'fetch').mockResolvedValue(new Response(null, { status: 401 }));
-    localStorage.clear();
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   const grid = async () => {
     await waitFor(() => expect(screen.getByText('X1C-Lab')).toBeInTheDocument());
     return screen.getByTestId('camwall-grid').className;

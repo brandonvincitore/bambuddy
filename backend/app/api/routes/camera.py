@@ -272,12 +272,10 @@ async def generate_chamber_mjpeg_stream(
         last_frame_time = 0.0
 
         while True:
-            # Check if client disconnected
             if disconnect_event and disconnect_event.is_set():
                 logger.info("Client disconnected, stopping chamber stream %s", stream_id)
                 break
 
-            # Read next frame
             frame = await read_next_chamber_frame(reader, timeout=30.0)
             if frame is None:
                 logger.warning("Chamber image stream ended for %s", stream_id)
@@ -294,7 +292,6 @@ async def generate_chamber_mjpeg_stream(
                 continue
             last_frame_time = current_time
 
-            # Yield frame in MJPEG format
             yield (
                 b"--frame\r\n"
                 b"Content-Type: image/jpeg\r\n"
@@ -309,16 +306,13 @@ async def generate_chamber_mjpeg_stream(
     except Exception as e:
         logger.exception("Chamber image stream error: %s", e)
     finally:
-        # Remove from active streams and disconnect events
         if stream_id:
             _active_chamber_streams.pop(stream_id, None)
             _disconnect_events.pop(stream_id, None)
             _stream_last_frame_times.pop(stream_id, None)
 
-        # Clean up frame buffer and timestamps
         _release_printer_frame_state(printer_id)
 
-        # Close the connection
         try:
             writer.close()
             await writer.wait_closed()
@@ -401,8 +395,6 @@ async def _drain_pipe(reader) -> None:
     try:
         while await reader.read(65536):
             pass
-    except asyncio.CancelledError:
-        raise
     except Exception:  # noqa: BLE001 — teardown must not fail on a dying pipe
         return
 
@@ -532,8 +524,6 @@ class _FfmpegStderrTail:
                 excess = len(self._buffer) - _FFMPEG_STDERR_TAIL_BYTES
                 if excess > 0:
                     del self._buffer[:excess]
-        except asyncio.CancelledError:
-            raise
         except Exception:  # noqa: BLE001 — a broken pipe just ends the tail
             return
         finally:
@@ -779,7 +769,6 @@ async def generate_rtsp_mjpeg_stream(
                 if disconnect_event and disconnect_event.is_set():
                     break
 
-            # Spawn ffmpeg
             process = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
@@ -789,9 +778,7 @@ async def generate_rtsp_mjpeg_stream(
 
             if stream_id:
                 _active_streams[stream_id] = process
-            import time as _time
-
-            _spawned_ffmpeg_pids[process.pid] = _time.time()
+            _spawned_ffmpeg_pids[process.pid] = time.time()
 
             # Brief check for immediate startup failures
             await asyncio.sleep(0.1)
@@ -821,7 +808,6 @@ async def generate_rtsp_mjpeg_stream(
 
             # Read JPEG frames from ffmpeg stdout
             buffer = b""
-            stream_ended = False
             client_gone = False
             session_got_frames = False
             # A frame that differs from the one before, not any frame, is what
@@ -847,7 +833,6 @@ async def generate_rtsp_mjpeg_stream(
                         if stderr_text:
                             logger.warning("ffmpeg stderr (stream_id=%s): %s", stream_id, stderr_text)
                         logger.warning("RTSP stream ended for %s (stream_id=%s), will reconnect", ip_address, stream_id)
-                        stream_ended = True
                         break
 
                     buffer += chunk
@@ -950,7 +935,6 @@ async def generate_rtsp_mjpeg_stream(
                                 identical_frames,
                                 time.time() - last_change,
                             )
-                        stream_ended = True
                         break
 
                 except TimeoutError:
@@ -958,7 +942,6 @@ async def generate_rtsp_mjpeg_stream(
                     if stderr_text:
                         logger.warning("ffmpeg stderr on timeout: %s", stderr_text)
                     logger.warning("RTSP read timeout for %s (stream_id=%s)", ip_address, stream_id)
-                    stream_ended = True
                     break
                 except asyncio.CancelledError:
                     logger.info("Camera stream cancelled (stream_id=%s)", stream_id)
@@ -994,19 +977,14 @@ async def generate_rtsp_mjpeg_stream(
                 logger.info("Stream %s removed from active streams, stopping reconnect", stream_id)
                 break
 
-            if stream_ended:
-                # The budget is for failures in a row. A session that
-                # delivered video was a success, however it ended -- a stock
-                # X1C ends every session after about a minute, which under a
-                # lifetime count stopped the live view for good after half an
-                # hour.
-                if session_got_frames:
-                    reconnect_count = 0
-                reconnect_count += 1
-                continue
-
-            # Normal exit (shouldn't reach here, but be safe)
-            break
+            # The budget is for failures in a row. A session that
+            # delivered video was a success, however it ended -- a stock
+            # X1C ends every session after about a minute, which under a
+            # lifetime count stopped the live view for good after half an
+            # hour.
+            if session_got_frames:
+                reconnect_count = 0
+            reconnect_count += 1
 
         if reconnect_count > profile.rtsp_reconnect_max:
             logger.error(
@@ -1026,13 +1004,11 @@ async def generate_rtsp_mjpeg_stream(
     except Exception as e:
         logger.exception("Camera stream error: %s", e)
     finally:
-        # Remove from active streams and disconnect events
         if stream_id:
             _active_streams.pop(stream_id, None)
             _disconnect_events.pop(stream_id, None)
             _stream_last_frame_times.pop(stream_id, None)
 
-        # Clean up frame buffer and timestamps
         _release_printer_frame_state(printer_id)
 
         if process:
@@ -1043,7 +1019,6 @@ async def generate_rtsp_mjpeg_stream(
         if stderr_tail is not None:
             await stderr_tail.aclose()
 
-        # Shut down the TLS proxy
         await close_tls_proxy(proxy_server)
 
 
@@ -1130,12 +1105,6 @@ def _printer_broadcaster_keys(printer_id: int) -> list[str]:
     """A printer's broadcaster keys: its own camera's, and any live external one."""
     external = f"printer-{printer_id}-ext-"
     return [f"printer-{printer_id}"] + [key for key in active_broadcaster_keys() if key.startswith(external)]
-
-
-async def _retire_other_external_broadcasters(printer_id: int, *, keep: str) -> None:
-    """Shut down a printer's external upstreams for a camera it no longer uses,
-    and wait until they have let go of it."""
-    await retire_broadcasters(f"printer-{printer_id}-ext-", keep=keep)
 
 
 async def _external_upstream(
@@ -1228,14 +1197,10 @@ async def _subscribe_internal(printer: Printer, fps: int) -> tuple[MjpegBroadcas
     # Validate FPS - A1/P1 models max out at ~5 FPS
     if is_chamber_image_model(printer.model):
         fps = min(max(fps, 1), 5)
-    else:
-        fps = min(max(fps, 1), 30)
-
-    # Choose the appropriate stream generator based on model
-    if is_chamber_image_model(printer.model):
         stream_generator = generate_chamber_mjpeg_stream
         logger.info("Using chamber image protocol for %s", printer.model)
     else:
+        fps = min(max(fps, 1), 30)
         stream_generator = generate_rtsp_mjpeg_stream
         logger.info("Using RTSP protocol for %s", printer.model)
 
@@ -1482,7 +1447,17 @@ async def camera_stream(
     async with database.async_session() as db:
         printer = await get_printer_or_404(printer_id, db)
 
-    # Check for external camera first
+    async def _is_disconnected() -> bool:
+        try:
+            return await request.is_disconnected()
+        except Exception:
+            # Older starlette/uvicorn can raise during teardown — treat that
+            # as "client gone" so the subscriber cleanly unsubscribes.
+            return True
+
+    def _log_detach(remaining: int) -> None:
+        logger.info("Camera viewer detached from %s (subscribers=%d)", fanout_key, remaining)
+
     if printer.external_camera_enabled and printer.external_camera_url:
         # NB: no `import time` / `import uuid` here, and don't reintroduce them.
         # A local import anywhere in this function makes the name function-local
@@ -1508,21 +1483,12 @@ async def camera_stream(
         # viewer. The key carries the camera, so a changed URL or type gets an
         # upstream of its own and the old one is shut down.
         fanout_key = _external_fanout_key(printer_id, camera_url, camera_type)
-        await _retire_other_external_broadcasters(printer_id, keep=fanout_key)
+        await retire_broadcasters(f"printer-{printer_id}-ext-", keep=fanout_key)
 
         def _external_factory(disconnect_event: asyncio.Event):
             return _external_upstream(generate_mjpeg_stream, printer_id, camera_url, camera_type, fps, disconnect_event)
 
-        async def _is_client_gone() -> bool:
-            try:
-                return await request.is_disconnected()
-            except Exception:
-                return True
-
         single_reader = not printer.external_camera_snapshot_url
-
-        def _log_external_detach(remaining: int) -> None:
-            logger.info("Camera viewer detached from %s (subscribers=%d)", fanout_key, remaining)
 
         async def external_viewer():
             """One viewer of the shared upstream."""
@@ -1554,8 +1520,8 @@ async def camera_stream(
                         iter_subscriber(
                             broadcaster,
                             queue,
-                            is_disconnected=_is_client_gone,
-                            on_unsubscribe=_log_external_detach,
+                            is_disconnected=_is_disconnected,
+                            on_unsubscribe=_log_detach,
                         )
                     ) as chunks:
                         async for chunk in chunks:
@@ -1586,17 +1552,6 @@ async def camera_stream(
 
     broadcaster, queue = await _subscribe_internal(printer, fps)
     fanout_key = broadcaster.key
-
-    async def _is_disconnected() -> bool:
-        try:
-            return await request.is_disconnected()
-        except Exception:
-            # Older starlette/uvicorn can raise during teardown — treat that
-            # as "client gone" so the subscriber cleanly unsubscribes.
-            return True
-
-    def _log_detach(remaining: int) -> None:
-        logger.info("Camera viewer detached from %s (subscribers=%d)", fanout_key, remaining)
 
     async def _generate():
         # Chamber light while this viewer watches (#1655). Held per viewer, so
@@ -1721,7 +1676,6 @@ async def _stop_printer_streams(printer_id: int) -> int:
     for stream_id, (_reader, writer) in list(_active_chamber_streams.items()):
         if stream_id.startswith(f"{printer_id}-"):
             to_remove_chamber.append(stream_id)
-            # Signal the generator to stop
             event = _disconnect_events.get(stream_id)
             if event:
                 event.set()
@@ -1797,7 +1751,6 @@ async def _snapshot_response(printer_id: int, printer: Printer) -> Response:
             headers={"Retry-After": "2"},
         )
 
-    # Check for external camera first
     if printer.external_camera_enabled and printer.external_camera_url:
         from backend.app.services.external_camera import capture_frame
 
@@ -1815,10 +1768,7 @@ async def _snapshot_response(printer_id: int, printer: Printer) -> Response:
         return Response(
             content=frame_data,
             media_type="image/jpeg",
-            headers={
-                "Cache-Control": "no-cache, no-store, must-revalidate",
-                "Content-Disposition": f'inline; filename="snapshot_{printer_id}.jpg"',
-            },
+            headers=headers,
         )
 
     # Create temporary file for the snapshot (0600 so only the app user can read it)
@@ -1842,20 +1792,15 @@ async def _snapshot_response(printer_id: int, printer: Printer) -> Response:
                 detail="Failed to capture camera frame. Ensure printer is on and camera is enabled.",
             )
 
-        # Read and return the image
         with open(temp_path, "rb") as f:
             image_data = f.read()
 
         return Response(
             content=image_data,
             media_type="image/jpeg",
-            headers={
-                "Cache-Control": "no-cache, no-store, must-revalidate",
-                "Content-Disposition": f'inline; filename="snapshot_{printer_id}.jpg"',
-            },
+            headers=headers,
         )
     finally:
-        # Clean up temp file
         if temp_path.exists():
             temp_path.unlink()
 
@@ -1893,7 +1838,6 @@ async def diagnose_camera_route(
     self-diagnose "connection lost" before opening a ticket. See
     ``camera_diagnose`` for stage details and the live-stream shortcut.
     """
-    import time
 
     from backend.app.services.camera_diagnose import diagnose_camera
 
@@ -1928,16 +1872,12 @@ async def camera_status(
     Returns whether a stream is active and when the last frame was received.
     Used by the frontend to detect stalled streams and auto-reconnect.
     """
-    import time
 
-    # Check if there's an active stream for this printer
     has_active_stream = False
 
-    # Check external camera streams
     if printer_id in _active_external_streams:
         has_active_stream = True
 
-    # Check ffmpeg/RTSP streams
     if not has_active_stream:
         for stream_id in _active_streams:
             if stream_id.startswith(f"{printer_id}-"):
@@ -1946,24 +1886,20 @@ async def camera_status(
                     has_active_stream = True
                     break
 
-    # Check chamber image streams
     if not has_active_stream:
         for stream_id in _active_chamber_streams:
             if stream_id.startswith(f"{printer_id}-"):
                 has_active_stream = True
                 break
 
-    # Get timing information
     current_time = time.time()
     last_frame_time = _last_frame_times.get(printer_id)
     stream_start_time = _stream_start_times.get(printer_id)
 
-    # Calculate seconds since last frame
     seconds_since_frame = None
     if last_frame_time is not None:
         seconds_since_frame = current_time - last_frame_time
 
-    # Calculate stream uptime
     stream_uptime = None
     if stream_start_time is not None:
         stream_uptime = current_time - stream_start_time
@@ -2107,7 +2043,6 @@ async def check_plate_empty(
             detail="Plate detection not available. Install opencv-python-headless to enable.",
         )
 
-    # Check chamber light status
     light_warning = False
     state = printer_manager.get_status(printer_id)
     if state and not state.chamber_light:
@@ -2146,7 +2081,6 @@ async def check_plate_empty(
         external_camera_snapshot_url=printer.external_camera_snapshot_url if printer.external_camera_enabled else None,
     )
 
-    # Get reference count for the response
     detector = PlateDetector()
     ref_count = detector.get_calibration_count(printer.id)
 
@@ -2154,14 +2088,11 @@ async def check_plate_empty(
     response["light_warning"] = light_warning
     response["reference_count"] = ref_count
     response["max_references"] = detector.MAX_REFERENCES
-    # Include current ROI in response
     if roi:
         response["roi"] = {"x": roi[0], "y": roi[1], "w": roi[2], "h": roi[3]}
     else:
-        # Return default ROI
         response["roi"] = {"x": 0.15, "y": 0.35, "w": 0.70, "h": 0.55}
 
-    # If debug image requested and available, encode as base64 data URL
     if include_debug_image and result.debug_image:
         import base64
 
@@ -2281,7 +2212,6 @@ async def get_plate_detection_status(
             "message": "OpenCV not installed",
         }
 
-    # Get chamber light status
     state = printer_manager.get_status(printer_id)
     chamber_light = state.chamber_light if state else False
 
@@ -2289,6 +2219,18 @@ async def get_plate_detection_status(
     status["chamber_light"] = chamber_light
 
     return status
+
+
+async def _get_plate_detector(printer_id: int, db: AsyncSession):
+    from backend.app.services.plate_detection import PlateDetector, is_plate_detection_available
+
+    # Verify printer exists first (before OpenCV check)
+    await get_printer_or_404(printer_id, db)
+
+    if not is_plate_detection_available():
+        raise HTTPException(503, "Plate detection not available")
+
+    return PlateDetector()
 
 
 @router.get("/{printer_id}/camera/plate-detection/references")
@@ -2301,18 +2243,9 @@ async def get_plate_references(
 
     Returns list of references with index, label, timestamp, and thumbnail URL.
     """
-    from backend.app.services.plate_detection import PlateDetector, is_plate_detection_available
-
-    # Verify printer exists first (before OpenCV check)
-    await get_printer_or_404(printer_id, db)
-
-    if not is_plate_detection_available():
-        raise HTTPException(503, "Plate detection not available")
-
-    detector = PlateDetector()
+    detector = await _get_plate_detector(printer_id, db)
     references = detector.get_references(printer_id)
 
-    # Add thumbnail URLs
     for ref in references:
         ref["thumbnail_url"] = (
             f"/api/v1/printers/{printer_id}/camera/plate-detection/references/{ref['index']}/thumbnail"
@@ -2335,17 +2268,7 @@ async def get_reference_thumbnail(
 
     Requires a stream token query param (?token=xxx) when auth is enabled.
     """
-    from fastapi.responses import Response
-
-    from backend.app.services.plate_detection import PlateDetector, is_plate_detection_available
-
-    # Verify printer exists first (before OpenCV check)
-    await get_printer_or_404(printer_id, db)
-
-    if not is_plate_detection_available():
-        raise HTTPException(503, "Plate detection not available")
-
-    detector = PlateDetector()
+    detector = await _get_plate_detector(printer_id, db)
     thumbnail = detector.get_reference_thumbnail(printer_id, index)
 
     if thumbnail is None:
@@ -2363,15 +2286,7 @@ async def update_reference_label(
     _: User | None = RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_UPDATE),
 ):
     """Update the label for a calibration reference."""
-    from backend.app.services.plate_detection import PlateDetector, is_plate_detection_available
-
-    # Verify printer exists first (before OpenCV check)
-    await get_printer_or_404(printer_id, db)
-
-    if not is_plate_detection_available():
-        raise HTTPException(503, "Plate detection not available")
-
-    detector = PlateDetector()
+    detector = await _get_plate_detector(printer_id, db)
     success = detector.update_reference_label(printer_id, index, label)
 
     if not success:
@@ -2388,15 +2303,7 @@ async def delete_reference(
     _: User | None = RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_UPDATE),
 ):
     """Delete a specific calibration reference."""
-    from backend.app.services.plate_detection import PlateDetector, is_plate_detection_available
-
-    # Verify printer exists first (before OpenCV check)
-    await get_printer_or_404(printer_id, db)
-
-    if not is_plate_detection_available():
-        raise HTTPException(503, "Plate detection not available")
-
-    detector = PlateDetector()
+    detector = await _get_plate_detector(printer_id, db)
     success = detector.delete_reference(printer_id, index)
 
     if not success:
@@ -2453,7 +2360,6 @@ def _scan_bambu_ffmpeg_pids() -> list[int]:
     ``_active_streams`` and ``_active_capture_pids``. This catches orphans that
     survive app restarts and are not in any tracking dict.
     """
-    import os
 
     own_pid = os.getpid()
     pids = []
@@ -2488,9 +2394,7 @@ async def cleanup_orphaned_streams():
        that were removed from _active_streams but not killed.
     3. _active_streams — kills stale entries with no recent frames.
     """
-    import os
     import signal
-    import time
 
     cleaned = 0
     now = time.time()

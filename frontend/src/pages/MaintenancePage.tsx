@@ -58,7 +58,6 @@ import { useToast } from '../contexts/ToastContext';
 import { useAuth } from '../contexts/AuthContext';
 import './maintenanceWorkspace.css';
 
-// Icon mapping for maintenance types
 const iconMap: Record<string, React.ComponentType<{ className?: string }>> = {
   Droplet,
   Flame,
@@ -154,8 +153,7 @@ function intervalUnitLabel(type: MaintenanceIntervalType, t: TFunction): string 
 /** A sensible first interval when the type is picked for a new task. */
 const DEFAULT_INTERVAL: Record<MaintenanceIntervalType, string> = { hours: '100', days: '30', prints: '50', grams: '1000' };
 
-function formatDuration(value: number, type: MaintenanceIntervalType, t?: TFunction): string {
-  if (isCountedType(type)) return formatCount(value, type, t);
+function formatDuration(value: number, type: 'days' | 'hours', t?: TFunction): string {
   if (type === 'days') {
     if (value < 1) return t ? t('common.today') : 'Today';
     if (value === 1) return t ? t('maintenance.day') : '1 day';
@@ -169,21 +167,15 @@ function formatDuration(value: number, type: MaintenanceIntervalType, t?: TFunct
       if (weeks === 1) return t ? t('maintenance.week') : '1 week';
       return t ? t('maintenance.weeks', { count: weeks }) : `${weeks} weeks`;
     }
-    // 6+ months show as months
     const months = Math.round(value / 30);
-    if (months === 1) return t ? t('maintenance.month') : '1 month';
     return t ? t('maintenance.months', { count: months }) : `${months} months`;
   } else {
-    // Print hours - convert to readable units
     if (value < 1) return `${Math.round(value * 60)}m`;
     if (value < 24) return `${value < 10 ? value.toFixed(1) : Math.round(value)}h`;
-    // 24+ hours: show as days of print time
     const days = value / 24;
     if (days < 7) return `${days < 2 ? days.toFixed(1) : Math.round(days)}d`;
-    // 7+ days: show as weeks of print time
     const weeks = days / 7;
     if (weeks < 12) return `${weeks < 2 ? weeks.toFixed(1) : Math.round(weeks)}w`;
-    // 12+ weeks: show as months of print time
     return `${Math.round(weeks / 4)}mo`;
   }
 }
@@ -298,7 +290,6 @@ function MaintenanceCard({ item, onPerform, onToggle, hasPermission, t }: TaskPr
   const Icon = getIcon(item.maintenance_type_icon);
   const intervalType = item.interval_type || 'hours';
 
-  // Calculate progress based on interval type
   const getProgress = () => {
     if (isCountedType(intervalType)) {
       const since = item.count_since_maintenance ?? 0;
@@ -339,28 +330,18 @@ function MaintenanceCard({ item, onPerform, onToggle, hasPermission, t }: TaskPr
   const getStatusText = () => {
     if (!item.enabled) return t('common.disabled');
 
+    const statusKey = item.is_due ? 'maintenance.overdueBy' : item.is_warning ? 'maintenance.dueIn' : 'maintenance.timeLeft';
+    const magnitude = (left: number) => item.is_due ? Math.abs(left) : left;
     if (isCountedType(intervalType)) {
-      const left = item.count_until_due ?? 0;
-      if (item.is_due) return t('maintenance.overdueBy', { duration: formatCount(Math.abs(left), intervalType, t) });
-      if (item.is_warning) return t('maintenance.dueIn', { duration: formatCount(left, intervalType, t) });
-      return t('maintenance.timeLeft', { duration: formatCount(left, intervalType, t) });
+      return t(statusKey, { duration: formatCount(magnitude(item.count_until_due ?? 0), intervalType, t) });
     }
-    if (intervalType === 'days') {
-      const daysUntil = item.days_until_due ?? 0;
-      if (item.is_due) return t('maintenance.overdueBy', { duration: formatDuration(Math.abs(daysUntil), 'days', t) });
-      if (item.is_warning) return t('maintenance.dueIn', { duration: formatDuration(daysUntil, 'days', t) });
-      return t('maintenance.timeLeft', { duration: formatDuration(daysUntil, 'days', t) });
-    } else {
-      if (item.is_due) return t('maintenance.overdueBy', { duration: formatDuration(Math.abs(item.hours_until_due), 'hours', t) });
-      if (item.is_warning) return t('maintenance.dueIn', { duration: formatDuration(item.hours_until_due, 'hours', t) });
-      return t('maintenance.timeLeft', { duration: formatDuration(item.hours_until_due, 'hours', t) });
-    }
+    const left = intervalType === 'days' ? item.days_until_due ?? 0 : item.hours_until_due;
+    return t(statusKey, { duration: formatDuration(magnitude(left), intervalType === 'days' ? 'days' : 'hours', t) });
   };
 
   return (
     <div className={`rounded-xl border p-4 transition-all ${getBgColor()}`}>
       <div className="flex items-start gap-3 max-[550px]:flex-wrap">
-        {/* Icon with status indicator */}
         <div className={`relative p-2.5 rounded-lg shrink-0 ${
           item.is_due ? 'bg-red-500/20' :
           item.is_warning ? 'bg-amber-500/20' :
@@ -374,7 +355,6 @@ function MaintenanceCard({ item, onPerform, onToggle, hasPermission, t }: TaskPr
           )}
         </div>
 
-        {/* Content */}
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
             <h3 className={`font-medium truncate ${item.enabled ? 'text-white' : 'text-bambu-gray'}`}>
@@ -390,7 +370,6 @@ function MaintenanceCard({ item, onPerform, onToggle, hasPermission, t }: TaskPr
                 <IntervalIcon type={intervalType} className="w-3.5 h-3.5 text-bambu-gray shrink-0" />
               </span>
             )}
-            {/* Wiki link - next to name */}
             {(() => {
               // Use custom wiki_url from type if available, otherwise use computed URL
               const wikiUrl = item.maintenance_type_wiki_url || getMaintenanceWikiUrl(item.maintenance_type_name, item.printer_model);
@@ -409,7 +388,6 @@ function MaintenanceCard({ item, onPerform, onToggle, hasPermission, t }: TaskPr
             })()}
           </div>
 
-          {/* Progress bar */}
           <div className="mt-2 mb-1.5">
             <div className="w-full h-1.5 bg-bambu-dark rounded-full overflow-hidden">
               <div
@@ -419,7 +397,6 @@ function MaintenanceCard({ item, onPerform, onToggle, hasPermission, t }: TaskPr
             </div>
           </div>
 
-          {/* Status text */}
           <div className={`text-xs flex items-center gap-1 ${getStatusColor()}`}>
             {item.is_due && <AlertTriangle className="w-3 h-3" />}
             {item.is_warning && !item.is_due && <Clock className="w-3 h-3" />}
@@ -428,7 +405,6 @@ function MaintenanceCard({ item, onPerform, onToggle, hasPermission, t }: TaskPr
           </div>
         </div>
 
-        {/* Actions */}
         <div className="flex items-center gap-2 shrink-0 max-[550px]:w-full max-[550px]:justify-end max-[550px]:mt-1">
           <span title={!hasPermission('maintenance:update') ? t('maintenance.noPermissionUpdate') : undefined}>
             <Toggle
@@ -454,7 +430,6 @@ function MaintenanceCard({ item, onPerform, onToggle, hasPermission, t }: TaskPr
   );
 }
 
-// Printer section with improved visual hierarchy
 function PrinterSection({
   overview,
   personal,
@@ -569,7 +544,6 @@ function PrinterSection({
 
   return (
     <Card className="overflow-hidden">
-      {/* Header */}
       <div className="p-5">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-4">
@@ -616,9 +590,7 @@ function PrinterSection({
           </div>
         </div>
 
-        {/* Quick stats row */}
         <div className="flex items-center gap-6 mt-4">
-          {/* Print Hours */}
           <div className="flex items-center gap-3">
             <div className="p-2 bg-bambu-dark/50 rounded-lg">
               <Timer className="w-4 h-4 text-bambu-gray" />
@@ -661,10 +633,8 @@ function PrinterSection({
             )}
           </div>
 
-          {/* Divider */}
           <div className="w-px h-10 bg-bambu-dark-tertiary" />
 
-          {/* Next Maintenance */}
           {nextTask && (
             <div className="flex items-center gap-3">
               <div className={`p-2 rounded-lg ${
@@ -688,7 +658,6 @@ function PrinterSection({
         </div>
       </div>
 
-      {/* Maintenance items */}
       {expanded && (
         <CardContent className="pt-0 border-t border-bambu-dark-tertiary">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-4">
@@ -798,13 +767,11 @@ function SettingsSection({
   const [expandedType, setExpandedType] = useState<number | null>(null);
   const [pendingSystemDelete, setPendingSystemDelete] = useState<MaintenanceType | null>(null);
 
-  // Get unique printers from overview
   const printers = useMemo(() => {
     if (!overview) return [];
     return overview.map(o => ({ id: o.printer_id, name: o.printer_name }));
   }, [overview]);
 
-  // Get which printers have a specific maintenance type assigned
   const getAssignedPrinters = (typeId: number) => {
     if (!overview) return [];
     return overview
@@ -816,14 +783,6 @@ function SettingsSection({
       }));
   };
 
-  // Get printers that DON'T have a specific type assigned
-  const getUnassignedPrinters = (typeId: number) => {
-    if (!overview) return [];
-    const assignedIds = new Set(getAssignedPrinters(typeId).map(p => p.printerId));
-    return printers.filter(p => !assignedIds.has(p.id));
-  };
-
-  // Edit type state
   const [editingType, setEditingType] = useState<MaintenanceType | null>(null);
   const [editTypeName, setEditTypeName] = useState('');
   const [editTypeInterval, setEditTypeInterval] = useState('');
@@ -909,7 +868,6 @@ function SettingsSection({
 
   return (
     <div className="space-y-8">
-      {/* Maintenance Types */}
       <div>
         <div className="ws-care-settings-header flex items-center justify-between mb-4">
           <div>
@@ -937,7 +895,6 @@ function SettingsSection({
           </div>
         </div>
 
-        {/* Add custom type form */}
         {showAddType && (
           <Card className="mb-6">
             <CardContent className="py-4">
@@ -963,7 +920,6 @@ function SettingsSection({
                       onChange={(e) => {
                         const type = e.target.value as MaintenanceIntervalType;
                         setNewTypeIntervalType(type);
-                        // Set sensible default based on type
                         setNewTypeInterval(DEFAULT_INTERVAL[type]);
                       }}
                       className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:border-bambu-green focus:outline-none"
@@ -991,7 +947,6 @@ function SettingsSection({
                     <TaskIcons value={newTypeIcon} onChange={setNewTypeIcon} t={t} />
                   </div>
                 </div>
-                {/* Wiki URL */}
                 <div className="mt-4">
                   <label htmlFor="newTypeWikiUrl" className="block text-xs text-bambu-gray mb-1.5">{t('maintenance.documentationLink')}</label>
                   <input
@@ -1003,7 +958,6 @@ function SettingsSection({
                     placeholder="https://wiki.bambulab.com/..."
                   />
                 </div>
-                {/* Printer selection */}
                 <div className="mt-4">
                   <label className="block text-xs text-bambu-gray mb-1.5">{t('maintenance.assignToPrinters')}</label>
                   <div className="flex flex-wrap gap-2">
@@ -1040,9 +994,7 @@ function SettingsSection({
           </Card>
         )}
 
-        {/* Types grid */}
         <div className="ws-care-types grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {/* System types */}
           {systemTypes.map((type) => {
             const Icon = getIcon(type.icon);
             const intervalType = type.interval_type || 'hours';
@@ -1075,7 +1027,6 @@ function SettingsSection({
               </div>
             );
           })}
-          {/* Custom types */}
           {customTypes.map((type) => {
             const Icon = getIcon(type.icon);
             const intervalType = type.interval_type || 'hours';
@@ -1135,7 +1086,8 @@ function SettingsSection({
             }
 
             const assignedPrinters = getAssignedPrinters(type.id);
-            const unassignedPrinters = getUnassignedPrinters(type.id);
+            const assignedIds = new Set(assignedPrinters.map(p => p.printerId));
+            const unassignedPrinters = overview ? printers.filter(p => !assignedIds.has(p.id)) : [];
             const isExpanded = expandedType === type.id;
 
             return (
@@ -1195,7 +1147,6 @@ function SettingsSection({
                   </button>
                 </div>
 
-                {/* Printer assignment management */}
                 {isExpanded && (
                   <div className="mt-3 pt-3 border-t border-bambu-dark-tertiary">
                     <p className="text-xs text-bambu-gray mb-2">{t('maintenance.assignedToPrinters')}</p>
@@ -1245,7 +1196,6 @@ function SettingsSection({
         </div>
       </div>
 
-      {/* Per-printer interval overrides */}
       {printerItems.length > 0 && (
         <div>
           <div className="mb-4">
@@ -1388,7 +1338,6 @@ export function MaintenancePage() {
       api.performMaintenance(id, notes),
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['maintenanceOverview'] });
-      queryClient.invalidateQueries({ queryKey: ['maintenanceSummary'] });
       queryClient.invalidateQueries({ queryKey: ['maintenanceLog', data.printer_id] });
       setResetItem(null);
       showToast(t('maintenance.maintenanceComplete'));
@@ -1409,8 +1358,6 @@ export function MaintenancePage() {
     },
   });
 
-  // addTypeMutation removed - we now handle type creation with printer assignment
-  // directly in onAddType callback
 
   const updateTypeMutation = useMutation({
     // `wiki_url` is part of `MaintenanceTypeCreate` and reaches the API
@@ -1458,7 +1405,6 @@ export function MaintenancePage() {
       api.setPrinterHours(printerId, hours),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['maintenanceOverview'] });
-      queryClient.invalidateQueries({ queryKey: ['maintenanceSummary'] });
       showToast(t('maintenance.printHoursUpdated'));
     },
     onError: (error: Error) => {
@@ -1501,10 +1447,6 @@ export function MaintenancePage() {
     },
   });
 
-  const handlePerform = (item: MaintenanceStatus) => {
-    setResetItem(item);
-  };
-
   const handleExportAllLogs = async () => {
     setExportingLog(true);
     try {
@@ -1541,7 +1483,6 @@ export function MaintenancePage() {
 
   return (
     <div className={personal ? 'ws-care p-4 md:p-8' : 'p-4 md:p-8'}>
-      {/* Header */}
       <div className="mb-6">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <h1 className="text-2xl font-bold text-white flex items-center gap-3">
@@ -1590,7 +1531,6 @@ export function MaintenancePage() {
         </p>}
       </div>
 
-      {/* Tabs */}
       <div className="ws-tabs flex gap-1 mb-6 border-b border-bambu-dark-tertiary">
         <button
           onClick={() => setActiveTab('status')}
@@ -1616,7 +1556,6 @@ export function MaintenancePage() {
         </button>
       </div>
 
-      {/* Tab content */}
       {personal && failedQuery ? (
         <div className="ws-care-empty" role="alert">
           <p>{t('common.errorLoading')}</p>
@@ -1631,7 +1570,6 @@ export function MaintenancePage() {
             [...overview].sort((a, b) => {
               if (personal) return b.due_count - a.due_count || b.warning_count - a.warning_count ||
                 a.printer_name.localeCompare(b.printer_name);
-              // Sort printers with issues first
               const aScore = a.due_count * 10 + a.warning_count;
               const bScore = b.due_count * 10 + b.warning_count;
               if (aScore !== bScore) return bScore - aScore;
@@ -1642,7 +1580,7 @@ export function MaintenancePage() {
                 overview={printerOverview}
                 personal={personal}
                 configure={() => setActiveTab('settings')}
-                onPerform={handlePerform}
+                onPerform={setResetItem}
                 onToggle={handleToggle}
                 onSetHours={handleSetHours}
                 hasPermission={hasPermission}
@@ -1667,9 +1605,7 @@ export function MaintenancePage() {
             updateMutation.mutate({ id, data })
           }
           onAddType={async (data, printerIds) => {
-            // Create the type first, then assign to selected printers
             const newType = await api.createMaintenanceType(data);
-            // Assign to each selected printer
             for (const printerId of printerIds) {
               await api.assignMaintenanceType(printerId, newType.id);
             }

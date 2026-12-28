@@ -162,7 +162,7 @@ export function ConnectionDiagnosticModal(props: ConnectionDiagnosticModalProps)
     return () => window.clearInterval(interval);
   }, [diagnose.isPending]);
 
-  const result = diagnose.data as PrinterDiagnosticResult | undefined;
+  const result = diagnose.data;
 
   return (
     <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4" onClick={onClose}>

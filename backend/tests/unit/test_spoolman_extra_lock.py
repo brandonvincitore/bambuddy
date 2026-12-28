@@ -2,8 +2,6 @@
 
 import asyncio
 
-import pytest
-
 from backend.app.services.spoolman import SpoolmanClient
 
 
@@ -23,8 +21,6 @@ class TestExtraLock:
         lock_1 = client.extra_lock(1)
         lock_2 = client.extra_lock(2)
         assert lock_1 is not lock_2
-        # Keep references alive
-        _ = lock_1, lock_2
 
     def test_extra_lock_released_when_no_reference(self):
         """Lock is garbage-collected once no reference is held (WeakValueDictionary)."""
@@ -40,7 +36,6 @@ class TestExtraLock:
         assert ref() is None
         assert 42 not in client._extra_locks
 
-    @pytest.mark.asyncio
     async def test_concurrent_calls_serialized(self):
         """Concurrent calls to extra_lock with same spool_id are serialized."""
         client = SpoolmanClient("http://localhost:7912")

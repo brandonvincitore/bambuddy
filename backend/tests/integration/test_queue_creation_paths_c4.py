@@ -56,7 +56,6 @@ async def _items(test_engine, ids=None) -> list[PrintQueueItem]:
 
 @pytest.fixture
 def announced():
-    """The notification and relay calls, recorded."""
     notify = AsyncMock()
     relay = AsyncMock()
     with (
@@ -461,7 +460,6 @@ class TestAVirtualPrinter:
         assert announce.await_args.args[1] == [item.id for item in added]
 
     async def test_where_the_slicer_says_nothing_it_uses_the_defaults(self, tmp_path):
-        """Read from the same helper as every other path now."""
         from backend.tests.unit.services.test_vp_queue_intake_d2 import _enqueue, _session, _vp
 
         added: list = []

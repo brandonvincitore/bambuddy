@@ -105,9 +105,8 @@ describe('FileManagerPage ?highlight=', () => {
     window.history.pushState({}, '', '/files?highlight=5');
     render(<FileManagerPage />);
 
-    await screen.findByText('the-queued-one.3mf');
-    expect(listedFolders).toContain('3');
     await waitFor(() => expect(card('the-queued-one.3mf').style.outline).toContain('solid'));
+    expect(listedFolders).toContain('3');
     expect(card('its-neighbour.3mf').style.outline).toBe('');
   });
 
@@ -116,7 +115,6 @@ describe('FileManagerPage ?highlight=', () => {
     window.history.pushState({}, '', '/files?highlight=5');
     render(<FileManagerPage />);
 
-    await screen.findByText('the-queued-one.3mf');
     await waitFor(() => expect(card('the-queued-one.3mf').style.outline).toContain('solid'));
   });
 
@@ -125,7 +123,6 @@ describe('FileManagerPage ?highlight=', () => {
     window.history.pushState({}, '', '/files?highlight=5');
     render(<FileManagerPage />);
 
-    await waitFor(() => expect(screen.getAllByText('the-queued-one.3mf').length).toBeGreaterThan(0));
     await waitFor(() => {
       const row = screen.getAllByText('the-queued-one.3mf')[0].closest('[data-file-id]') as HTMLElement;
       expect(row.style.outline).toContain('solid');

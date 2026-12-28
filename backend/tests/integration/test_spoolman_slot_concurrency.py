@@ -58,12 +58,9 @@ async def test_printer(db_session):
 @pytest.fixture
 def mock_client():
     client = MagicMock()
-    client.base_url = "http://localhost:7912"
-    client.health_check = AsyncMock(return_value=True)
     client.get_spool = AsyncMock(return_value=SAMPLE_SPOOL)
     # #1457: assign route enumerates spools to clear stale fallback-tag links.
     client.get_spools = AsyncMock(return_value=[])
-    client.merge_spool_extra = AsyncMock(return_value={"id": 0, "extra": {}})
 
     with patch(
         "backend.app.api.routes.spoolman_inventory._get_client",
@@ -73,7 +70,6 @@ def mock_client():
 
 
 class TestSlotAssignmentConcurrency:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_concurrent_assign_same_slot_idempotent(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_client, db_session
@@ -98,7 +94,6 @@ class TestSlotAssignmentConcurrency:
         for resp in responses:
             assert resp.status_code == 200
 
-        # Exactly one row for this (printer, ams, tray) combination
         result = await db_session.execute(
             select(SpoolmanSlotAssignment).where(
                 SpoolmanSlotAssignment.printer_id == test_printer.id,
@@ -110,12 +105,10 @@ class TestSlotAssignmentConcurrency:
         assert len(rows) == 1
         assert rows[0].spoolman_spool_id == 10
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reassign_slot_updates_spool_id(
         self, async_client: AsyncClient, slot_settings, test_printer, mock_client, db_session
     ):
-        """Re-assigning a slot to a different spool updates the existing row."""
         from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
         base = {"printer_id": test_printer.id, "ams_id": 1, "tray_id": 2}
@@ -126,7 +119,6 @@ class TestSlotAssignmentConcurrency:
         )
         assert resp1.status_code == 200
 
-        # Re-assign same slot to a different spool
         mock_client.get_spool.return_value = {**SAMPLE_SPOOL, "id": 20}
         resp2 = await async_client.post(
             "/api/v1/spoolman/inventory/slot-assignments",
@@ -134,7 +126,6 @@ class TestSlotAssignmentConcurrency:
         )
         assert resp2.status_code == 200
 
-        # Only one row; spool_id updated to 20
         result = await db_session.execute(
             select(SpoolmanSlotAssignment).where(
                 SpoolmanSlotAssignment.printer_id == test_printer.id,

@@ -23,6 +23,15 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
+def _redirect_target(rules: str, port: int) -> int | None:
+    match = re.search(rf"--dport {port}\b.*?--to-ports\s+(\d+)", rules)
+    if match:
+        target = int(match.group(1))
+        if target != port:
+            return target
+    return None
+
+
 def detect_port_redirect(port: int) -> int | None:
     """Detect if iptables redirects a port to another port.
 
@@ -37,11 +46,9 @@ def detect_port_redirect(port: int) -> int | None:
         try:
             with open(rules_path) as f:
                 content = f.read()
-            match = re.search(rf"--dport {port}\b.*?--to-ports\s+(\d+)", content)
-            if match:
-                target = int(match.group(1))
-                if target != port:
-                    return target
+            target = _redirect_target(content, port)
+            if target is not None:
+                return target
         except (FileNotFoundError, PermissionError, OSError):
             continue
 
@@ -54,18 +61,93 @@ def detect_port_redirect(port: int) -> int | None:
             timeout=5,
         )
         if result.returncode == 0:
-            match = re.search(rf"--dport {port}\b.*?--to-ports\s+(\d+)", result.stdout)
-            if match:
-                target = int(match.group(1))
-                if target != port:
-                    return target
+            return _redirect_target(result.stdout, port)
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         pass
 
     return None
 
 
-class TLSProxy:
+class _ProxyConnections:
+    name: str
+    on_disconnect: Callable[[str], None] | None
+    _running: bool
+    _server: asyncio.Server | None
+    _active_connections: dict[str, tuple[asyncio.Task, asyncio.Task]]
+
+    async def stop(self) -> None:
+        """Stop the proxy server."""
+        logger.info("Stopping %s proxy", self.name)
+        self._running = False
+
+        # Cancel all active connection tasks
+        for client_id, (task1, task2) in list(self._active_connections.items()):
+            task1.cancel()
+            task2.cancel()
+            if self.on_disconnect:
+                try:
+                    self.on_disconnect(client_id)
+                except Exception:
+                    pass  # Ignore disconnect callback errors during shutdown
+
+        self._active_connections.clear()
+
+        if self._server:
+            try:
+                self._server.close()
+                await self._server.wait_closed()
+            except OSError as e:
+                logger.debug("Error closing %s proxy server: %s", self.name, e)
+            self._server = None
+
+    async def _finish_connection(
+        self,
+        client_id: str,
+        client_to_printer: asyncio.Task,
+        printer_to_client: asyncio.Task,
+        client_writer: asyncio.StreamWriter,
+        printer_writer: asyncio.StreamWriter,
+    ) -> None:
+        self._active_connections[client_id] = (client_to_printer, printer_to_client)
+
+        try:
+            # Wait for either direction to complete (connection closed)
+            _, pending = await asyncio.wait(
+                [client_to_printer, printer_to_client],
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+
+            # Cancel the other direction
+            for task in pending:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass  # Expected when cancelling the other forwarding direction
+
+        except Exception as e:
+            logger.debug("%s proxy connection error: %s", self.name, e)
+        finally:
+            # Clean up
+            self._active_connections.pop(client_id, None)
+
+            for writer in [client_writer, printer_writer]:
+                try:
+                    writer.close()
+                    await writer.wait_closed()
+                except OSError:
+                    pass  # Best-effort connection cleanup; peer may have disconnected
+
+            logger.info("%s proxy: client %s disconnected", self.name, client_id)
+
+            if self.on_disconnect:
+                try:
+                    self.on_disconnect(client_id)
+                except Exception:
+                    pass  # Ignore disconnect callback errors; cleanup continues
+
+
+class TLSProxy(_ProxyConnections):
     """TLS terminating proxy that forwards data between client and target.
 
     This proxy terminates TLS on both ends, allowing the slicer to connect
@@ -228,31 +310,6 @@ class TLSProxy:
         finally:
             await self.stop()
 
-    async def stop(self) -> None:
-        """Stop the TLS proxy server."""
-        logger.info("Stopping %s proxy", self.name)
-        self._running = False
-
-        # Cancel all active connection tasks
-        for client_id, (task1, task2) in list(self._active_connections.items()):
-            task1.cancel()
-            task2.cancel()
-            if self.on_disconnect:
-                try:
-                    self.on_disconnect(client_id)
-                except Exception:
-                    pass  # Ignore disconnect callback errors during shutdown
-
-        self._active_connections.clear()
-
-        if self._server:
-            try:
-                self._server.close()
-                await self._server.wait_closed()
-            except OSError as e:
-                logger.debug("Error closing %s proxy server: %s", self.name, e)
-            self._server = None
-
     async def _handle_client(
         self,
         client_reader: asyncio.StreamReader,
@@ -309,43 +366,7 @@ class TLSProxy:
             name=f"{self.name}_p2c_{client_id}",
         )
 
-        self._active_connections[client_id] = (client_to_printer, printer_to_client)
-
-        try:
-            # Wait for either direction to complete (connection closed)
-            done, pending = await asyncio.wait(
-                [client_to_printer, printer_to_client],
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-
-            # Cancel the other direction
-            for task in pending:
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass  # Expected when cancelling the other forwarding direction
-
-        except Exception as e:
-            logger.debug("%s proxy connection error: %s", self.name, e)
-        finally:
-            # Clean up
-            self._active_connections.pop(client_id, None)
-
-            for writer in [client_writer, printer_writer]:
-                try:
-                    writer.close()
-                    await writer.wait_closed()
-                except OSError:
-                    pass  # Best-effort connection cleanup; peer may have disconnected
-
-            logger.info("%s proxy: client %s disconnected", self.name, client_id)
-
-            if self.on_disconnect:
-                try:
-                    self.on_disconnect(client_id)
-                except Exception:
-                    pass  # Ignore disconnect callback errors; cleanup continues
+        await self._finish_connection(client_id, client_to_printer, printer_to_client, client_writer, printer_writer)
 
     @staticmethod
     def _rewrite_mqtt_ip(
@@ -429,8 +450,6 @@ class TLSProxy:
         while pos < length:
             packet_start = pos
 
-            if pos >= length:
-                break
             header_byte = buffer[pos]
             pos += 1
 
@@ -567,7 +586,7 @@ class TLSProxy:
         logger.debug("%s proxy %s: total %s bytes", self.name, direction, total_bytes)
 
 
-class TCPProxy:
+class TCPProxy(_ProxyConnections):
     """Raw TCP proxy that forwards data without TLS termination.
 
     Used for protocols where the printer doesn't use TLS (e.g., port 3000
@@ -636,30 +655,6 @@ class TCPProxy:
         finally:
             await self.stop()
 
-    async def stop(self) -> None:
-        """Stop the TCP proxy server."""
-        logger.info("Stopping %s proxy", self.name)
-        self._running = False
-
-        for client_id, (task1, task2) in list(self._active_connections.items()):
-            task1.cancel()
-            task2.cancel()
-            if self.on_disconnect:
-                try:
-                    self.on_disconnect(client_id)
-                except Exception:
-                    pass
-
-        self._active_connections.clear()
-
-        if self._server:
-            try:
-                self._server.close()
-                await self._server.wait_closed()
-            except OSError as e:
-                logger.debug("Error closing %s proxy server: %s", self.name, e)
-            self._server = None
-
     async def _handle_client(
         self,
         client_reader: asyncio.StreamReader,
@@ -703,39 +698,7 @@ class TCPProxy:
             name=f"{self.name}_p2c_{client_id}",
         )
 
-        self._active_connections[client_id] = (client_to_printer, printer_to_client)
-
-        try:
-            done, pending = await asyncio.wait(
-                [client_to_printer, printer_to_client],
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            for task in pending:
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
-
-        except Exception as e:
-            logger.debug("%s proxy connection error: %s", self.name, e)
-        finally:
-            self._active_connections.pop(client_id, None)
-
-            for writer in [client_writer, printer_writer]:
-                try:
-                    writer.close()
-                    await writer.wait_closed()
-                except OSError:
-                    pass
-
-            logger.info("%s proxy: client %s disconnected", self.name, client_id)
-
-            if self.on_disconnect:
-                try:
-                    self.on_disconnect(client_id)
-                except Exception:
-                    pass
+        await self._finish_connection(client_id, client_to_printer, printer_to_client, client_writer, printer_writer)
 
     async def _forward(
         self,
@@ -824,9 +787,6 @@ class SlicerProxyManager:
         self._tasks: list[asyncio.Task] = []
         # Pre-bind the lifetime-coupled collections so ``stop()`` works if
         # called before ``start()`` finishes (rapid mode-switch races).
-        # Previously ``_ftp_data_proxies`` was first assigned inside ``start()``
-        # at line ~1520, so an early stop hit AttributeError and left
-        # sockets stranded.
         self._ftp_data_proxies: list[TCPProxy] = []
         # Actual FTP listen port — class constant by default; ``start()``
         # overwrites with the redirect target when iptables-redirect is
@@ -863,8 +823,6 @@ class SlicerProxyManager:
                 redirect_target,
             )
             ftp_listen_port = redirect_target
-        # Cache the actual listen port for get_status() / diagnostic so the
-        # port_ftps check probes the port that actually has a socket.
         self._actual_ftp_port = ftp_listen_port
 
         # FTP control — raw TCP pass-through (end-to-end TLS with printer).
@@ -1187,13 +1145,6 @@ class SlicerProxyManager:
         return {
             "running": self.is_running,
             "target_host": self.target_host,
-            # ``_actual_ftp_port`` reflects the iptables-redirected listen
-            # port when the docker-host deployment uses
-            # ``iptables -t nat -A PREROUTING ... REDIRECT --to-port`` to
-            # let non-root containers serve on the printer's 990. Returning
-            # the class constant here made the diagnostic probe a port
-            # nothing was listening on and report a false fail on every
-            # working redirect deployment.
             "ftp_port": self._actual_ftp_port,
             "mqtt_port": self.LOCAL_MQTT_PORT,
             "bind_ports": self.PRINTER_BIND_PORTS,

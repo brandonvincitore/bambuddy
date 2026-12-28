@@ -3,12 +3,14 @@
 import pytest
 from httpx import AsyncClient
 
+from backend.app.models.api_key import APIKey
+from backend.app.models.settings import Settings
+
 
 @pytest.fixture
 async def api_key_data(async_client: AsyncClient, db_session):
     """Create an API key and return its full key value."""
     from backend.app.core.auth import generate_api_key
-    from backend.app.models.api_key import APIKey
 
     full_key, key_hash, key_prefix = generate_api_key()
     api_key = APIKey(
@@ -27,8 +29,6 @@ async def api_key_data(async_client: AsyncClient, db_session):
 
 @pytest.fixture
 async def spoolman_settings(db_session):
-    from backend.app.models.settings import Settings
-
     db_session.add(Settings(key="spoolman_enabled", value="true"))
     db_session.add(Settings(key="spoolman_url", value="http://localhost:7912"))
     await db_session.commit()
@@ -37,13 +37,11 @@ async def spoolman_settings(db_session):
 class TestApiKeyRbacDenied:
     """API keys must be refused for admin-only endpoints."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_api_key_cannot_access_settings_update_endpoint(
         self, async_client: AsyncClient, db_session, api_key_data
     ):
         """API key must not be usable for settings:update endpoints (C1)."""
-        from backend.app.models.settings import Settings
 
         db_session.add(Settings(key="auth_enabled", value="true"))
         await db_session.commit()
@@ -56,13 +54,11 @@ class TestApiKeyRbacDenied:
         assert resp.status_code == 403
         assert "administrative operations" in resp.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_api_key_bearer_cannot_access_settings_update(
         self, async_client: AsyncClient, db_session, api_key_data
     ):
         """Bearer bb_ API key must also be refused for settings:update (C1)."""
-        from backend.app.models.settings import Settings
 
         db_session.add(Settings(key="auth_enabled", value="true"))
         await db_session.commit()
@@ -79,7 +75,6 @@ class TestApiKeyRbacDenied:
 class TestApiKeyRbacAllowed:
     """API keys must still work for non-admin endpoints."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_api_key_can_access_inventory_read(
         self, async_client: AsyncClient, db_session, api_key_data, spoolman_settings
@@ -87,14 +82,10 @@ class TestApiKeyRbacAllowed:
         """API key must be accepted for inventory:read endpoints (C1)."""
         from unittest.mock import AsyncMock, MagicMock, patch
 
-        from backend.app.models.settings import Settings
-
         db_session.add(Settings(key="auth_enabled", value="true"))
         await db_session.commit()
 
         mock_client = MagicMock()
-        mock_client.base_url = "http://localhost:7912"
-        mock_client.health_check = AsyncMock(return_value=True)
         mock_client.get_all_spools = AsyncMock(return_value=[])
         mock_client.get_distinct_locations = AsyncMock(return_value=[])
         with patch(
@@ -156,11 +147,6 @@ class TestApiKeyDenylistIntegrity:
         from backend.app.core.auth import _APIKEY_DENIED_PERMISSIONS
         from backend.app.core.permissions import Permission
 
-        # NOTE: under the GHSA-r2qv-8222-hqg3 allowlist model, INVENTORY_CREATE
-        # and INVENTORY_UPDATE are administrative (not in the allowlist) and
-        # therefore denied for API keys regardless of denylist membership.
-        # This test still guards the small denylist-redundancy set of read-y
-        # permissions that the SpoolBuddy kiosk + status integrations rely on.
         expected_allowed = {
             Permission.INVENTORY_READ,
             Permission.PRINTERS_READ,
@@ -237,8 +223,6 @@ class TestApiKeyScopeAllowlist:
 
     def test_allowlist_uses_only_valid_scope_flags(self):
         """Every value in the scope mapping must be a real bool field on APIKey."""
-        from backend.app.core.auth import _APIKEY_SCOPE_BY_PERMISSION
-        from backend.app.models.api_key import APIKey
 
         # can_access_cloud / can_update_energy_cost are narrow opt-in scopes;
         # the latter routes through its own ``require_energy_cost_update`` dep
@@ -456,7 +440,6 @@ class TestCheckApiKeyPermissionsMatrix:
 
         from backend.app.core.auth import _check_apikey_permissions
         from backend.app.core.permissions import Permission
-        from backend.app.models.api_key import APIKey
 
         perm = Permission[perm_name].value
         # Every scope flag the model has, so no flag can be what refuses it
@@ -657,14 +640,11 @@ class TestPipelineRoutesAcceptApiKeys:
 
     @pytest.fixture
     async def auth_on(self, db_session):
-        from backend.app.models.settings import Settings
-
         db_session.add(Settings(key="auth_enabled", value="true"))
         await db_session.commit()
 
     async def _key(self, db_session, **flags):
         from backend.app.core.auth import generate_api_key
-        from backend.app.models.api_key import APIKey
 
         full_key, key_hash, key_prefix = generate_api_key()
         db_session.add(
@@ -679,7 +659,6 @@ class TestPipelineRoutesAcceptApiKeys:
         await db_session.commit()
         return full_key
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_read_key_can_list_pipelines(self, async_client: AsyncClient, db_session, auth_on):
         key = await self._key(db_session, can_read_status=True)
@@ -688,7 +667,6 @@ class TestPipelineRoutesAcceptApiKeys:
 
         assert resp.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_read_key_can_list_runs(self, async_client: AsyncClient, db_session, auth_on):
         key = await self._key(db_session, can_read_status=True)
@@ -697,7 +675,6 @@ class TestPipelineRoutesAcceptApiKeys:
 
         assert resp.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_read_key_cannot_author_a_pipeline(self, async_client: AsyncClient, db_session, auth_on):
         """PIPELINES_WRITE stays admin-only — reading pipelines must not imply
@@ -713,7 +690,6 @@ class TestPipelineRoutesAcceptApiKeys:
         assert resp.status_code == 403
         assert "administrative operations" in resp.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_queue_only_key_cannot_run_a_pipeline(self, async_client: AsyncClient, db_session, auth_on):
         key = await self._key(db_session, can_read_status=True, can_queue=True)
@@ -727,7 +703,6 @@ class TestPipelineRoutesAcceptApiKeys:
         assert resp.status_code == 403
         assert "can_manage_library" in resp.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_fully_scoped_key_gets_past_the_gate(self, async_client: AsyncClient, db_session, auth_on):
         """404 for the missing pipeline, not 403 — the permission check is

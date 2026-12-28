@@ -29,7 +29,6 @@ async def sliced_file_factory(db_session):
         f = LibraryFile(**defaults)
         db_session.add(f)
         await db_session.commit()
-        await db_session.refresh(f)
         return f
 
     return _create
@@ -43,7 +42,6 @@ async def _create_group(client: AsyncClient, *file_ids: int, name: str | None = 
 
 
 class TestCreateVariantGroup:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_members_carry_the_files_clears_plate_flag(self, async_client, sliced_file_factory):
         """#3576: the print dialog prefills each alternative's toggle from it."""
@@ -56,7 +54,6 @@ class TestCreateVariantGroup:
         looked_up = (await async_client.get(f"/api/v1/library/variant-groups/by-file/{p1s.id}")).json()
         assert [m["clears_plate"] for m in looked_up["members"]] == [True, False]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_groups_two_slices_in_priority_order(self, async_client, sliced_file_factory):
         h2s = await sliced_file_factory("H2S")
@@ -69,7 +66,6 @@ class TestCreateVariantGroup:
         assert [m["target_model"] for m in body["members"]] == ["H2S", "H2C"]
         assert [m["position"] for m in body["members"]] == [0, 1]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_model_is_read_from_the_file_not_the_caller(self, async_client, sliced_file_factory):
         """The group never carries its own model data, so it cannot disagree with
@@ -80,7 +76,6 @@ class TestCreateVariantGroup:
         body = (await _create_group(async_client, a.id, b.id)).json()
         assert [m["target_model"] for m in body["members"]] == ["H2S", "H2C"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_two_slices_for_the_same_printer_are_rejected(self, async_client, sliced_file_factory):
         """Not alternatives — the resolver would have no basis to prefer one, and
@@ -92,7 +87,6 @@ class TestCreateVariantGroup:
         assert r.status_code == 400
         assert "different printers" in r.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_normalization_catches_the_same_printer_spelled_differently(self, async_client, sliced_file_factory):
         a = await sliced_file_factory("H2S")
@@ -101,7 +95,6 @@ class TestCreateVariantGroup:
         r = await _create_group(async_client, a.id, b.id)
         assert r.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unsliced_file_cannot_be_a_variant(self, async_client, sliced_file_factory):
         """A source .3mf has no G-code — it can never be dispatched to anything."""
@@ -112,7 +105,6 @@ class TestCreateVariantGroup:
         assert r.status_code == 400
         assert "not a sliced file" in r.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_file_without_a_model_must_name_one(self, async_client, sliced_file_factory):
         """Legacy 3MFs declare no model. Rather than guess, make the user say."""
@@ -135,7 +127,6 @@ class TestCreateVariantGroup:
         assert r.status_code == 201
         assert [m["target_model"] for m in r.json()["members"]] == ["H2S", "H2C"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_file_belongs_to_one_group_only(self, async_client, sliced_file_factory):
         a = await sliced_file_factory("H2S")
@@ -147,7 +138,6 @@ class TestCreateVariantGroup:
         assert r.status_code == 409
         assert "already belongs" in r.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_single_member_is_rejected_by_the_schema(self, async_client, sliced_file_factory):
         only = await sliced_file_factory("H2S")
@@ -156,7 +146,6 @@ class TestCreateVariantGroup:
 
 
 class TestVariantGroupMembership:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_version_to_an_existing_group(self, async_client, sliced_file_factory):
         """The common real case: the H2S version was queued last week, the H2C
@@ -170,7 +159,6 @@ class TestVariantGroupMembership:
         assert r.status_code == 200
         assert [m["target_model"] for m in r.json()["members"]] == ["H2S", "H2C", "H2D"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_added_member_cannot_duplicate_a_model(self, async_client, sliced_file_factory):
         a = await sliced_file_factory("H2S")
@@ -181,7 +169,6 @@ class TestVariantGroupMembership:
         r = await async_client.post(f"/api/v1/library/variant-groups/{gid}/members", json={"library_file_id": dupe.id})
         assert r.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_removing_down_to_one_dissolves_the_group(self, async_client, sliced_file_factory):
         """A leftover one-member group would look like a choice and behave like an
@@ -193,10 +180,8 @@ class TestVariantGroupMembership:
         r = await async_client.delete(f"/api/v1/library/variant-groups/{gid}/members/{b.id}")
         assert r.status_code == 204
         assert (await async_client.get(f"/api/v1/library/variant-groups/{gid}")).status_code == 404
-        # ...and the survivor is still a perfectly good file.
         assert (await async_client.get(f"/api/v1/library/variant-groups/by-file/{a.id}")).status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_removing_from_a_three_member_group_keeps_it(self, async_client, sliced_file_factory):
         a = await sliced_file_factory("H2S")
@@ -208,7 +193,6 @@ class TestVariantGroupMembership:
         body = (await async_client.get(f"/api/v1/library/variant-groups/{gid}")).json()
         assert [m["library_file_id"] for m in body["members"]] == [a.id, b.id]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleting_a_group_keeps_the_files(self, async_client, sliced_file_factory):
         a = await sliced_file_factory("H2S")
@@ -221,7 +205,6 @@ class TestVariantGroupMembership:
 
 
 class TestVariantGroupOrdering:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reorder_changes_priority(self, async_client, sliced_file_factory):
         """Order is the user saying which printer they would rather have when both
@@ -234,7 +217,6 @@ class TestVariantGroupOrdering:
         assert r.status_code == 200
         assert [m["target_model"] for m in r.json()["members"]] == ["H2C", "H2S"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_partial_reorder_is_rejected(self, async_client, sliced_file_factory):
         """Listing a subset would leave the rest in an order nobody chose."""
@@ -245,7 +227,6 @@ class TestVariantGroupOrdering:
         r = await async_client.patch(f"/api/v1/library/variant-groups/{gid}", json={"member_file_ids": [a.id]})
         assert r.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_lookup_by_file(self, async_client, sliced_file_factory):
         """Both consumers start from a file: the print modal knows what was

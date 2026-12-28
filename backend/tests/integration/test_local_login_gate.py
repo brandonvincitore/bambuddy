@@ -48,7 +48,6 @@ class TestLocalLoginGate:
     """The `local_login_enabled` setting blocks /auth/login + /auth/forgot-password
     when the env-var recovery bypass is not in play."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_login_default_allows_local_credentials(self, async_client: AsyncClient, db_session: AsyncSession):
         """Default install (setting absent) keeps the pre-#1589 behaviour."""
@@ -59,7 +58,6 @@ class TestLocalLoginGate:
         )
         assert response.status_code == 200, response.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_login_rejected_when_local_disabled(
         self, async_client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
@@ -79,7 +77,6 @@ class TestLocalLoginGate:
         # login is disabled (would help credential stuffing prioritise).
         assert "Incorrect username or password" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_env_var_bypasses_local_disabled_gate(
         self, async_client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
@@ -96,7 +93,6 @@ class TestLocalLoginGate:
         )
         assert response.status_code == 200, response.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unrecognized_env_value_does_not_500_the_login_path(
         self, async_client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
@@ -125,7 +121,6 @@ class TestLocalLoginGate:
 
         assert "BAMBUDDY_LOCAL_LOGIN" in _INTENTIONAL_UNSETTINGS
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_forgot_password_rejected_when_local_disabled(
         self, async_client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
@@ -165,7 +160,6 @@ class TestLdapLoginNotAffectedByGate:
         }.items():
             await _set_setting(db, key, value)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ldap_login_succeeds_when_local_disabled(
         self, async_client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
@@ -202,7 +196,6 @@ class TestAdvancedAuthStatusSurfacesGate:
     """The /auth/advanced-auth/status endpoint feeds the LoginPage's render
     decisions in a single query — it must surface both new #1589 fields."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_includes_local_login_and_autologin(
         self, async_client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
@@ -211,13 +204,9 @@ class TestAdvancedAuthStatusSurfacesGate:
         response = await async_client.get("/api/v1/auth/advanced-auth/status")
         assert response.status_code == 200
         result = response.json()
-        assert "local_login_enabled" in result
-        assert "autologin_provider_id" in result
-        # Default install: local on, no autologin provider.
         assert result["local_login_enabled"] is True
         assert result["autologin_provider_id"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_env_var_bypass_flips_status_back_to_true(
         self, async_client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch

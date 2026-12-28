@@ -18,8 +18,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from backend.app.models.print_queue import PrintQueueItem
 from backend.app.services.print_scheduler import PrintScheduler
-from backend.tests.unit.test_scheduler_cancel_race import queue_factory  # noqa: F401 - fixture
+from backend.tests.unit.test_scheduler_cancel_race import _dispatch, queue_factory  # noqa: F401 - fixture
+from backend.tests.unit.test_scheduler_preheat import _ints, scheduler  # noqa: F401 - fixture
 
 # ---------------------------------------------------------------------------
 # The airduct mode just sent (the chamber target of 0)
@@ -86,15 +88,6 @@ class TestAirductModeJustSent:
 # ---------------------------------------------------------------------------
 # The stage on the printer, Start now, the max wait note
 # ---------------------------------------------------------------------------
-
-
-def _ints(**values):
-    return AsyncMock(side_effect=lambda _db, key, default: values.get(key, default))
-
-
-@pytest.fixture
-def scheduler():
-    return PrintScheduler()
 
 
 @pytest.fixture
@@ -324,9 +317,6 @@ def _preheat_left_a_note(item_id: int):
 
 class TestNoteKeptWhenSent:
     async def test_written_with_the_move_to_printing(self, queue_factory):
-        from backend.app.models.print_queue import PrintQueueItem
-        from backend.tests.unit.test_scheduler_cancel_race import _dispatch
-
         ctx = await queue_factory()
         with _preheat_left_a_note(ctx.queue_item_id):
             await _dispatch(ctx)
@@ -336,9 +326,6 @@ class TestNoteKeptWhenSent:
         assert (item.status, item.preheat_note) == ("printing", NOTE)
 
     async def test_a_send_without_one_clears_an_earlier_attempts(self, queue_factory):
-        from backend.app.models.print_queue import PrintQueueItem
-        from backend.tests.unit.test_scheduler_cancel_race import _dispatch
-
         ctx = await queue_factory()
         async with ctx.session_maker() as db:
             (await db.get(PrintQueueItem, ctx.queue_item_id)).preheat_note = NOTE
@@ -352,9 +339,6 @@ class TestNoteKeptWhenSent:
 
     async def test_not_on_a_job_whose_upload_failed(self, queue_factory):
         """Cancelled during the soak or refused at the upload: never sent."""
-        from backend.app.models.print_queue import PrintQueueItem
-        from backend.tests.unit.test_scheduler_cancel_race import _dispatch
-
         ctx = await queue_factory()
         with _preheat_left_a_note(ctx.queue_item_id):
             await _dispatch(ctx, upload_side_effect=OSError("refused"))

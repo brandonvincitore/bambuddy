@@ -52,7 +52,6 @@ async def _connect(client: AsyncClient, fake: FakeManyfold, headers: dict | None
 
 
 class TestConnection:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_store_read_and_disconnect_without_ever_returning_the_secret(self, async_client, manyfold):
         empty = (await async_client.get(f"{API}/config")).json()
@@ -75,7 +74,6 @@ class TestConnection:
         assert (await async_client.get(f"{API}/config")).json()["configured"] is False
         assert (await async_client.get(f"{API}/status")).json() == {"configured": False, "url": ""}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_empty_secret_keeps_the_stored_one(self, async_client, manyfold, db_session):
         await _connect(async_client, manyfold)
@@ -84,14 +82,12 @@ class TestConnection:
         row = (await db_session.execute(select(Settings).where(Settings.key == "manyfold_client_secret"))).scalar_one()
         assert row.value == SECRET
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_first_save_needs_a_secret(self, async_client, manyfold):
         resp = await async_client.put(f"{API}/config", json={"url": BASE, "client_id": "app-id"})
         assert resp.status_code == 400
         assert resp.json()["detail"]["code"] == "manyfold_secret_required"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("url", ["docker:3214", "http://169.254.169.254/"])
     async def test_bad_url(self, async_client, manyfold, url):
@@ -101,7 +97,6 @@ class TestConnection:
             assert resp.json()["detail"]["code"] == "manyfold_bad_url"
         assert manyfold.requests == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_test_counts_models_and_stores_nothing(self, async_client, manyfold):
         resp = await async_client.post(
@@ -111,7 +106,6 @@ class TestConnection:
         assert resp.json() == {"model_count": 2}
         assert (await async_client.get(f"{API}/config")).json()["configured"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_refused_secret_is_not_answered_with_401(self, async_client, manyfold):
         # A 401 would read as "your Bambuddy session ended" to the frontend.
@@ -121,7 +115,6 @@ class TestConnection:
         assert resp.status_code == 502
         assert resp.json()["detail"]["code"] == "manyfold_credentials"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_test_with_an_empty_secret_uses_the_stored_one(self, async_client, manyfold):
         await _connect(async_client, manyfold)
@@ -130,14 +123,12 @@ class TestConnection:
 
 
 class TestBrowsing:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_not_configured_is_409(self, async_client, manyfold):
         resp = await async_client.get(f"{API}/models")
         assert resp.status_code == 409
         assert resp.json()["detail"]["code"] == "manyfold_not_configured"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_search_and_details(self, async_client, manyfold):
         await _connect(async_client, manyfold)
@@ -159,14 +150,12 @@ class TestBrowsing:
         }
         assert all(f["library_file"] is None for f in model["files"])
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_missing_model_and_malformed_id(self, async_client, manyfold):
         await _connect(async_client, manyfold)
         assert (await async_client.get(f"{API}/models/gone99")).status_code == 404
         assert (await async_client.get(f"{API}/models/a.b")).status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_preview(self, async_client, manyfold):
         await _connect(async_client, manyfold)
@@ -178,7 +167,6 @@ class TestBrowsing:
 
 
 class TestImport:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_makerworld_import_route_does_not_serve_manyfold(self, async_client, manyfold):
         # Manyfold's own route checks file types and names; the pasted-URL route must not bypass that.
@@ -189,7 +177,6 @@ class TestImport:
         assert resp.status_code == 400
         assert manyfold.requests == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_underscore_in_an_id_matches_only_itself(self, async_client, manyfold):
         # "_" is LIKE's single-character wildcard: model a_c must not see abc's import.
@@ -202,7 +189,6 @@ class TestImport:
         mine = (await async_client.get(f"{API}/models/abc")).json()
         assert mine["files"][0]["library_file"] is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_import_lands_in_the_manyfold_folder_once(self, async_client, manyfold, db_session):
         await _connect(async_client, manyfold)
@@ -230,7 +216,6 @@ class TestImport:
             "folder_id": first["folder_id"],
         }
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_deleted_import_can_be_imported_again(self, async_client, manyfold):
         await _connect(async_client, manyfold)
@@ -243,25 +228,21 @@ class TestImport:
         assert again["was_existing"] is False
         assert again["library_file_id"] != first["library_file_id"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_only_printable_files(self, async_client, manyfold, db_session):
         await _connect(async_client, manyfold)
         resp = await async_client.post(f"{API}/import", json={"model_id": "cube01", "file_id": "f4"})
         assert resp.status_code == 400
         assert resp.json()["detail"]["code"] == "manyfold_not_importable"
-        # Refused before anything was created.
         folders = (await db_session.execute(select(LibraryFolder).where(LibraryFolder.name == "Manyfold"))).all()
         assert folders == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_3mf_that_is_not_a_zip_is_refused(self, async_client, manyfold):
         await _connect(async_client, manyfold)
         resp = await async_client.post(f"{API}/import", json={"model_id": "cube01", "file_id": "f5"})
         assert resp.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_names_the_printer_cannot_store_are_cleaned(self, async_client, manyfold):
         await _connect(async_client, manyfold)
@@ -269,7 +250,6 @@ class TestImport:
         assert resp.status_code == 200, resp.text
         assert resp.json()["filename"] == "bad_name_.stl"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_into_a_chosen_folder(self, async_client, manyfold):
         await _connect(async_client, manyfold)
@@ -309,7 +289,6 @@ async def _user(client: AsyncClient, admin: dict, username: str, permissions: li
 
 
 class TestPermissions:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_view_only_can_browse_but_not_import_or_configure(self, async_client, manyfold):
         admin = await _admin(async_client)
@@ -326,7 +305,6 @@ class TestPermissions:
         assert (await async_client.delete(f"{API}/config", headers=viewer)).status_code == 403
         assert SECRET not in (await async_client.get(f"{API}/config", headers=viewer)).text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_makerworld_access_alone_does_not_open_manyfold(self, async_client, manyfold):
         admin = await _admin(async_client)
@@ -335,7 +313,6 @@ class TestPermissions:
         assert (await async_client.get(f"{API}/models", headers=mw)).status_code == 403
         assert (await async_client.get(f"{API}/status", headers=mw)).status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_another_users_import_is_not_theirs(self, async_client, manyfold):
         """A user who sees only their own files neither sees a colleague's import
@@ -356,7 +333,6 @@ class TestPermissions:
         assert mine["was_existing"] is False and mine["library_file_id"] != theirs["library_file_id"]
         assert {f["id"]: f["library_file"] for f in seen_after["files"]}["f1"]["id"] == mine["library_file_id"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_anonymous_preview_is_refused(self, async_client, manyfold):
         admin = await _admin(async_client)
@@ -365,7 +341,6 @@ class TestPermissions:
 
 
 class TestPermissionBackfill:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_groups_get_what_they_have_on_makerworld_once(self, async_client):
         async with _database_module.async_session() as session:

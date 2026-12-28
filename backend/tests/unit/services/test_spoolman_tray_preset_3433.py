@@ -52,7 +52,6 @@ async def _create(client, tray):
 
 
 class TestAutoCreate:
-    @pytest.mark.asyncio
     async def test_a_bambu_tray_s_preset_is_stored_with_its_name(self, client):
         create, fill = await _create(client, _tray())
         extra = create.call_args.kwargs["extra"]
@@ -61,14 +60,12 @@ class TestAutoCreate:
         # The tag's preset is the spool's, so a profile default's is not applied.
         assert fill.call_args.kwargs["include_slicer"] is False
 
-    @pytest.mark.asyncio
     async def test_an_unlisted_preset_is_named_by_the_sub_brand(self, client):
         create, _ = await _create(client, _tray(preset="GFZ77", sub_brands="PLA Something"))
         extra = create.call_args.kwargs["extra"]
         assert extra["bambu_slicer_filament"] == json.dumps("GFZ77")
         assert extra["bambu_slicer_filament_name"] == json.dumps("PLA Something")
 
-    @pytest.mark.asyncio
     async def test_a_third_party_tag_gets_no_preset(self, client):
         create, fill = await _create(client, _tray(preset="", uuid="0" * 32, tag="0A1B2C3D4E5F6071"))
         extra = create.call_args.kwargs["extra"]
@@ -88,7 +85,6 @@ class TestExistingSpool:
             result = await client.sync_ams_tray(_tray(), "X2D", None)
         return merge, update, result
 
-    @pytest.mark.asyncio
     async def test_a_spool_without_a_preset_gets_the_tray_s_once(self, client):
         merge, _, _ = await self._sync(client, {"id": 6, "extra": {"tag": json.dumps(UUID)}})
         merge.assert_awaited_once_with(
@@ -96,17 +92,14 @@ class TestExistingSpool:
             {"bambu_slicer_filament": json.dumps("GFA00"), "bambu_slicer_filament_name": json.dumps("Bambu PLA Basic")},
         )
 
-    @pytest.mark.asyncio
     async def test_an_empty_preset_counts_as_none(self, client):
         merge, _, _ = await self._sync(client, {"id": 6, "extra": {"bambu_slicer_filament": json.dumps("")}})
         merge.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_a_preset_set_by_hand_stays(self, client):
         merge, _, _ = await self._sync(client, {"id": 6, "extra": {"bambu_slicer_filament": json.dumps("GFA01")}})
         merge.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_spoolman_refusing_the_write_does_not_stop_the_sync(self, client):
         merge = AsyncMock(side_effect=SpoolmanUnavailableError("down"))
         _, update, result = await self._sync(client, {"id": 6, "extra": {}}, merge=merge)

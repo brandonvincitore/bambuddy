@@ -126,10 +126,7 @@ export function pickConnectedPrinterPreset(
 
 /** A profile name without its "# " clone prefix and "@printer" suffix, case-folded. */
 export function presetBaseName(name: string): string {
-  let s = name.replace(/^#\s*/, '');
-  const at = s.lastIndexOf('@');
-  if (at > 0) s = s.slice(0, at);
-  return s.replace(/\s+/g, ' ').trim().toLowerCase();
+  return presetDisplayName(name).toLowerCase();
 }
 
 /** The same, keeping the case, for display. */
@@ -227,15 +224,15 @@ export function matchSlotPreset(
   const saved = savedPresetFor(tray);
   const fits = (p: UnifiedPreset) => presetCompatibility(p, 'filament', selectedPrinterName, compatIndex);
 
-  if (saved) {
-    const ref = savedRef(saved, data);
-    const preset = ref ? data[ref.source].filament.find((p) => p.id === ref.id) : undefined;
+  const ref = saved ? savedRef(saved, data) : null;
+  if (ref) {
+    const preset = data[ref.source].filament.find((p) => p.id === ref.id);
     // The user picked this profile for the slot, so its material isn't
     // second-guessed — only whether it is for the selected printer.
-    if (ref && preset && fits(preset) !== 'mismatch') return { ref, preset };
+    if (preset && fits(preset) !== 'mismatch') return { ref, preset };
   }
 
-  const savedSource = saved ? savedRef(saved, data)?.source : undefined;
+  const savedSource = ref?.source;
   for (const name of nameCandidates(tray, saved)) {
     const entries = index.get(presetBaseName(name)) ?? [];
     // The tier the saved profile came from goes first, then the usual order.

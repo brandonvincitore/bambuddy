@@ -74,11 +74,6 @@ def _read_settings(zip_bytes: bytes) -> dict:
         return json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
 
 
-def _zip_namelist(zip_bytes: bytes) -> list[str]:
-    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
-        return zf.namelist()
-
-
 class TestRemovesSentinelValues:
     @pytest.mark.parametrize(("key", "sentinel"), sorted(PROJECT_SETTINGS_SENTINELS.items()))
     def test_removes_each_allowlisted_key_at_its_own_sentinel(self, key, sentinel):
@@ -110,13 +105,6 @@ class TestRemovesSentinelValues:
 
 
 class TestPreservesUnaffectedValues:
-    def test_preserves_allowlisted_key_with_legitimate_non_sentinel_value(self):
-        # A user who deliberately configured raft_first_layer_expansion=0 must
-        # see that 0 forwarded to the slicer — only literal "-1" gets stripped.
-        original = _make_3mf(settings={"raft_first_layer_expansion": "0"})
-        sanitised = sanitize_project_settings_sentinels(original)
-        assert _read_settings(sanitised)["raft_first_layer_expansion"] == "0"
-
     def test_does_not_touch_non_allowlisted_keys_with_minus_one(self):
         # Non-allowlisted keys are left alone even when they hold "-1".
         # Some Bambu fields legitimately allow negative values (z_offset,
@@ -131,7 +119,7 @@ class TestPreservesUnaffectedValues:
     def test_returns_original_bytes_when_no_sentinel_present(self):
         # If nothing needs sanitising, return the input identity-equal so
         # the caller's downstream comparisons / hashes don't churn.
-        original = _make_3mf(settings={"layer_height": "0.2", "z_offset": "0"})
+        original = _make_3mf(settings={"layer_height": "0.2", "z_offset": "0", "raft_first_layer_expansion": "0"})
         sanitised = sanitize_project_settings_sentinels(original)
         assert sanitised is original
 
@@ -161,23 +149,13 @@ class TestZipPreservation:
         sanitised = sanitize_project_settings_sentinels(original)
         assert sanitised is not original
 
-        names = _zip_namelist(sanitised)
-        # Every entry from the original zip must survive — the previous
-        # full-strip experiment broke StaticPrintConfig by dropping these,
-        # so the new sanitiser leaves them alone (#1201).
-        for required in (
-            "3D/3dmodel.model",
-            "Metadata/project_settings.config",
-            "Metadata/model_settings.config",
-            "Metadata/slice_info.config",
-            "Metadata/_rels/model_settings.rels",
-        ):
-            assert required in names, f"{required} must be preserved in the rebuilt zip"
-
-        # Content of unrelated entries is byte-identical.
-        with zipfile.ZipFile(io.BytesIO(sanitised), "r") as zf:
-            assert zf.read("Metadata/model_settings.config").decode() == "<config><object id='1'/></config>"
-            assert zf.read("3D/3dmodel.model").decode() == "<model><resources/></model>"
+        # The rebuilt file must retain every other entry byte for byte (#1201).
+        with zipfile.ZipFile(io.BytesIO(original)) as before, zipfile.ZipFile(io.BytesIO(sanitised)) as after:
+            settings_entry = "Metadata/project_settings.config"
+            assert settings_entry in after.namelist()
+            assert {name: after.read(name) for name in after.namelist() if name != settings_entry} == {
+                name: before.read(name) for name in before.namelist() if name != settings_entry
+            }
 
 
 class TestDefensiveFallbacks:

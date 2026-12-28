@@ -17,6 +17,42 @@ from backend.app.services.obico_smoothing import WARMUP_FRAMES
 FAKE_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
 
 
+def _settings(**overrides):
+    base = {
+        "enabled": True,
+        "ml_url": "http://obico:3333",
+        "ml_token": "",
+        "sensitivity": "medium",
+        "action": "notify",
+        "poll_interval": 10,
+        "enabled_printers": None,
+        "snapshot_base_url": "http://bambuddy:8000",
+    }
+    base.update(overrides)
+    return base
+
+
+def _http_client(**get_options):
+    client = MagicMock()
+    client.get = AsyncMock(**get_options)
+    client.__aenter__.return_value = client
+    return client
+
+
+def _camera_session(model):
+    printer = MagicMock(
+        external_camera_enabled=False,
+        external_camera_url=None,
+        ip_address="192.168.1.10",
+        access_code="12345678",
+        model=model,
+    )
+    session = MagicMock(get=AsyncMock(return_value=printer))
+    context = MagicMock()
+    context.__aenter__.return_value = session
+    return context
+
+
 class TestSettingsSchemaValidators:
     """Guard rails on the new obico_* AppSettings fields."""
 
@@ -92,23 +128,20 @@ class TestGetStatus:
 
 
 class TestTestConnection:
-    @pytest.mark.asyncio
-    async def test_empty_url_via_route(self):
-        """Service does not special-case empty URL — the route does."""
+    async def test_unreachable_service_returns_a_connection_error(self):
         svc = ObicoDetectionService()
-        # This will fail DNS/connect, but should return ok=False
-        result = await svc.test_connection("http://nonexistent-obico-host-xyz.invalid:3333")
-        assert result["ok"] is False
-        assert result["error"] is not None
+        client = _http_client(side_effect=RuntimeError("connection refused"))
 
-    @pytest.mark.asyncio
+        with patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=client):
+            result = await svc.test_connection("http://obico:3333")
+
+        assert result["ok"] is False
+        assert result["error"] == "connection refused"
+
     async def test_healthy_response_is_ok(self):
         svc = ObicoDetectionService()
         mock_response = MagicMock(status_code=200, text="ok")
-        mock_client = MagicMock()
-        mock_client.get = AsyncMock(return_value=mock_response)
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client = _http_client(return_value=mock_response)
 
         with patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client):
             result = await svc.test_connection("http://obico:3333")
@@ -117,14 +150,10 @@ class TestTestConnection:
         assert result["body"] == "ok"
         assert result["error"] is None
 
-    @pytest.mark.asyncio
     async def test_non_ok_body_is_not_ok(self):
         svc = ObicoDetectionService()
         mock_response = MagicMock(status_code=200, text="something else")
-        mock_client = MagicMock()
-        mock_client.get = AsyncMock(return_value=mock_response)
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client = _http_client(return_value=mock_response)
 
         with patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client):
             result = await svc.test_connection("http://obico:3333/")
@@ -151,116 +180,56 @@ class TestMlApiToken:
         assert AppSettingsUpdate(obico_ml_token="").obico_ml_token == ""
         assert AppSettingsUpdate().obico_ml_token is None
 
-    @staticmethod
-    def _settings(**overrides):
-        base = {
-            "enabled": True,
-            "ml_url": "http://obico:3333",
-            "ml_token": "",
-            "sensitivity": "medium",
-            "action": "notify",
-            "poll_interval": 10,
-            "enabled_printers": None,
-            "snapshot_base_url": "http://bambuddy:8000",
-        }
-        base.update(overrides)
-        return base
-
-    @staticmethod
-    def _client(response):
-        mock_client = MagicMock()
-        mock_client.get = AsyncMock(return_value=response)
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
-        return mock_client
-
-    @pytest.mark.asyncio
-    async def test_detection_call_carries_the_bearer_header(self):
+    @pytest.mark.parametrize(
+        ("token", "headers"),
+        [("s3cret", {"Authorization": "Bearer s3cret"}), ("", {})],
+        ids=["configured", "unconfigured"],
+    )
+    async def test_detection_call_headers(self, token, headers):
         svc = ObicoDetectionService()
         response = MagicMock(status_code=200)
         response.json.return_value = {"detections": []}
-        response.raise_for_status = MagicMock()
-        mock_client = self._client(response)
+        mock_client = _http_client(return_value=response)
         status = MagicMock(state="RUNNING", task_name="job", subtask_name="")
 
         with (
             patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client),
             patch.object(svc, "_capture_frame", new=AsyncMock(return_value=FAKE_JPEG)),
         ):
-            await svc._check_printer(1, status, self._settings(ml_token="s3cret"))
+            await svc._check_printer(1, status, _settings(ml_token=token))
 
-        assert mock_client.get.await_args.kwargs["headers"] == {"Authorization": "Bearer s3cret"}
+        mock_client.get.assert_awaited_once()
+        assert mock_client.get.await_args.kwargs["headers"] == headers
 
-    @pytest.mark.asyncio
-    async def test_detection_call_sends_no_header_without_a_token(self):
-        svc = ObicoDetectionService()
-        response = MagicMock(status_code=200)
-        response.json.return_value = {"detections": []}
-        response.raise_for_status = MagicMock()
-        mock_client = self._client(response)
-        status = MagicMock(state="RUNNING", task_name="job", subtask_name="")
-
-        with (
-            patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client),
-            patch.object(svc, "_capture_frame", new=AsyncMock(return_value=FAKE_JPEG)),
-        ):
-            await svc._check_printer(1, status, self._settings())
-
-        assert mock_client.get.await_args.kwargs["headers"] == {}
-
-    @pytest.mark.asyncio
     async def test_401_reports_the_token_rather_than_a_bare_http_error(self):
         svc = ObicoDetectionService()
         response = MagicMock(status_code=401)
         # raise_for_status would also raise here; the status check must come first
         # so the user gets an actionable message instead of "401 Unauthorized".
         response.raise_for_status = MagicMock(side_effect=AssertionError("must not reach raise_for_status"))
-        mock_client = self._client(response)
+        mock_client = _http_client(return_value=response)
         status = MagicMock(state="RUNNING", task_name="job", subtask_name="")
 
         with (
             patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client),
             patch.object(svc, "_capture_frame", new=AsyncMock(return_value=FAKE_JPEG)),
         ):
-            await svc._check_printer(1, status, self._settings(ml_token="wrong"))
+            await svc._check_printer(1, status, _settings(ml_token="sup3rs3cret"))
 
         assert "401" in svc._last_error
         assert "ML_API_TOKEN" in svc._last_error
+        assert "sup3rs3cret" not in svc._last_error
+        response.raise_for_status.assert_not_called()
         # A rejected call must not be scored as a clean frame.
         assert 1 not in svc._states or svc._states[1].frame_count == 0
-
-    @pytest.mark.asyncio
-    async def test_401_message_does_not_leak_the_token(self):
-        svc = ObicoDetectionService()
-        response = MagicMock(status_code=401)
-        response.raise_for_status = MagicMock()
-        mock_client = self._client(response)
-        status = MagicMock(state="RUNNING", task_name="job", subtask_name="")
-
-        with (
-            patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client),
-            patch.object(svc, "_capture_frame", new=AsyncMock(return_value=FAKE_JPEG)),
-        ):
-            await svc._check_printer(1, status, self._settings(ml_token="sup3rs3cret"))
-
-        assert "sup3rs3cret" not in svc._last_error
 
 
 class TestTestConnectionTokenProbe:
     """/hc/ is ungated, so health alone cannot validate the token (#2733)."""
 
-    @staticmethod
-    def _client(responses):
-        mock_client = MagicMock()
-        mock_client.get = AsyncMock(side_effect=responses)
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
-        return mock_client
-
-    @pytest.mark.asyncio
     async def test_healthy_but_rejected_token_is_not_ok(self):
         svc = ObicoDetectionService()
-        mock_client = self._client([MagicMock(status_code=200, text="ok"), MagicMock(status_code=401)])
+        mock_client = _http_client(side_effect=[MagicMock(status_code=200, text="ok"), MagicMock(status_code=401)])
 
         with patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client):
             result = await svc.test_connection("http://obico:3333", "wrong")
@@ -270,12 +239,11 @@ class TestTestConnectionTokenProbe:
         assert result["status_code"] == 401
         assert "ML_API_TOKEN" in result["error"]
 
-    @pytest.mark.asyncio
     async def test_accepted_token_is_ok(self):
         svc = ObicoDetectionService()
         # 422 = "Invalid request params": auth passed, then the handler rejected
         # the img-less probe. That is the success signal.
-        mock_client = self._client([MagicMock(status_code=200, text="ok"), MagicMock(status_code=422)])
+        mock_client = _http_client(side_effect=[MagicMock(status_code=200, text="ok"), MagicMock(status_code=422)])
 
         with patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client):
             result = await svc.test_connection("http://obico:3333", "right")
@@ -284,10 +252,9 @@ class TestTestConnectionTokenProbe:
         assert result["auth_ok"] is True
         assert result["error"] is None
 
-    @pytest.mark.asyncio
     async def test_probe_failure_leaves_the_token_unknown_but_keeps_the_test_ok(self):
         svc = ObicoDetectionService()
-        mock_client = self._client([MagicMock(status_code=200, text="ok"), RuntimeError("read timeout")])
+        mock_client = _http_client(side_effect=[MagicMock(status_code=200, text="ok"), RuntimeError("read timeout")])
 
         with patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client):
             result = await svc.test_connection("http://obico:3333", "maybe")
@@ -295,10 +262,9 @@ class TestTestConnectionTokenProbe:
         assert result["ok"] is True
         assert result["auth_ok"] is None
 
-    @pytest.mark.asyncio
     async def test_unhealthy_server_is_not_probed(self):
         svc = ObicoDetectionService()
-        mock_client = self._client([MagicMock(status_code=200, text="error")])
+        mock_client = _http_client(side_effect=[MagicMock(status_code=200, text="error")])
 
         with patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client):
             result = await svc.test_connection("http://obico:3333", "any")
@@ -307,10 +273,9 @@ class TestTestConnectionTokenProbe:
         assert result["auth_ok"] is None
         assert mock_client.get.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_both_requests_carry_the_header(self):
         svc = ObicoDetectionService()
-        mock_client = self._client([MagicMock(status_code=200, text="ok"), MagicMock(status_code=422)])
+        mock_client = _http_client(side_effect=[MagicMock(status_code=200, text="ok"), MagicMock(status_code=422)])
 
         with patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client):
             await svc.test_connection("http://obico:3333", "s3cret")
@@ -322,7 +287,6 @@ class TestTestConnectionTokenProbe:
         for call in mock_client.get.await_args_list:
             assert call.kwargs["headers"] == {"Authorization": "Bearer s3cret"}
 
-    @pytest.mark.asyncio
     async def test_url_policy_still_applies_before_any_request(self):
         svc = ObicoDetectionService()
         result = await svc.test_connection("http://169.254.169.254/latest/meta-data/", "s3cret")
@@ -334,7 +298,6 @@ class TestTestConnectionTokenProbe:
 class TestPollOneStateLifecycle:
     """Confirms per-printer state is reset when a new print starts."""
 
-    @pytest.mark.asyncio
     async def test_new_task_name_resets_state(self):
         svc = ObicoDetectionService()
         # Seed a state that has been running for a while
@@ -347,24 +310,13 @@ class TestPollOneStateLifecycle:
         svc._state_keys[1] = "old_task"
         svc._action_fired[1] = True
 
-        settings = {
-            "enabled": True,
-            "ml_url": "http://obico:3333",
-            "sensitivity": "medium",
-            "action": "notify",
-            "poll_interval": 10,
-            "enabled_printers": None,
-            "snapshot_base_url": "http://bambuddy:8000",
-        }
+        settings = _settings()
         status = MagicMock(state="RUNNING", task_name="new_task", subtask_name="")
 
         mock_response = MagicMock()
         mock_response.json.return_value = {"detections": []}
         mock_response.raise_for_status = MagicMock()
-        mock_client = MagicMock()
-        mock_client.get = AsyncMock(return_value=mock_response)
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client = _http_client(return_value=mock_response)
 
         with (
             patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client),
@@ -377,24 +329,12 @@ class TestPollOneStateLifecycle:
         assert svc._state_keys[1] == "new_task"
         assert svc._action_fired[1] is False
 
-    @pytest.mark.asyncio
     async def test_ml_api_error_does_not_crash(self):
         svc = ObicoDetectionService()
-        settings = {
-            "enabled": True,
-            "ml_url": "http://obico:3333",
-            "sensitivity": "medium",
-            "action": "notify",
-            "poll_interval": 10,
-            "enabled_printers": None,
-            "snapshot_base_url": "http://bambuddy:8000",
-        }
+        settings = _settings()
         status = MagicMock(state="RUNNING", task_name="job", subtask_name="")
 
-        mock_client = MagicMock()
-        mock_client.get = AsyncMock(side_effect=RuntimeError("connection refused"))
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client = _http_client(side_effect=RuntimeError("connection refused"))
 
         with (
             patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client),
@@ -405,29 +345,17 @@ class TestPollOneStateLifecycle:
         assert svc._last_error is not None
         assert "connection refused" in svc._last_error
 
-    @pytest.mark.asyncio
     async def test_ml_api_empty_exception_message_falls_back_to_type(self):
         """If str(exc) is empty, log the exception class name instead of a blank suffix."""
         svc = ObicoDetectionService()
-        settings = {
-            "enabled": True,
-            "ml_url": "http://obico:3333",
-            "sensitivity": "medium",
-            "action": "notify",
-            "poll_interval": 10,
-            "enabled_printers": None,
-            "snapshot_base_url": "http://bambuddy:8000",
-        }
+        settings = _settings()
         status = MagicMock(state="RUNNING", task_name="job", subtask_name="")
 
         class _SilentError(Exception):
             def __str__(self) -> str:
                 return ""
 
-        mock_client = MagicMock()
-        mock_client.get = AsyncMock(side_effect=_SilentError())
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client = _http_client(side_effect=_SilentError())
 
         with (
             patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client),
@@ -440,19 +368,10 @@ class TestPollOneStateLifecycle:
         # The suffix is never blank
         assert not svc._last_error.rstrip().endswith(":")
 
-    @pytest.mark.asyncio
     async def test_failure_fires_action_only_once(self):
         """Once a failure has fired for a print, subsequent failures should not re-fire."""
         svc = ObicoDetectionService()
-        settings = {
-            "enabled": True,
-            "ml_url": "http://obico:3333",
-            "sensitivity": "medium",
-            "action": "notify",
-            "poll_interval": 10,
-            "enabled_printers": None,
-            "snapshot_base_url": "http://bambuddy:8000",
-        }
+        settings = _settings()
         status = MagicMock(state="RUNNING", task_name="job", subtask_name="")
 
         # Seed a clean print that then rises sharply, so the next frame is
@@ -471,10 +390,7 @@ class TestPollOneStateLifecycle:
         mock_response = MagicMock()
         mock_response.json.return_value = {"detections": [["failure", 3.0, [0, 0, 1, 1]]]}
         mock_response.raise_for_status = MagicMock()
-        mock_client = MagicMock()
-        mock_client.get = AsyncMock(return_value=mock_response)
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client = _http_client(return_value=mock_response)
 
         with (
             patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client),
@@ -495,32 +411,13 @@ class TestCaptureFrameSharesBroadcasterUpstream:
     socket. On X2D firmware 01.01.00.00 the second socket kicks the live stream.
     """
 
-    @pytest.mark.asyncio
     async def test_returns_buffered_frame_when_stream_active(self):
-        printer = MagicMock(
-            external_camera_enabled=False,
-            external_camera_url=None,
-            ip_address="192.168.1.10",
-            access_code="12345678",
-            model="N6",
-        )
-        mock_session = MagicMock()
-        mock_session.get = AsyncMock(return_value=printer)
-        mock_ctx = MagicMock()
-        mock_ctx.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_ctx.__aexit__ = AsyncMock(return_value=None)
+        mock_ctx = _camera_session("N6")
 
         svc = ObicoDetectionService()
         with (
             patch("backend.app.services.obico_detection.async_session", return_value=mock_ctx),
-            patch(
-                "backend.app.api.routes.camera.is_stream_active",
-                return_value=True,
-            ),
-            patch(
-                "backend.app.api.routes.camera.try_get_active_buffered_frame",
-                return_value=FAKE_JPEG,
-            ),
+            patch("backend.app.api.routes.camera.live_frame_for_capture", return_value=(True, FAKE_JPEG)),
             patch(
                 "backend.app.services.camera.capture_camera_frame_bytes",
                 new=AsyncMock(return_value=b"FRESH-CAPTURE-SHOULD-NOT-BE-USED"),
@@ -531,33 +428,14 @@ class TestCaptureFrameSharesBroadcasterUpstream:
         assert result == FAKE_JPEG
         mock_fresh.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_skips_poll_when_stream_active_but_buffer_empty(self):
         """#1348: viewer attached + buffer empty must NOT open a competing socket."""
-        printer = MagicMock(
-            external_camera_enabled=False,
-            external_camera_url=None,
-            ip_address="192.168.1.10",
-            access_code="12345678",
-            model="X1C",
-        )
-        mock_session = MagicMock()
-        mock_session.get = AsyncMock(return_value=printer)
-        mock_ctx = MagicMock()
-        mock_ctx.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_ctx.__aexit__ = AsyncMock(return_value=None)
+        mock_ctx = _camera_session("X1C")
 
         svc = ObicoDetectionService()
         with (
             patch("backend.app.services.obico_detection.async_session", return_value=mock_ctx),
-            patch(
-                "backend.app.api.routes.camera.is_stream_active",
-                return_value=True,
-            ),
-            patch(
-                "backend.app.api.routes.camera.try_get_active_buffered_frame",
-                return_value=None,  # Stream active, but first frame not buffered yet
-            ),
+            patch("backend.app.api.routes.camera.live_frame_for_capture", return_value=(True, None)),
             patch(
                 "backend.app.services.camera.capture_camera_frame_bytes",
                 new=AsyncMock(return_value=b"FRESH-CAPTURE-WOULD-KICK-VIEWER"),
@@ -568,20 +446,8 @@ class TestCaptureFrameSharesBroadcasterUpstream:
         assert result is None, "must skip this poll cycle, not open a competing socket"
         mock_fresh.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_falls_back_to_fresh_capture_when_no_stream(self):
-        printer = MagicMock(
-            external_camera_enabled=False,
-            external_camera_url=None,
-            ip_address="192.168.1.10",
-            access_code="12345678",
-            model="N6",
-        )
-        mock_session = MagicMock()
-        mock_session.get = AsyncMock(return_value=printer)
-        mock_ctx = MagicMock()
-        mock_ctx.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_ctx.__aexit__ = AsyncMock(return_value=None)
+        mock_ctx = _camera_session("N6")
 
         svc = ObicoDetectionService()
         with (
@@ -614,30 +480,20 @@ class TestFrameCache:
     def setup_method(self):
         _frame_cache.clear()
 
-    @pytest.mark.asyncio
-    async def test_stash_and_pop_roundtrip(self):
-        nonce = await stash_frame(FAKE_JPEG)
-        assert nonce  # non-empty URL-safe token
-        data = await pop_frame(nonce)
-        assert data == FAKE_JPEG
-
-    @pytest.mark.asyncio
     async def test_nonce_is_single_use(self):
         nonce = await stash_frame(FAKE_JPEG)
+        assert nonce
         assert await pop_frame(nonce) == FAKE_JPEG
         # Second pop returns None — caches replay protection
         assert await pop_frame(nonce) is None
 
-    @pytest.mark.asyncio
     async def test_unknown_nonce_returns_none(self):
         assert await pop_frame("not-a-real-nonce") is None
 
-    @pytest.mark.asyncio
     async def test_stash_produces_unique_nonces(self):
         nonces = {await stash_frame(FAKE_JPEG) for _ in range(10)}
         assert len(nonces) == 10
 
-    @pytest.mark.asyncio
     async def test_expired_entries_are_pruned_on_stash(self):
         """New entries trigger pruning of TTL-expired ones — prevents unbounded growth."""
         # Manually seed an entry with a stale timestamp
@@ -645,10 +501,8 @@ class TestFrameCache:
 
         _frame_cache["stale-nonce"] = (FAKE_JPEG, time_module.monotonic() - FRAME_CACHE_TTL - 1)
         await stash_frame(FAKE_JPEG)
-        # Stale entry was pruned
         assert "stale-nonce" not in _frame_cache
 
-    @pytest.mark.asyncio
     async def test_pop_rejects_expired_nonce(self):
         """Even if the entry is still in the dict, an expired TTL returns None."""
         import time as time_module
@@ -685,27 +539,15 @@ class TestCheckPrinterUsesCachedFrameUrl:
     def setup_method(self):
         _frame_cache.clear()
 
-    @pytest.mark.asyncio
     async def test_ml_api_called_with_cached_frame_url(self):
         svc = ObicoDetectionService()
-        settings = {
-            "enabled": True,
-            "ml_url": "http://obico:3333",
-            "sensitivity": "medium",
-            "action": "notify",
-            "poll_interval": 10,
-            "enabled_printers": None,
-            "snapshot_base_url": "http://bambuddy:8000",
-        }
+        settings = _settings()
         status = MagicMock(state="RUNNING", task_name="job", subtask_name="")
 
         mock_response = MagicMock()
         mock_response.json.return_value = {"detections": []}
         mock_response.raise_for_status = MagicMock()
-        mock_client = MagicMock()
-        mock_client.get = AsyncMock(return_value=mock_response)
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client = _http_client(return_value=mock_response)
 
         with (
             patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client),
@@ -724,25 +566,13 @@ class TestCheckPrinterUsesCachedFrameUrl:
         nonce = img_url.rsplit("/", 1)[-1]
         assert await pop_frame(nonce) == FAKE_JPEG
 
-    @pytest.mark.asyncio
     async def test_capture_failure_skips_ml_call(self):
         """If we can't capture a frame, don't bother the ML API."""
         svc = ObicoDetectionService()
-        settings = {
-            "enabled": True,
-            "ml_url": "http://obico:3333",
-            "sensitivity": "medium",
-            "action": "notify",
-            "poll_interval": 10,
-            "enabled_printers": None,
-            "snapshot_base_url": "http://bambuddy:8000",
-        }
+        settings = _settings()
         status = MagicMock(state="RUNNING", task_name="job", subtask_name="")
 
-        mock_client = MagicMock()
-        mock_client.get = AsyncMock()
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client = _http_client()
 
         with (
             patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client),
@@ -754,25 +584,13 @@ class TestCheckPrinterUsesCachedFrameUrl:
         assert svc._last_error is not None
         assert "Failed to capture snapshot" in svc._last_error
 
-    @pytest.mark.asyncio
     async def test_missing_snapshot_address_skips_ml_call(self):
         """Without a snapshot address, Obico can't reach our cached-frame endpoint."""
         svc = ObicoDetectionService()
-        settings = {
-            "enabled": True,
-            "ml_url": "http://obico:3333",
-            "sensitivity": "medium",
-            "action": "notify",
-            "poll_interval": 10,
-            "enabled_printers": None,
-            "snapshot_base_url": "",
-        }
+        settings = _settings(snapshot_base_url="")
         status = MagicMock(state="RUNNING", task_name="job", subtask_name="")
 
-        mock_client = MagicMock()
-        mock_client.get = AsyncMock()
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client = _http_client()
 
         with (
             patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client),
@@ -784,7 +602,6 @@ class TestCheckPrinterUsesCachedFrameUrl:
         assert svc._last_error is not None
         assert "bambuddy_internal_url" in svc._last_error
 
-    @pytest.mark.asyncio
     async def test_successful_cycle_clears_previous_error(self):
         """A cold-start RTSP timeout sets _last_error; the next successful poll must clear it.
 
@@ -793,15 +610,7 @@ class TestCheckPrinterUsesCachedFrameUrl:
         subsequent poll captured + detected successfully.
         """
         svc = ObicoDetectionService()
-        settings = {
-            "enabled": True,
-            "ml_url": "http://obico:3333",
-            "sensitivity": "medium",
-            "action": "notify",
-            "poll_interval": 10,
-            "enabled_printers": None,
-            "snapshot_base_url": "http://bambuddy:8000",
-        }
+        settings = _settings()
         status = MagicMock(state="RUNNING", task_name="job", subtask_name="")
 
         # Seed a prior transient error, as would be left by a cold-start capture timeout.
@@ -810,10 +619,7 @@ class TestCheckPrinterUsesCachedFrameUrl:
         mock_response = MagicMock()
         mock_response.json.return_value = {"detections": []}
         mock_response.raise_for_status = MagicMock()
-        mock_client = MagicMock()
-        mock_client.get = AsyncMock(return_value=mock_response)
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client = _http_client(return_value=mock_response)
 
         with (
             patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=mock_client),
@@ -855,22 +661,13 @@ class TestNoVerdictIsNotSafe:
     def _status():
         return MagicMock(state="RUNNING", task_name="job", subtask_name="")
 
-    @staticmethod
-    def _client(**kwargs):
-        client = MagicMock()
-        client.get = AsyncMock(**kwargs)
-        client.__aenter__ = AsyncMock(return_value=client)
-        client.__aexit__ = AsyncMock(return_value=False)
-        return client
-
-    @pytest.mark.asyncio
     async def test_rejected_token_reports_error_and_names_the_setting(self):
         svc = ObicoDetectionService()
         response = MagicMock(status_code=401)
         with (
             patch(
                 "backend.app.services.obico_detection.httpx.AsyncClient",
-                return_value=self._client(return_value=response),
+                return_value=_http_client(return_value=response),
             ),
             patch.object(svc, "_capture_frame", new=AsyncMock(return_value=FAKE_JPEG)),
         ):
@@ -881,13 +678,12 @@ class TestNoVerdictIsNotSafe:
         assert "ML API Token" in entry["error"]
         assert entry["frame_count"] == 0
 
-    @pytest.mark.asyncio
     async def test_unreachable_ml_api_reports_error(self):
         svc = ObicoDetectionService()
         with (
             patch(
                 "backend.app.services.obico_detection.httpx.AsyncClient",
-                return_value=self._client(side_effect=RuntimeError("connection refused")),
+                return_value=_http_client(side_effect=RuntimeError("connection refused")),
             ),
             patch.object(svc, "_capture_frame", new=AsyncMock(return_value=FAKE_JPEG)),
         ):
@@ -897,7 +693,6 @@ class TestNoVerdictIsNotSafe:
         assert entry["class"] == "error"
         assert "connection refused" in entry["error"]
 
-    @pytest.mark.asyncio
     async def test_failed_capture_reports_error(self):
         svc = ObicoDetectionService()
         with patch.object(svc, "_capture_frame", new=AsyncMock(return_value=None)):
@@ -907,7 +702,6 @@ class TestNoVerdictIsNotSafe:
         assert entry["class"] == "error"
         assert "capture" in entry["error"].lower()
 
-    @pytest.mark.asyncio
     async def test_missing_snapshot_address_reports_error(self):
         svc = ObicoDetectionService()
         settings = {**self.SETTINGS, "snapshot_base_url": ""}
@@ -918,7 +712,6 @@ class TestNoVerdictIsNotSafe:
         assert entry["class"] == "error"
         assert "External URL" in entry["error"]
 
-    @pytest.mark.asyncio
     async def test_a_recovered_printer_goes_back_to_a_real_verdict(self):
         """The error must not stick once polling works again — otherwise the
         badge trades one permanent lie for another."""
@@ -931,7 +724,7 @@ class TestNoVerdictIsNotSafe:
         ok.json.return_value = {"detections": []}
         ok.raise_for_status = MagicMock()
         with (
-            patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=self._client(return_value=ok)),
+            patch("backend.app.services.obico_detection.httpx.AsyncClient", return_value=_http_client(return_value=ok)),
             patch.object(svc, "_capture_frame", new=AsyncMock(return_value=FAKE_JPEG)),
         ):
             await svc._check_printer(1, self._status(), self.SETTINGS)
@@ -941,7 +734,6 @@ class TestNoVerdictIsNotSafe:
         assert entry["error"] is None
         assert entry["frame_count"] == 1
 
-    @pytest.mark.asyncio
     async def test_state_exists_before_the_first_inference_reports_unknown(self):
         """The window between "print seen" and "first result" is not safe either."""
         from backend.app.services.obico_smoothing import PrintState
@@ -954,7 +746,6 @@ class TestNoVerdictIsNotSafe:
         assert entry["class"] == "unknown"
         assert entry["error"] is None
 
-    @pytest.mark.asyncio
     async def test_error_is_cleared_when_the_print_ends(self):
         """A stale error must not carry into the next print's first poll."""
         svc = ObicoDetectionService()

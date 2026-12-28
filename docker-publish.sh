@@ -4,12 +4,6 @@
 # Usage:
 #   ./docker-publish.sh [version] [--parallel] [--ghcr-only] [--dockerhub-only]
 #
-# Examples:
-#   ./docker-publish.sh 0.1.9b            # Sequential build, push to both registries
-#   ./docker-publish.sh 0.1.9b --parallel # Build both archs simultaneously
-#   ./docker-publish.sh 0.1.9b --ghcr-only    # Only push to GHCR
-#   ./docker-publish.sh 0.1.9b --dockerhub-only # Only push to Docker Hub
-#
 # Note: Stable versions are also tagged as 'latest'. Beta versions (ending in 'b') are not.
 #
 # Prerequisites:
@@ -81,7 +75,6 @@ if [ -z "$VERSION" ]; then
     exit 1
 fi
 
-# Get CPU count
 CPU_COUNT=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
 echo -e "${GREEN}================================================${NC}"
@@ -140,7 +133,6 @@ EOF
 fi
 docker buildx use "$BUILDER_NAME"
 
-# Verify builder supports multi-platform
 echo -e "${BLUE}[2/4] Verifying multi-platform support...${NC}"
 if ! docker buildx inspect --bootstrap | grep -q "linux/arm64"; then
     echo -e "${YELLOW}Installing QEMU for cross-platform builds...${NC}"

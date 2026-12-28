@@ -6,36 +6,22 @@
 import { MAX_CHAMBER_TEMP_C } from './printer';
 
 export const DEFAULT_PREHEAT_FILAMENT_TARGETS: Record<string, number> = {
-  PLA: 0,
-  PETG: 0,
-  'PETG-CF': 40,
-  ABS: 45,
-  ASA: 45,
-  PA: 50,
   'PA-CF': 55,
+  PA: 50,
   PC: 50,
   'PC-FR': 50,
+  ABS: 45,
+  ASA: 45,
+  'PETG-CF': 40,
+  PETG: 0,
+  PLA: 0,
   TPU: 0,
   PVA: 0,
   default: 0,
 };
 
-// Stable display order for the editor and any preview UI. Matches the order
-// users will most likely tune (engineering filaments first, then commodity).
-export const PREHEAT_FILAMENT_ORDER: readonly string[] = [
-  'PA-CF',
-  'PA',
-  'PC',
-  'PC-FR',
-  'ABS',
-  'ASA',
-  'PETG-CF',
-  'PETG',
-  'PLA',
-  'TPU',
-  'PVA',
-  'default',
-];
+// Stable display order for the editor, with engineering filaments first.
+export const PREHEAT_FILAMENT_ORDER: readonly string[] = Object.keys(DEFAULT_PREHEAT_FILAMENT_TARGETS);
 
 export function parsePreheatFilamentTargets(raw: string): Record<string, number> {
   if (!raw) return { ...DEFAULT_PREHEAT_FILAMENT_TARGETS };
@@ -59,9 +45,7 @@ export function parsePreheatFilamentTargets(raw: string): Record<string, number>
 }
 
 export function serializePreheatFilamentTargets(map: Record<string, number>): string {
-  // Re-encode in the canonical display order so the on-disk JSON stays
-  // diff-stable. Strip 0 entries that match the default to keep the payload
-  // small — except `default` itself, which we always keep for predictability.
+  // Emit all defined targets in display order to keep stored JSON stable.
   const out: Record<string, number> = {};
   for (const key of PREHEAT_FILAMENT_ORDER) {
     if (map[key] !== undefined) out[key] = map[key];

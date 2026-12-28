@@ -8,6 +8,7 @@ import shutil
 import signal
 import sys
 import time
+from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends
@@ -35,6 +36,10 @@ INSTALL_STEP_TIMEOUT_SECONDS = 900
 TERMINATE_GRACE_SECONDS = 5
 
 
+class _UpdateBlocked(Exception):
+    """The selected release cannot safely be applied to this checkout."""
+
+
 class _StepTimedOut(Exception):
     def __init__(self, step: str, seconds: float) -> None:
         super().__init__(f"{step} timed out after {seconds:.0f} s")
@@ -48,24 +53,24 @@ async def _communicate(process, timeout: float, step: str) -> tuple[bytes, bytes
     except TimeoutError:
         # Asked first: git removes its lock files on SIGTERM, and a lock left
         # by SIGKILL would make every retry fail. Killed if it does not go.
-        for sig, grace in ((signal.SIGTERM, TERMINATE_GRACE_SECONDS), (signal.SIGKILL, 10)):
-            _signal_step(process, sig)
+        for force, grace in ((False, TERMINATE_GRACE_SECONDS), (True, 10)):
+            _signal_step(process, force=force)
             try:
                 await asyncio.wait_for(process.wait(), grace)
                 break
             except (TimeoutError, ProcessLookupError):
-                if sig == signal.SIGKILL:
+                if force:
                     logger.warning("%s did not exit after being killed", step)
         raise _StepTimedOut(step, timeout) from None
 
 
-def _signal_step(process, sig) -> None:
+def _signal_step(process, *, force: bool) -> None:
     """The whole process group where the step was started in its own session
     (npm and pip start children of their own); otherwise the process itself."""
     try:
         if hasattr(os, "killpg") and isinstance(process.pid, int) and os.getpgid(process.pid) == process.pid:
-            os.killpg(process.pid, sig)
-        elif sig == signal.SIGTERM:
+            os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
+        elif not force:
             process.terminate()
         else:
             process.kill()
@@ -250,7 +255,7 @@ def _is_windows_installer_install() -> bool:
     """Detect a Windows install that came from the Inno Setup installer.
 
     The installer stages backend source via ``shutil.copytree`` (no ``.git``
-    directory) and does not bundle ``git.exe`` — so the git-fetch-and-reset
+    directory) and does not bundle ``git.exe`` — so the Git fast-forward
     update path used everywhere else is structurally inoperable here. We
     surface this as a distinct ``update_method`` and direct the user at the
     release asset instead.
@@ -292,7 +297,6 @@ def _find_windows_installer_asset(release_data: dict) -> str | None:
 
 def _find_executable(name: str) -> str | None:
     """Find an executable in PATH or common locations."""
-    # Try standard PATH first
     path = shutil.which(name)
     if path:
         return path
@@ -321,16 +325,12 @@ def _parse_github_remote(url: str) -> tuple[str, str] | None:
     Handles the four forms `git remote -v` typically prints:
       - `git@github.com:owner/repo.git`         (SSH, the dev default)
       - `git@github.com:owner/repo`             (SSH without .git suffix)
-      - `https://github.com/owner/repo.git`     (HTTPS, what _perform_update sets)
+      - `https://github.com/owner/repo.git`     (HTTPS)
       - `https://github.com/owner/repo`         (HTTPS without .git)
 
-    Anything else (a fork URL, a different host, a malformed value, the empty
-    string from a missing origin) returns None so the caller treats it as
-    "not pointing at our repo" and resets it.
+    The updater checks the returned owner and project before fetching.
     """
     s = url.strip()
-    if not s:
-        return None
     # SSH form: git@github.com:owner/repo[.git]
     ssh_prefix = "git@github.com:"
     https_prefix_a = "https://github.com/"
@@ -351,45 +351,6 @@ def _parse_github_remote(url: str) -> tuple[str, str] | None:
     return (parts[0], parts[1])
 
 
-async def _origin_points_at_repo(git_path: str, git_config: list[str], app_dir, expected_repo: str) -> bool:
-    """Return True iff the working tree's `origin` already resolves to
-    `<owner>/<repo>` matching `expected_repo` (e.g. "maziggy/bambuddy"),
-    regardless of whether it's the SSH or HTTPS form. Used to skip the
-    `git remote set-url origin https://...` rewrite when the developer's
-    SSH origin is already correct — see `_perform_update` for context.
-
-    ``app_dir`` is the working tree (where ``.git`` lives), not the data
-    dir — see #1715 for the separate-mount layout that proved why this
-    must NOT be ``base_dir``."""
-    try:
-        process = await asyncio.create_subprocess_exec(
-            git_path,
-            *git_config,
-            "remote",
-            "get-url",
-            "origin",
-            cwd=str(app_dir),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, _ = await _communicate(process, GIT_STEP_TIMEOUT_SECONDS, "git remote get-url")
-    except (OSError, asyncio.CancelledError, _StepTimedOut):
-        # Fail closed: let the caller go through the rewrite branch if we
-        # can't even invoke git. The unconditional set-url is the safer
-        # fallback, only mildly destructive.
-        return False
-    if process.returncode != 0:
-        # Most likely cause: no `origin` defined yet (fresh clone-style
-        # checkout). Caller will set it.
-        return False
-    parsed = _parse_github_remote(stdout.decode().strip())
-    if parsed is None:
-        return False
-    owner, repo = parsed
-    expected_owner, expected_repo_name = expected_repo.split("/", 1)
-    return owner == expected_owner and repo == expected_repo_name
-
-
 def parse_version(version: str) -> tuple:
     """Parse version string into tuple for comparison.
 
@@ -403,14 +364,13 @@ def parse_version(version: str) -> tuple:
         "0.1.5b10" -> (0, 1, 5, 0, 1, 10)  # beta 10
         "0.1.8.1"  -> (0, 1, 8, 1, 0, 0)   # patch release
     """
-    # Remove 'v' prefix if present
     version = version.lstrip("v")
 
     # Strip daily build suffix (e.g., "0.2.2b4-daily.20260313" -> "0.2.2b4")
     version = re.sub(r"-daily\.\d+$", "", version)
 
     # Match version pattern: major.minor.patch[.micro][b|beta|alpha|rc]N
-    match = re.match(r"(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:b|beta|alpha|rc)?(\d+)?", version)
+    match = re.match(r"(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:beta|b|alpha|rc)?(\d+)?", version)
 
     if match:
         major = int(match.group(1))
@@ -433,7 +393,7 @@ def parse_version(version: str) -> tuple:
             num = "".join(c for c in part if c.isdigit())
             parts.append(int(num) if num else 0)
 
-    return tuple(parts) + (0, 0, 0)
+    return tuple((parts + [0] * 4)[:4]) + (int(bool(re.search(r"[a-zA-Z]", version))), 0)
 
 
 def is_newer_version(latest: str, current: str) -> bool:
@@ -448,7 +408,6 @@ def is_newer_version(latest: str, current: str) -> bool:
         latest_parsed = parse_version(latest)
         current_parsed = parse_version(current)
 
-        # Compare (major, minor, patch, micro) first
         latest_base = latest_parsed[:4]
         current_base = current_parsed[:4]
 
@@ -464,14 +423,10 @@ def is_newer_version(latest: str, current: str) -> bool:
         current_is_prerelease = current_parsed[4] if len(current_parsed) > 4 else 0
 
         if latest_is_prerelease < current_is_prerelease:
-            # latest is release, current is prerelease -> latest is newer
             return True
         elif latest_is_prerelease > current_is_prerelease:
-            # latest is prerelease, current is release -> latest is NOT newer
             return False
 
-        # Both are same type (both release or both prerelease)
-        # Compare prerelease numbers
         latest_prerelease_num = latest_parsed[5] if len(latest_parsed) > 5 else 0
         current_prerelease_num = current_parsed[5] if len(current_parsed) > 5 else 0
 
@@ -493,6 +448,53 @@ async def get_version():
     }
 
 
+def _select_release(releases: list[dict], include_beta: bool) -> dict | None:
+    """Use the same release tags for checking and applying an update."""
+    if not isinstance(releases, list):
+        raise ValueError("Invalid GitHub releases response")
+    for release in releases:
+        tag = release.get("tag_name") if isinstance(release, dict) else None
+        if not isinstance(tag, str) or not re.match(r"v?\d+\.\d+\.\d+", tag):
+            continue
+        if include_beta or not parse_version(tag)[4]:
+            return release
+    return None
+
+
+async def _fetch_releases(client: httpx.AsyncClient) -> httpx.Response:
+    return await client.get(
+        f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=20",
+        headers={"Accept": "application/vnd.github.v3+json"},
+        timeout=10.0,
+    )
+
+
+def _github_rate_limit_result(check_status: dict, backoff_remaining: float | None = None) -> dict:
+    message = "GitHub rate limit reached"
+    error = f"{message}; retry later"
+    check_status.update(status="error", progress=0, message=message, error=error)
+    if backoff_remaining is None:
+        backoff_remaining = _seconds_until_github_unblocked()
+    return {
+        "update_available": False,
+        "current_version": APP_VERSION,
+        "latest_version": None,
+        "error": error,
+        "retry_after_seconds": int(backoff_remaining),
+    }
+
+
+def _no_releases_result(check_status: dict) -> dict:
+    message = "No releases found"
+    check_status.update(status="idle", progress=100, message=message, error=None)
+    return {
+        "update_available": False,
+        "current_version": APP_VERSION,
+        "latest_version": None,
+        "message": message,
+    }
+
+
 @router.get("/check")
 async def check_for_updates(
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -501,7 +503,6 @@ async def check_for_updates(
     """Check GitHub for available updates."""
     global _update_status
 
-    # Respect the check_updates setting
     result = await db.execute(select(Settings).where(Settings.key == "check_updates"))
     setting = result.scalar_one_or_none()
     if setting and setting.value.lower() == "false":
@@ -512,105 +513,38 @@ async def check_for_updates(
             "message": "Update checks are disabled",
         }
 
-    # Check if beta updates should be included
     result = await db.execute(select(Settings).where(Settings.key == "include_beta_updates"))
     beta_setting = result.scalar_one_or_none()
-    include_beta = beta_setting and beta_setting.value.lower() == "true"
+    include_beta = bool(beta_setting and beta_setting.value.lower() == "true")
+
+    # A check can finish after Apply has claimed the status. Write only
+    # to this check's own snapshot, never to the install in progress.
+    check_status = {}
+    if _update_status["status"] not in ("downloading", "installing"):
+        _update_status = check_status
 
     # Short-circuit if we're still inside a GitHub rate-limit backoff window (#1420).
     backoff_remaining = _seconds_until_github_unblocked()
     if backoff_remaining > 0:
-        _update_status = {
-            "status": "error",
-            "progress": 0,
-            "message": "GitHub rate limit reached",
-            "error": "GitHub rate limit reached; retry later",
-        }
-        return {
-            "update_available": False,
-            "current_version": APP_VERSION,
-            "latest_version": None,
-            "error": "GitHub rate limit reached; retry later",
-            "retry_after_seconds": int(backoff_remaining),
-        }
+        return _github_rate_limit_result(check_status, backoff_remaining)
 
-    _update_status = {
-        "status": "checking",
-        "progress": 0,
-        "message": "Checking for updates...",
-        "error": None,
-    }
+    check_status.update(status="checking", progress=0, message="Checking for updates...", error=None)
 
     try:
         async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=20",
-                headers={"Accept": "application/vnd.github.v3+json"},
-                timeout=10.0,
-            )
+            response = await _fetch_releases(client)
 
             if _is_github_rate_limit_response(response):
                 _record_github_rate_limit(response)
-                _update_status = {
-                    "status": "error",
-                    "progress": 0,
-                    "message": "GitHub rate limit reached",
-                    "error": "GitHub rate limit reached; retry later",
-                }
-                return {
-                    "update_available": False,
-                    "current_version": APP_VERSION,
-                    "latest_version": None,
-                    "error": "GitHub rate limit reached; retry later",
-                    "retry_after_seconds": int(_seconds_until_github_unblocked()),
-                }
+                return _github_rate_limit_result(check_status)
 
             if response.status_code == 404:
-                # No releases yet
-                _update_status = {
-                    "status": "idle",
-                    "progress": 100,
-                    "message": "No releases found",
-                    "error": None,
-                }
-                return {
-                    "update_available": False,
-                    "current_version": APP_VERSION,
-                    "latest_version": None,
-                    "message": "No releases found",
-                }
+                return _no_releases_result(check_status)
 
             response.raise_for_status()
-            releases = response.json()
-
-            # Find the appropriate release based on beta setting
-            release_data = None
-            for release in releases:
-                tag = release.get("tag_name", "")
-                if include_beta:
-                    # Accept any release (first = newest)
-                    release_data = release
-                    break
-                else:
-                    # Skip prereleases (based on version parsing, not GitHub flag)
-                    parsed = parse_version(tag)
-                    if parsed[4] == 0:  # is_prerelease == 0
-                        release_data = release
-                        break
-
+            release_data = _select_release(response.json(), include_beta)
             if not release_data:
-                _update_status = {
-                    "status": "idle",
-                    "progress": 100,
-                    "message": "No releases found",
-                    "error": None,
-                }
-                return {
-                    "update_available": False,
-                    "current_version": APP_VERSION,
-                    "latest_version": None,
-                    "message": "No releases found",
-                }
+                return _no_releases_result(check_status)
 
             latest_version = release_data.get("tag_name", "").lstrip("v")
             release_name = release_data.get("name", latest_version)
@@ -620,12 +554,12 @@ async def check_for_updates(
 
             update_available = is_newer_version(latest_version, APP_VERSION)
 
-            _update_status = {
-                "status": "idle",
-                "progress": 100,
-                "message": "Update available" if update_available else "Up to date",
-                "error": None,
-            }
+            check_status.update(
+                status="idle",
+                progress=100,
+                message="Update available" if update_available else "Up to date",
+                error=None,
+            )
 
             is_docker = _is_docker_environment()
             is_ha_addon = _is_ha_addon()
@@ -660,14 +594,11 @@ async def check_for_updates(
                 "compose_dir_detected": _detect_compose_dir() if update_method == "docker" else None,
             }
 
-    except httpx.HTTPError as e:
+    except (httpx.HTTPError, ValueError) as e:
         logger.error("Failed to check for updates: %s", e)
-        _update_status = {
-            "status": "error",
-            "progress": 0,
-            "message": "Failed to check for updates",
-            "error": "Failed to check for updates",
-        }
+        check_status.update(
+            status="error", progress=0, message="Failed to check for updates", error="Failed to check for updates"
+        )
         return {
             "update_available": False,
             "current_version": APP_VERSION,
@@ -692,7 +623,7 @@ async def _discover_target_release(db: AsyncSession) -> str | None:
     """
     result = await db.execute(select(Settings).where(Settings.key == "include_beta_updates"))
     beta_setting = result.scalar_one_or_none()
-    include_beta = beta_setting and beta_setting.value.lower() == "true"
+    include_beta = bool(beta_setting and beta_setting.value.lower() == "true")
 
     if _seconds_until_github_unblocked() > 0:
         logger.warning("Skipping update target discovery: GitHub rate-limit backoff still active")
@@ -700,44 +631,21 @@ async def _discover_target_release(db: AsyncSession) -> str | None:
 
     try:
         async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=20",
-                headers={"Accept": "application/vnd.github.v3+json"},
-                timeout=10.0,
-            )
+            response = await _fetch_releases(client)
             if _is_github_rate_limit_response(response):
                 _record_github_rate_limit(response)
                 return None
             response.raise_for_status()
-            releases = response.json()
+            release = _select_release(response.json(), include_beta)
     except (httpx.HTTPError, ValueError) as exc:
         logger.error("Could not fetch GitHub releases for update target: %s", exc)
         return None
 
-    for release in releases:
-        tag = release.get("tag_name", "")
-        if not tag:
-            continue
-        if include_beta:
-            return tag
-        # Skip prereleases (parsed from version, not GitHub flag — GitHub's
-        # is_prerelease flag isn't always set on dailies).
-        parsed = parse_version(tag)
-        if parsed[4] == 0:
-            return tag
-    return None
+    return release["tag_name"] if release else None
 
 
 async def _perform_update(target_ref: str):
-    """Perform the actual update using git fetch and reset.
-
-    `target_ref` is whatever git ref the caller wants to land on — typically
-    a release tag like `v0.2.4b1` resolved by `_discover_target_release`,
-    but accepts any ref `git reset --hard` understands (`origin/main`, a
-    branch, a sha). Tag-based refs are the production path because they pin
-    the install to a specific release artifact instead of whatever happens
-    to be on a moving branch.
-    """
+    """Fast-forward a native checkout to the release selected by GitHub tag."""
     global _update_status
 
     try:
@@ -776,32 +684,35 @@ async def _perform_update(target_ref: str):
             "error": None,
         }
 
-        # Ensure remote points at the expected repo. We previously rewrote
-        # origin to HTTPS unconditionally on the assumption that systemd
-        # service users wouldn't have SSH keys configured — which is fine
-        # for that case, but stomps on developer checkouts where origin is
-        # legitimately `git@github.com:maziggy/bambuddy.git` and the user
-        # auths via SSH keys. After the rewrite, `git push` prompts for
-        # HTTPS credentials and fails.
-        # New behaviour: read the current origin, parse out the
-        # `<owner>/<repo>` pair, and only rewrite if it doesn't already
-        # resolve to the right GitHub repo. SSH origins pointing at the
-        # correct repo are preserved; only missing / wrong / corrupted
-        # origins get reset to HTTPS.
-        https_url = f"https://github.com/{GITHUB_REPO}.git"
-        if not await _origin_points_at_repo(git_path, git_config, app_dir, GITHUB_REPO):
+        async def git(*args: str, failure: str) -> bytes:
             process = await asyncio.create_subprocess_exec(
                 git_path,
                 *git_config,
-                "remote",
-                "set-url",
-                "origin",
-                https_url,
+                *args,
                 cwd=str(app_dir),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            await _communicate(process, GIT_STEP_TIMEOUT_SECONDS, "git remote set-url")
+            stdout, stderr = await _communicate(process, GIT_STEP_TIMEOUT_SECONDS, f"git {args[0]}")
+            if process.returncode != 0:
+                logger.error("git %s failed: %s", args[0], stderr.decode(errors="replace"))
+                raise _UpdateBlocked(failure)
+            return stdout
+
+        origin_error = f"Cannot verify origin as {GITHUB_REPO}. Update this checkout manually."
+        origin = await git("remote", "get-url", "origin", failure=origin_error)
+        if _parse_github_remote(origin.decode(errors="replace")) != tuple(GITHUB_REPO.split("/")):
+            raise _UpdateBlocked(origin_error)
+
+        # The index can contain a change even when the worktree matches HEAD.
+        # Native installs can have untracked data. Git protects collisions on merge.
+        if await git("status", "--porcelain=v1", "--untracked-files=no", failure="Cannot inspect the checkout."):
+            raise _UpdateBlocked(
+                "Local changes found. Save your edits, including any rebuilt static files, "
+                "then use Check Now and retry the update."
+            )
+        release = f"refs/tags/{target_ref}"
+        await git("check-ref-format", release, failure="Invalid release tag.")
 
         _update_status = {
             "status": "downloading",
@@ -810,79 +721,45 @@ async def _perform_update(target_ref: str):
             "error": None,
         }
 
-        # Fetch branches AND tags from origin so any ref the caller passes
-        # (release tag like `v0.2.4b1`, a branch like `main`, or a sha) is
-        # locally resolvable for the reset below. `--tags` is required —
-        # plain `git fetch origin` doesn't bring tags by default, so a
-        # release tag would not be resolvable.
-        #
-        # `--force` lets a moved tag on the remote overwrite the local copy.
-        # Without it, any tag that was re-tagged upstream (e.g. v0.2.1 being
-        # re-pointed after a hotfix re-tag) makes `git fetch --tags` return
-        # a non-zero exit even though every other ref fetched cleanly —
-        # which we'd then surface as "Failed to fetch updates" to the user.
-        # The in-app updater's contract is "sync me to the remote"; force-
-        # overwriting a stale local tag matches that intent.
-        process = await asyncio.create_subprocess_exec(
-            git_path,
-            *git_config,
+        # Pin this fetch independently of FETCH_HEAD, the user's tags and
+        # unrelated background fetches in the same checkout.
+        ref = f"refs/bambuddy/updates/{uuid4().hex}"
+        await git(
             "fetch",
-            "--prune",
-            "--tags",
-            "--force",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--refmap=",
             "origin",
-            cwd=str(app_dir),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            f"{release}:{ref}",
+            failure="Failed to fetch the selected release.",
         )
-        stdout, stderr = await _communicate(process, GIT_STEP_TIMEOUT_SECONDS, "git fetch")
-
-        if process.returncode != 0:
-            error_msg = stderr.decode() if stderr else "Git fetch failed"
-            logger.error("Git fetch failed: %s", error_msg)
-            _update_status = {
-                "status": "error",
-                "progress": 0,
-                "message": "Failed to fetch updates",
-                "error": error_msg,
-            }
-            return
-
+        try:
+            commit = await git(
+                "rev-parse", "--verify", f"{ref}^{{commit}}", failure="Cannot resolve the fetched release."
+            )
+        finally:
+            await git("update-ref", "-d", ref, failure="Cannot remove the temporary update reference.")
+        revision = commit.decode().strip()
+        await git(
+            "merge-base",
+            "--is-ancestor",
+            "HEAD",
+            revision,
+            failure="This checkout has commits outside the selected release. Update it manually.",
+        )
         _update_status = {
             "status": "downloading",
             "progress": 40,
             "message": "Applying updates...",
             "error": None,
         }
-
-        # Hard reset to the target ref (clean update, no merge conflicts).
-        # `target_ref` is typically a release tag like `v0.2.4b1` resolved
-        # from the GitHub releases API by `_discover_target_release`. The
-        # local branch name doesn't change — only HEAD moves. Falling back
-        # to `origin/main` here was the source of the "in-app updater can't
-        # reach beta releases" bug.
-        process = await asyncio.create_subprocess_exec(
-            git_path,
-            *git_config,
-            "reset",
-            "--hard",
-            target_ref,
-            cwd=str(app_dir),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        await git(
+            "merge",
+            "--ff-only",
+            "--no-overwrite-ignore",
+            revision,
+            failure="Cannot fast-forward safely. Check for conflicting local files or commits.",
         )
-        stdout, stderr = await _communicate(process, GIT_STEP_TIMEOUT_SECONDS, "git reset")
-
-        if process.returncode != 0:
-            error_msg = stderr.decode() if stderr else "Git reset failed"
-            logger.error("Git reset failed: %s", error_msg)
-            _update_status = {
-                "status": "error",
-                "progress": 0,
-                "message": "Failed to apply updates",
-                "error": error_msg,
-            }
-            return
 
         _update_status = {
             "status": "installing",
@@ -911,52 +788,53 @@ async def _perform_update(target_ref: str):
         stdout, stderr = await _communicate(process, INSTALL_STEP_TIMEOUT_SECONDS, "pip install")
 
         if process.returncode != 0:
-            logger.warning("pip install warning: %s", stderr.decode() if stderr else "unknown")
+            logger.error("pip install failed: %s", stderr.decode(errors="replace"))
+            raise _UpdateBlocked(
+                "The new code is in place but its dependencies were not installed. "
+                "Fix the installation, then use Check Now and apply the update again before restarting."
+            )
 
-        # Try to build frontend if npm is available (optional - static files are pre-built)
-        npm_path = _find_executable("npm")
+        # Native releases ship their built UI. Rebuilding it dirties the
+        # checkout and Vite empties static/, including local files.
         frontend_dir = app_dir / "frontend"
+        static_dir = app_dir / "static"
+        index = static_dir / "index.html"
+        if frontend_dir.is_dir() and not index.is_file():
+            recovery = "The new code is in place. Build the frontend manually before restarting."
+            if static_dir.is_symlink() or (
+                static_dir.exists() and (not static_dir.is_dir() or any(static_dir.iterdir()))
+            ):
+                raise _UpdateBlocked(f"Preserve local files in static/ before building. {recovery}")
+            npm_path = _find_executable("npm")
+            if not npm_path:
+                raise _UpdateBlocked(f"npm is unavailable. {recovery}")
 
-        if npm_path and frontend_dir.exists():
             _update_status = {
                 "status": "installing",
                 "progress": 70,
                 "message": "Building frontend...",
                 "error": None,
             }
-
-            # Optional: the release ships pre-built static files, so a build
-            # that fails or runs out of time leaves those in place.
-            try:
-                # npm install
+            install = "ci" if (frontend_dir / "package-lock.json").is_file() else "install"
+            for args in [(install,), ("run", "build")]:
+                step = "npm " + " ".join(args)
                 process = await asyncio.create_subprocess_exec(
                     npm_path,
-                    "install",
+                    *args,
                     cwd=str(frontend_dir),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     start_new_session=True,
                 )
-                await _communicate(process, INSTALL_STEP_TIMEOUT_SECONDS, "npm install")
-
-                # npm run build
-                process = await asyncio.create_subprocess_exec(
-                    npm_path,
-                    "run",
-                    "build",
-                    cwd=str(frontend_dir),
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    start_new_session=True,
-                )
-                stdout, stderr = await _communicate(process, INSTALL_STEP_TIMEOUT_SECONDS, "npm run build")
-
+                try:
+                    _, stderr = await _communicate(process, INSTALL_STEP_TIMEOUT_SECONDS, step)
+                except _StepTimedOut as exc:
+                    raise _UpdateBlocked(f"{exc}. {recovery}") from exc
                 if process.returncode != 0:
-                    logger.warning("Frontend build warning: %s", stderr.decode() if stderr else "unknown")
-            except _StepTimedOut as exc:
-                logger.warning("%s; keeping the pre-built frontend", exc)
-        else:
-            logger.info("npm not found or frontend dir missing - using pre-built static files")
+                    logger.error("%s failed: %s", step, stderr.decode(errors="replace"))
+                    raise _UpdateBlocked(f"{step} failed. {recovery}")
+            if not index.is_file():
+                raise _UpdateBlocked(f"Build did not produce static/index.html. {recovery}")
 
         _update_status = {
             "status": "complete",
@@ -967,16 +845,19 @@ async def _perform_update(target_ref: str):
 
         logger.info("Update completed successfully")
 
+    except _UpdateBlocked as exc:
+        logger.warning("Update blocked: %s", exc)
+        _update_status = {"status": "error", "progress": 0, "message": "Update stopped", "error": str(exc)}
     except _StepTimedOut as exc:
         logger.error("Update failed: %s", exc)
         if exc.step == "pip install":
-            # git reset has already moved the code: it must not be started on
+            # The fast-forward has already moved the code: it must not be started on
             # dependencies that were never installed.
             advice = (
                 "The new code is in place but its dependencies were not installed. "
                 "Check for updates and run the update again before restarting."
             )
-        elif exc.step == "git reset":
+        elif exc.step == "git merge":
             # Stopped while the files were being replaced: some may be new.
             advice = (
                 "The new code may be only partly in place. "
@@ -1006,7 +887,7 @@ async def apply_update(
     db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.SETTINGS_UPDATE),
 ):
-    """Apply available update (git pull + rebuild)."""
+    """Apply the selected release to a native checkout."""
     global _update_status
 
     if _update_status["status"] in ["downloading", "installing"]:
@@ -1057,7 +938,13 @@ async def apply_update(
     # Discover which release tag to install. Resolved here (where we have
     # a DB session) and passed into the background task; the BG task can't
     # reuse this request's session since FastAPI closes it on response.
-    target_ref = await _discover_target_release(db)
+    # Reserve the update before discovery yields to another Apply request.
+    previous_status = _update_status
+    _update_status = {"status": "downloading", "progress": 0, "message": "Finding release...", "error": None}
+    try:
+        target_ref = await _discover_target_release(db)
+    finally:
+        _update_status = previous_status
     if target_ref is None:
         return {
             "success": False,
@@ -1068,7 +955,6 @@ async def apply_update(
             ),
         }
 
-    # Start update in background
     background_tasks.add_task(_perform_update, target_ref)
 
     _update_status = {

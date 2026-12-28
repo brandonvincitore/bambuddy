@@ -15,7 +15,6 @@ import { ForecastPanel } from '../../components/ForecastPanel';
 const NOTE = '=HYPERLINK("https://elsewhere.example","open")';
 
 afterEach(() => {
-  server.resetHandlers();
   vi.restoreAllMocks();
 });
 

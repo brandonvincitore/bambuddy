@@ -311,7 +311,6 @@ export function ProjectModal({ project, onClose, onSave, isLoading, currencySymb
             </div>
           </div>
 
-          {/* Target Counts - Plates and Parts side by side */}
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="block text-sm font-medium text-white mb-1">
@@ -359,7 +358,6 @@ export function ProjectModal({ project, onClose, onSave, isLoading, currencySymb
             <p className="text-xs text-bambu-gray mt-1">{t('projects.targetSetsHelp')}</p>
           </div>
 
-          {/* Tags */}
           <div>
             <label className="block text-sm font-medium text-white mb-1">
               {t('projects.tagsLabel')}
@@ -373,7 +371,6 @@ export function ProjectModal({ project, onClose, onSave, isLoading, currencySymb
             />
           </div>
 
-          {/* Due Date and Priority in a row */}
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="block text-sm font-medium text-white mb-1">
@@ -560,12 +557,42 @@ interface ProjectCardProps {
   t: TFunction;
 }
 
+function ProjectProgressRow({ label, count, target, percent, color }: {
+  label: string;
+  count: number;
+  target: number;
+  percent: number;
+  color: string;
+}) {
+  const complete = percent >= 100;
+  return (
+    <div>
+      <div className="flex items-center justify-between text-xs mb-1">
+        <span className="text-bambu-gray">{label}</span>
+        <span className={complete ? 'text-bambu-green font-medium' : 'text-white'}>
+          {count} / {target}
+        </span>
+      </div>
+      <div className="h-2 bg-bambu-dark/80 rounded-full overflow-hidden backdrop-blur-sm">
+        <div
+          className="h-full transition-all duration-500 ease-out rounded-full relative"
+          style={{
+            width: `${Math.min(percent, 100)}%`,
+            background: complete
+              ? 'linear-gradient(90deg, #22c55e, #4ade80)'
+              : `linear-gradient(90deg, ${color}, ${color}cc)`,
+            boxShadow: `0 0 8px ${complete ? '#22c55e' : color}60`
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
 function ProjectCard({ project, parentName, onClick, onEdit, onLabel, onDelete, hasPermission, t }: ProjectCardProps) {
-  // Plates progress: archive_count / target_count
   const platesProgressPercent = project.target_count
     ? Math.round((project.archive_count / project.target_count) * 100)
     : 0;
-  // Parts progress: completed_count / target_parts_count
   const partsProgressPercent = project.target_parts_count
     ? Math.round((project.completed_count / project.target_parts_count) * 100)
     : 0;
@@ -574,7 +601,6 @@ function ProjectCard({ project, parentName, onClick, onEdit, onLabel, onDelete, 
   const [actionsAnchor, setActionsAnchor] = useState<{ x: number; y: number } | null>(null);
   const actionsButtonRef = useRef<HTMLButtonElement>(null);
 
-  // Status icon and color
   const getStatusConfig = () => {
     if (isCompleted) return { icon: CheckCircle2, color: 'text-bambu-green', bg: 'bg-bambu-green/10' };
     if (isArchived) return { icon: Archive, color: 'text-bambu-gray', bg: 'bg-bambu-gray/10' };
@@ -588,7 +614,6 @@ function ProjectCard({ project, parentName, onClick, onEdit, onLabel, onDelete, 
       className="group relative bg-gradient-to-br from-bambu-card to-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary hover:border-bambu-green/50 hover:shadow-lg hover:shadow-bambu-green/5 transition-all duration-300 cursor-pointer overflow-hidden"
       onClick={onClick}
     >
-      {/* Color accent bar with glow */}
       <div
         className="absolute top-0 left-0 w-1.5 h-full"
         style={{
@@ -598,7 +623,6 @@ function ProjectCard({ project, parentName, onClick, onEdit, onLabel, onDelete, 
       />
 
       <div className="p-5 pl-6">
-        {/* Header */}
         <div className="flex items-start justify-between mb-4">
           <div className="flex items-center gap-3 min-w-0 flex-1">
             {project.cover_image_filename ? (
@@ -688,16 +712,13 @@ function ProjectCard({ project, parentName, onClick, onEdit, onLabel, onDelete, 
                   {project.description}
                 </p>
               )}
-              {/* Filament materials/colors */}
               {project.archives && project.archives.length > 0 && (() => {
-                // Flatten comma-separated materials and deduplicate
                 const allMaterials = project.archives
                   .map(a => a.filament_type)
                   .filter(Boolean)
                   .flatMap(m => (m as string).split(',').map(s => s.trim()))
                   .filter(Boolean);
                 const materials = [...new Set(allMaterials)];
-                // Flatten comma-separated colors and deduplicate
                 const allColors = project.archives
                   .map(a => a.filament_color)
                   .filter(Boolean)
@@ -707,13 +728,11 @@ function ProjectCard({ project, parentName, onClick, onEdit, onLabel, onDelete, 
                 if (materials.length === 0 && colors.length === 0) return null;
                 return (
                   <div className="flex items-center gap-2 mt-1.5">
-                    {/* Material types as text badges */}
                     {materials.slice(0, 3).map((mat) => (
                       <span key={mat} className="text-[10px] px-1.5 py-0.5 bg-bambu-dark text-bambu-gray rounded">
                         {mat}
                       </span>
                     ))}
-                    {/* Colors as swatches */}
                     {colors.length > 0 && (
                       <div className="flex items-center gap-0.5">
                         {colors.slice(0, 5).map((col) => (
@@ -789,57 +808,27 @@ function ProjectCard({ project, parentName, onClick, onEdit, onLabel, onDelete, 
           </div>
         </div>
 
-        {/* Progress section - show for all projects */}
         <div className="mb-4">
           {(project.target_count || project.target_parts_count) ? (
             <div className="space-y-3">
-              {/* Plates progress */}
               {project.target_count && (
-                <div>
-                  <div className="flex items-center justify-between text-xs mb-1">
-                    <span className="text-bambu-gray">{t('projects.plates')}</span>
-                    <span className={platesProgressPercent >= 100 ? 'text-bambu-green font-medium' : 'text-white'}>
-                      {project.archive_count} / {project.target_count}
-                    </span>
-                  </div>
-                  <div className="h-2 bg-bambu-dark/80 rounded-full overflow-hidden backdrop-blur-sm">
-                    <div
-                      className="h-full transition-all duration-500 ease-out rounded-full relative"
-                      style={{
-                        width: `${Math.min(platesProgressPercent, 100)}%`,
-                        background: platesProgressPercent >= 100
-                          ? 'linear-gradient(90deg, #22c55e, #4ade80)'
-                          : `linear-gradient(90deg, ${project.color || '#6b7280'}, ${project.color || '#6b7280'}cc)`,
-                        boxShadow: `0 0 8px ${platesProgressPercent >= 100 ? '#22c55e' : project.color || '#6b7280'}60`
-                      }}
-                    />
-                  </div>
-                </div>
+                <ProjectProgressRow
+                  label={t('projects.plates')}
+                  count={project.archive_count}
+                  target={project.target_count}
+                  percent={platesProgressPercent}
+                  color={project.color || '#6b7280'}
+                />
               )}
-              {/* Parts progress */}
               {project.target_parts_count && (
-                <div>
-                  <div className="flex items-center justify-between text-xs mb-1">
-                    <span className="text-bambu-gray">{t('projects.parts')}</span>
-                    <span className={partsProgressPercent >= 100 ? 'text-bambu-green font-medium' : 'text-white'}>
-                      {project.completed_count} / {project.target_parts_count}
-                    </span>
-                  </div>
-                  <div className="h-2 bg-bambu-dark/80 rounded-full overflow-hidden backdrop-blur-sm">
-                    <div
-                      className="h-full transition-all duration-500 ease-out rounded-full relative"
-                      style={{
-                        width: `${Math.min(partsProgressPercent, 100)}%`,
-                        background: partsProgressPercent >= 100
-                          ? 'linear-gradient(90deg, #22c55e, #4ade80)'
-                          : `linear-gradient(90deg, ${project.color || '#6b7280'}, ${project.color || '#6b7280'}cc)`,
-                        boxShadow: `0 0 8px ${partsProgressPercent >= 100 ? '#22c55e' : project.color || '#6b7280'}60`
-                      }}
-                    />
-                  </div>
-                </div>
+                <ProjectProgressRow
+                  label={t('projects.parts')}
+                  count={project.completed_count}
+                  target={project.target_parts_count}
+                  percent={partsProgressPercent}
+                  color={project.color || '#6b7280'}
+                />
               )}
-              {/* Failed count */}
               {project.failed_count > 0 && (
                 <div className="text-xs text-red-600 dark:text-red-400">
                   {project.failed_count} {t('projects.failed')}
@@ -874,7 +863,6 @@ function ProjectCard({ project, parentName, onClick, onEdit, onLabel, onDelete, 
           )}
         </div>
 
-        {/* Archive thumbnails - compact 4-column grid */}
         {project.archives && project.archives.length > 0 && (
           <div className="mb-4">
             <div className="grid grid-cols-4 gap-1.5">
@@ -911,7 +899,6 @@ function ProjectCard({ project, parentName, onClick, onEdit, onLabel, onDelete, 
           </div>
         )}
 
-        {/* Stats footer */}
         <div className="flex items-center justify-between pt-3 border-t border-bambu-dark-tertiary">
           <div className="flex items-center gap-4 text-xs text-bambu-gray">
             <div className="flex items-center gap-1.5" title={t('projects.printJobs')}>
@@ -1039,10 +1026,10 @@ export function ProjectsPage() {
         // Only when it is detached from its parent — inside the group the
         // nesting is already visible, and the caption would be noise.
         parentName={depth === 0 && project.parent_id !== null ? namesById.get(project.parent_id) : undefined}
-        onClick={() => handleClick(project)}
+        onClick={() => navigate(`/projects/${project.id}`)}
         onEdit={() => handleEdit(project)}
         onLabel={() => setLabelProject(project)}
-        onDelete={() => handleDeleteClick(project.id)}
+        onDelete={() => setDeleteConfirm(project.id)}
         hasPermission={hasPermission}
         t={t}
       />
@@ -1160,12 +1147,7 @@ export function ProjectsPage() {
     try {
       // Export all projects as JSON (metadata only, no files)
       const allProjects = await api.getProjects();
-      const exports = await Promise.all(
-        allProjects.map(async (p) => {
-          const exported = await api.exportProjectJson(p.id);
-          return exported;
-        })
-      );
+      const exports = await Promise.all(allProjects.map((p) => api.exportProjectJson(p.id)));
       const blob = new Blob([JSON.stringify(exports, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -1179,10 +1161,6 @@ export function ProjectsPage() {
     }
   };
 
-  const handleImportClick = () => {
-    fileInputRef.current?.click();
-  };
-
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1191,16 +1169,13 @@ export function ProjectsPage() {
       const filename = file.name.toLowerCase();
 
       if (filename.endsWith('.zip')) {
-        // ZIP file: upload via file endpoint
         await api.importProjectFile(file);
         queryClient.invalidateQueries({ queryKey: ['projects'] });
         showToast(t('projects.toast.imported'), 'success');
       } else {
-        // JSON file: parse and handle bulk or single import
         const text = await file.text();
         const data = JSON.parse(text);
 
-        // Handle both single project and array of projects
         const projectsToImport = Array.isArray(data) ? data : [data];
 
         for (const project of projectsToImport) {
@@ -1215,7 +1190,6 @@ export function ProjectsPage() {
       showToast(`${t('projects.toast.importFailed')}: ${(error as Error).message}`, 'error');
     }
 
-    // Reset file input
     e.target.value = '';
   };
 
@@ -1230,15 +1204,6 @@ export function ProjectsPage() {
   const handleEdit = (project: ProjectListItem) => {
     setEditingProject(project);
     setShowModal(true);
-  };
-
-  const handleClick = (project: ProjectListItem) => {
-    // Navigate to project detail page
-    navigate(`/projects/${project.id}`);
-  };
-
-  const handleDeleteClick = (id: number) => {
-    setDeleteConfirm(id);
   };
 
   const handleDeleteConfirm = () => {
@@ -1260,7 +1225,6 @@ export function ProjectsPage() {
 
   return (
     <div className="p-4 md:p-8 space-y-8">
-      {/* Hidden file input for import */}
       <input
         ref={fileInputRef}
         type="file"
@@ -1269,7 +1233,6 @@ export function ProjectsPage() {
         className="hidden"
       />
 
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-white flex items-center gap-3">
@@ -1293,7 +1256,7 @@ export function ProjectsPage() {
           <WorkspaceTools>
             <Button
               variant="secondary"
-              onClick={handleImportClick}
+              onClick={() => fileInputRef.current?.click()}
               disabled={!hasPermission('projects:create')}
               title={!hasPermission('projects:create') ? t('projects.noImportPermission') : t('projects.importProject')}
             >
@@ -1313,7 +1276,6 @@ export function ProjectsPage() {
         </div>
       </div>
 
-      {/* Filter tabs */}
       <div className="flex flex-wrap items-center gap-3">
         <div className="ws-project-tabs flex gap-1 p-1 bg-bambu-dark rounded-xl w-fit max-w-full overflow-x-auto">
           {[
@@ -1364,7 +1326,6 @@ export function ProjectsPage() {
         )}
       </div>
 
-      {/* Content */}
       {isLoading ? (
         <div className="flex items-center justify-center py-20">
           <div className="flex flex-col items-center gap-3">
@@ -1407,7 +1368,6 @@ export function ProjectsPage() {
         <LabelTemplatePickerModal isOpen project={labelProject} onClose={() => setLabelProject(null)} />
       )}
 
-      {/* Delete Confirmation Modal */}
       {deleteConfirm !== null && (
         <ConfirmModal
           title={t('projects.deleteProject')}
@@ -1419,7 +1379,6 @@ export function ProjectsPage() {
         />
       )}
 
-      {/* Modal */}
       {showModal && (
         <ProjectModal
           project={editingProject}

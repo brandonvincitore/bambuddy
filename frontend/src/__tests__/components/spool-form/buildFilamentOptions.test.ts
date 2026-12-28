@@ -64,7 +64,6 @@ describe('buildFilamentOptions', () => {
       ],
       new Set(),
     );
-    expect(options).toHaveLength(3);
     expect(options.map(o => o.code)).toEqual([
       'GFSL00@A1',
       'GFSL00@P1S',
@@ -114,7 +113,6 @@ describe('buildFilamentOptions', () => {
         localPreset({ id: 3, name: 'My PETG @Bambu Lab P2S 0.6 nozzle' }),
       ],
     );
-    expect(options).toHaveLength(3);
     expect(options.map(o => o.name).sort()).toEqual([
       'My PETG @Bambu Lab P2S 0.4 nozzle',
       'My PETG @Bambu Lab P2S 0.6 nozzle',
@@ -133,7 +131,6 @@ describe('buildFilamentOptions', () => {
 
   it('falls back to hardcoded list only when every source is empty', () => {
     const options = buildFilamentOptions([], new Set(), [], []);
-    expect(options.length).toBeGreaterThan(0);
     expect(options.map(o => o.name)).toContain('Generic PLA');
   });
 

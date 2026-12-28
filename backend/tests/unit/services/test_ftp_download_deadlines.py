@@ -51,7 +51,6 @@ def stuck(monkeypatch):
     return _StuckClient.instances
 
 
-@pytest.mark.asyncio
 async def test_a_sized_download_past_its_deadline_stops_and_says_so(stuck):
     with pytest.raises(DownloadDeadlineExceeded):
         await bambu_ftp.download_file_bytes_async("10.0.0.5", "code", "/timelapse/v.mp4", timeout=0.1, expected_size=10)
@@ -60,7 +59,6 @@ async def test_a_sized_download_past_its_deadline_stops_and_says_so(stuck):
     assert stuck[0].cancelled.is_set() and stuck[0].finished.is_set()
 
 
-@pytest.mark.asyncio
 async def test_an_unsized_download_past_its_deadline_stops_and_fails(stuck):
     result = await bambu_ftp.download_file_bytes_async("10.0.0.5", "code", "/model.3mf", timeout=0.1)
 
@@ -68,7 +66,6 @@ async def test_an_unsized_download_past_its_deadline_stops_and_fails(stuck):
     assert stuck[0].cancelled.is_set() and stuck[0].finished.is_set()
 
 
-@pytest.mark.asyncio
 async def test_a_retry_never_starts_a_second_session_beside_the_first(stuck):
     with pytest.raises(DownloadDeadlineExceeded):
         await bambu_ftp.with_ftp_retry(
@@ -86,7 +83,6 @@ async def test_a_retry_never_starts_a_second_session_beside_the_first(stuck):
     assert len(stuck) == 1
 
 
-@pytest.mark.asyncio
 async def test_a_cancelled_caller_stops_the_transfer(stuck):
     task = asyncio.create_task(bambu_ftp.download_file_bytes_async("10.0.0.5", "code", "/model.3mf", timeout=30))
     await asyncio.sleep(0.05)
@@ -97,7 +93,6 @@ async def test_a_cancelled_caller_stops_the_transfer(stuck):
     assert stuck[0].cancelled.is_set() and stuck[0].finished.is_set()
 
 
-@pytest.mark.asyncio
 async def test_a_download_that_finishes_returns_its_bytes(monkeypatch):
     class _Client(_StuckClient):
         def download_file(self, _remote_path, expected_size=None, cancel_event=None, **_kwargs):
@@ -108,7 +103,6 @@ async def test_a_download_that_finishes_returns_its_bytes(monkeypatch):
     assert await bambu_ftp.download_file_bytes_async("10.0.0.5", "code", "/v.mp4", expected_size=5) == b"video"
 
 
-@pytest.mark.asyncio
 async def test_an_unlisted_download_gets_the_time_its_reported_size_buys(monkeypatch):
     """No listing size: the SIZE the printer reports at the start extends the
     deadline, as for download_file_async (a 60 MB 3MF on an A1)."""
@@ -162,7 +156,6 @@ def test_the_size_extension_can_reach_past_the_print_start_ceiling():
     assert bambu_ftp._download_extension(60 * 1024 * 1024, 300, ceiling=1800) == pytest.approx(1500)
 
 
-@pytest.mark.asyncio
 async def test_a_transfer_that_does_not_stop_at_once_is_still_waited_for(monkeypatch):
     """A read blocked on the socket only notices the cancel when it returns:
     the call must not come back (and a retry must not start) before that."""
@@ -184,7 +177,6 @@ async def test_a_transfer_that_does_not_stop_at_once_is_still_waited_for(monkeyp
     assert _StuckClient.instances[0].finished.is_set()
 
 
-@pytest.mark.asyncio
 async def test_a_printer_file_download_may_use_the_whole_job_budget(monkeypatch, tmp_path):
     seen = {}
 
@@ -202,7 +194,6 @@ async def test_a_printer_file_download_may_use_the_whole_job_budget(monkeypatch,
     assert seen["max_total_timeout"] == printer_media.MAX_PRINTER_ZIP_PREPARE_SECONDS
 
 
-@pytest.mark.asyncio
 async def test_a_printer_file_past_its_deadline_is_a_timeout(monkeypatch, tmp_path):
     async def fake_download(*_args, **_kwargs):
         raise DownloadDeadlineExceeded("/ipcam/clip.mp4")

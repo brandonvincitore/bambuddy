@@ -22,38 +22,28 @@ describe('ContextMenu', () => {
   });
 
   describe('rendering', () => {
-    it('renders menu items', () => {
-      render(
+    it('renders menu items and dividers at the requested position', () => {
+      const items = [menuItems[0], { label: 'Divider', onClick: vi.fn(), divider: true }, ...menuItems.slice(1)];
+      const { container } = render(
         <ContextMenu
           x={100}
           y={100}
-          items={menuItems}
+          items={items}
           onClose={mockOnClose}
         />
       );
 
-      expect(screen.getByText('Edit')).toBeInTheDocument();
-      expect(screen.getByText('Delete')).toBeInTheDocument();
+      const menu = screen.getByRole('button', { name: 'Edit' }).closest('[data-context-menu]');
+      expect(menu).toHaveStyle({ left: '100px', top: '100px' });
+      expect(screen.getByRole('button', { name: 'Delete' })).toHaveClass('text-red-700');
       expect(screen.getByText('Download')).toBeInTheDocument();
-    });
-
-    it('positions menu at specified coordinates', () => {
-      render(
-        <ContextMenu
-          x={200}
-          y={150}
-          items={menuItems}
-          onClose={mockOnClose}
-        />
-      );
-
-      // Menu should be rendered with items visible
-      expect(screen.getByText('Edit')).toBeInTheDocument();
+      expect(container.querySelector('[data-context-menu] > .border-t')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Divider' })).not.toBeInTheDocument();
     });
   });
 
   describe('interactions', () => {
-    it('calls onClick when item is clicked', async () => {
+    it('calls the item action and closes the menu', async () => {
       const user = userEvent.setup();
       render(
         <ContextMenu
@@ -67,52 +57,7 @@ describe('ContextMenu', () => {
       await user.click(screen.getByText('Edit'));
 
       expect(menuItems[0].onClick).toHaveBeenCalled();
-    });
-
-    it('calls onClose after item click', async () => {
-      const user = userEvent.setup();
-      render(
-        <ContextMenu
-          x={100}
-          y={100}
-          items={menuItems}
-          onClose={mockOnClose}
-        />
-      );
-
-      await user.click(screen.getByText('Edit'));
-
       expect(mockOnClose).toHaveBeenCalled();
-    });
-  });
-
-  describe('styling', () => {
-    it('applies danger styling', () => {
-      render(
-        <ContextMenu
-          x={100}
-          y={100}
-          items={menuItems}
-          onClose={mockOnClose}
-        />
-      );
-
-      // Delete item has danger: true, so should have red styling
-      const deleteButton = screen.getByText('Delete');
-      expect(deleteButton).toBeInTheDocument();
-    });
-  });
-
-  describe('dividers', () => {
-    it('supports divider property on items', () => {
-      // Just verify the ContextMenuItem interface accepts divider prop
-      const itemsWithDivider = [
-        { label: 'Edit', onClick: vi.fn() },
-        { label: 'Copy', onClick: vi.fn(), divider: true },
-      ];
-
-      // Interface should accept these items without error
-      expect(itemsWithDivider[1].divider).toBe(true);
     });
   });
 });

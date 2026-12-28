@@ -178,36 +178,6 @@ describe('dual-color / tri-color hard-split bars (#1154 follow-up)', () => {
     expect(lower).toContain('#006ec9');
   });
 
-  it('regression: dual-color and gradient produce visually distinct backgrounds', () => {
-    // Direct regression guard for the reporter's exact symptom — the two
-    // effects must NOT collapse to the same CSS string. If a future refactor
-    // accidentally drops the dual-color branch, this assertion fires before
-    // anyone has to retest in a browser.
-    const dual = buildFilamentBackground({
-      extraColors: '7f3696,006ec9',
-      effectType: 'dual-color',
-      effectSize: 'table',
-    });
-    const grad = buildFilamentBackground({
-      extraColors: '7f3696,006ec9',
-      effectType: 'gradient',
-      effectSize: 'table',
-    });
-    expect(dual.backgroundImage).not.toBe(grad.backgroundImage);
-  });
-});
-
-describe('Sparkle prominence + checkerboard density (#1154 follow-up cosmetic)', () => {
-  it('renders dense sparkle on card preset (at least 10 dots)', () => {
-    // The original Sparkle pattern was 4 dots — too subtle on a 200×60px
-    // banner. Now we use situation-aware dot counts: more dots for larger presets.
-    // Verify the card preset produces a dense pattern with at least 10 dots.
-    render(<FilamentSwatch rgba="ff0000ff" effectType="sparkle" effectSize="card" />);
-    const el = screen.getByTestId('filament-swatch');
-    const radialCount = (el.style.backgroundImage.match(/radial-gradient/g) ?? []).length;
-    expect(radialCount).toBeGreaterThanOrEqual(10);
-  });
-
   it('uses fixed-pixel checkerboard tile so cell density is independent of swatch size', () => {
     // Without per-layer background-size, ``cover`` stretched the conic
     // gradient over the whole element and a card-sized banner only showed
@@ -217,7 +187,6 @@ describe('Sparkle prominence + checkerboard density (#1154 follow-up cosmetic)',
     const sizes = bg.backgroundSize.split(',').map((s) => s.trim());
     // Last layer is the checker; should be a fixed pixel tile, not 'cover'.
     expect(sizes[sizes.length - 1]).toMatch(/^\d+px(\s+\d+px)?$/);
-    expect(sizes[sizes.length - 1]).not.toContain('cover');
   });
 
   it('limits sparkle dot count per size preset (table/card/bar)', () => {

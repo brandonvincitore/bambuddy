@@ -56,12 +56,7 @@ def fake_paho():
         yield factory, retire
 
 
-def _retired(retire: MagicMock) -> list:
-    return [c.args[0] for c in retire.call_args_list]
-
-
 class TestOneClientAtATime:
-    @pytest.mark.asyncio
     async def test_reconfiguring_while_disconnected_retires_the_previous_client(self, fake_paho):
         factory, retire = fake_paho
         service = MQTTSmartPlugService()
@@ -74,7 +69,6 @@ class TestOneClientAtATime:
         assert [c.args for c in retire.call_args_list] == [(first, "smart-plugs"), (second, "smart-plugs")]
         assert service.client is third
 
-    @pytest.mark.asyncio
     async def test_a_connected_client_is_kept(self, fake_paho):
         factory, retire = fake_paho
         service = MQTTSmartPlugService()
@@ -86,7 +80,6 @@ class TestOneClientAtATime:
         assert len(factory.created) == 1
         retire.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_disconnect_after_repeated_saves_has_retired_every_client(self, fake_paho):
         factory, retire = fake_paho
         service = MQTTSmartPlugService()
@@ -95,7 +88,7 @@ class TestOneClientAtATime:
         await service.configure(SETTINGS)
         await service.disconnect()
 
-        assert _retired(retire) == factory.created
+        assert [call.args[0] for call in retire.call_args_list] == factory.created
         assert service.client is None
         assert service.connected is False
 
@@ -123,7 +116,6 @@ async def _new_paho_threads(before: set[threading.Thread], at_most: int) -> int:
     return len(_paho_threads() - before)
 
 
-@pytest.mark.asyncio
 async def test_no_paho_network_thread_outlives_disconnect():
     """With real paho: three saves against an unreachable broker left two
     auto-reconnecting network threads running after disconnect()."""

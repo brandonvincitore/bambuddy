@@ -33,12 +33,10 @@ class TestIsProactorConnectionReset:
         assert _is_proactor_connection_reset(ctx) is True
 
     def test_rejects_when_not_on_windows(self):
-        # No `fake_windows` fixture — sys.platform reflects the real OS.
         ctx = {
             "exception": ConnectionResetError(10054, "irrelevant"),
             "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost()",
         }
-        # The whole point of the filter is to be a Windows-only no-op.
         with patch("backend.app.core.asyncio_handlers.sys.platform", "linux"):
             assert _is_proactor_connection_reset(ctx) is False
 
@@ -73,7 +71,6 @@ class TestProactorResetFilter:
     """The handler glue itself — does it suppress the right ones and
     pass everything else through to the default handler?"""
 
-    @pytest.mark.asyncio
     async def test_suppresses_proactor_reset(self, fake_windows):
         loop = asyncio.get_running_loop()
         with patch.object(loop, "default_exception_handler") as default:
@@ -87,7 +84,6 @@ class TestProactorResetFilter:
         # Suppression = default handler is never reached.
         default.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_passes_unrelated_through_to_default(self, fake_windows):
         """A different uncaught exception must go through asyncio's normal
         path so it surfaces in logs and tests as an actual problem."""
@@ -104,7 +100,6 @@ class TestProactorResetFilter:
 class TestInstallation:
     """Wiring: install_proactor_reset_filter only runs on Windows."""
 
-    @pytest.mark.asyncio
     async def test_install_is_no_op_on_non_windows(self):
         """Linux/macOS use the Selector loop, which doesn't hit this code
         path — the install must be inert so the Linux production path
@@ -118,7 +113,6 @@ class TestInstallation:
         assert installed is False
         setter.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_install_attaches_handler_on_windows(self, fake_windows):
         loop = asyncio.get_running_loop()
         with patch.object(loop, "set_exception_handler") as setter:

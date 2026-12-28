@@ -4,12 +4,6 @@ import { X, Keyboard, ExternalLink } from 'lucide-react';
 import { Trans, useTranslation } from 'react-i18next';
 import { Card, CardContent } from './Card';
 
-interface NavItem {
-  id: string;
-  to: string;
-  labelKey: string;
-}
-
 interface SidebarItem {
   type: 'nav' | 'external';
   label: string;
@@ -19,38 +13,20 @@ interface SidebarItem {
 interface KeyboardShortcutsModalProps {
   workspace?: boolean;
   onClose: () => void;
-  navItems?: NavItem[];
-  sidebarItems?: SidebarItem[];
+  sidebarItems: SidebarItem[];
 }
 
 function getShortcuts(
-  sidebarItems: SidebarItem[] | undefined,
-  navItems: NavItem[] | undefined,
+  sidebarItems: SidebarItem[],
   t: (key: string, options?: Record<string, unknown>) => string
 ) {
-  // Use sidebarItems if provided (new format), otherwise fall back to navItems
-  const navShortcuts = sidebarItems
-    ? sidebarItems.slice(0, 9).map((item, index) => ({
-        keys: [String(index + 1)],
-        description: item.type === 'external'
-          ? t('keyboardShortcuts.shortcuts.openExternal', { name: item.label })
-          : t('keyboardShortcuts.shortcuts.goToPage', { page: item.labelKey ? t(item.labelKey) : item.label }),
-        isExternal: item.type === 'external',
-      }))
-    : navItems
-    ? navItems.map((item, index) => ({
-        keys: [String(index + 1)],
-        description: t('keyboardShortcuts.shortcuts.goToPage', { page: t(item.labelKey) }),
-        isExternal: false,
-      }))
-    : [
-        { keys: ['1'], description: t('keyboardShortcuts.shortcuts.goToPrinters'), isExternal: false },
-        { keys: ['2'], description: t('keyboardShortcuts.shortcuts.goToArchives'), isExternal: false },
-        { keys: ['3'], description: t('keyboardShortcuts.shortcuts.goToQueue'), isExternal: false },
-        { keys: ['4'], description: t('keyboardShortcuts.shortcuts.goToStats'), isExternal: false },
-        { keys: ['5'], description: t('keyboardShortcuts.shortcuts.goToProfiles'), isExternal: false },
-        { keys: ['6'], description: t('keyboardShortcuts.shortcuts.goToSettings'), isExternal: false },
-      ];
+  const navShortcuts = sidebarItems.slice(0, 9).map((item, index) => ({
+    keys: [String(index + 1)],
+    description: item.type === 'external'
+      ? t('keyboardShortcuts.shortcuts.openExternal', { name: item.label })
+      : t('keyboardShortcuts.shortcuts.goToPage', { page: item.labelKey ? t(item.labelKey) : item.label }),
+    isExternal: item.type === 'external',
+  }));
 
   return [
     { category: t('keyboardShortcuts.navigation'), items: navShortcuts },
@@ -80,11 +56,11 @@ function KeyBadge({ children }: { children: string }) {
   );
 }
 
-export function KeyboardShortcutsModal({ onClose, navItems, sidebarItems, workspace }: KeyboardShortcutsModalProps) {
+export function KeyboardShortcutsModal({ onClose, sidebarItems, workspace }: KeyboardShortcutsModalProps) {
   const { t } = useTranslation();
   const titleId = useId();
   const dialog = useDialogFocus(true, false, onClose);
-  const shortcuts = getShortcuts(sidebarItems, navItems, t);
+  const shortcuts = getShortcuts(sidebarItems, t);
   if (workspace) {
     shortcuts[0].items.unshift({
       keys: [/Mac|iPad|iPhone/.test(navigator.platform) ? '⌘' : 'Ctrl', 'K'],
@@ -97,7 +73,6 @@ export function KeyboardShortcutsModal({ onClose, navItems, sidebarItems, worksp
       <Card ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
         className="ws-shortcuts w-full max-w-md" onClick={(e) => e.stopPropagation()}>
         <CardContent className="p-0">
-          {/* Header */}
           <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
             <div className="flex items-center gap-2">
               <Keyboard className="w-5 h-5 text-bambu-green" />
@@ -112,7 +87,6 @@ export function KeyboardShortcutsModal({ onClose, navItems, sidebarItems, worksp
             </button>
           </div>
 
-          {/* Shortcuts List */}
           <div tabIndex={0} role="region" aria-labelledby={titleId} className="p-4 space-y-6 max-h-[60vh] overflow-y-auto">
             {shortcuts.map((section) => (
               <div key={section.category}>
@@ -138,7 +112,6 @@ export function KeyboardShortcutsModal({ onClose, navItems, sidebarItems, worksp
             ))}
           </div>
 
-          {/* Footer */}
           <div className="p-4 border-t border-bambu-dark-tertiary">
             <p className="text-xs text-bambu-gray text-center">
               <Trans

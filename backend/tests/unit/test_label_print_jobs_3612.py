@@ -81,6 +81,10 @@ class TestStore:
         assert job.to_dict() == {"job_id": job.id, "state": "queued", "printed": 0, "total": 3, "error": None}
 
 
+async def fine(job):
+    pass
+
+
 def explain(exc: BaseException) -> str:
     return f"explained: {exc}"
 
@@ -92,7 +96,6 @@ async def settle(service: LabelPrintService, *jobs, timeout: float = 5.0):
         await asyncio.sleep(0.01)
 
 
-@pytest.mark.asyncio
 class TestService:
     async def test_runs_and_marks_done(self):
         service = LabelPrintService()
@@ -189,9 +192,6 @@ class TestService:
         async def dies(job):
             raise Boom
 
-        async def fine(job):
-            pass
-
         a = service.submit(("h", 1), 1, dies, explain)
         b = service.submit(("h", 1), 1, fine, explain)
         await settle(service, a, b)
@@ -203,9 +203,6 @@ class TestService:
 
     async def test_idle_lane_is_dropped_and_restarted_on_demand(self):
         service = LabelPrintService()
-
-        async def fine(job):
-            pass
 
         for _ in range(3):
             await settle(service, service.submit(("h", 1), 1, fine, explain))
@@ -228,9 +225,6 @@ class TestService:
         assert (b.state, b.error) == ("failed", CANCELLED)
 
         # Usable again afterwards (a new app start in the same process, or tests).
-        async def fine(job):
-            pass
-
         c = service.submit(("h", 1), 1, fine, explain)
         await settle(service, c)
         assert c.state == "done"
@@ -257,9 +251,6 @@ class TestService:
                 loop.close()
 
         stale = await asyncio.to_thread(in_other_loop)
-
-        async def fine(job):
-            pass
 
         job = service.submit(("h", 1), 1, fine, explain)
         await settle(service, job)

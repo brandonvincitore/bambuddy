@@ -65,7 +65,6 @@ class TestAPIKeyCreationFlags:
     """The new can_access_cloud flag is correctly stamped at create time and
     correctly rejected when the deployment can't satisfy it."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_stamps_owner_and_cloud_flag(self, async_client: AsyncClient):
         token = await _setup_auth_with_admin(async_client)
@@ -80,7 +79,6 @@ class TestAPIKeyCreationFlags:
         assert body["user_id"] is not None  # owner stamped from creator
         assert body["can_access_cloud"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_with_cloud_flag_rejected_when_auth_disabled(self, async_client: AsyncClient):
         """can_access_cloud needs per-user cloud_token storage, which only
@@ -94,7 +92,6 @@ class TestAPIKeyCreationFlags:
         assert resp.status_code == 400
         assert "auth" in resp.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_without_cloud_flag_defaults_off(self, async_client: AsyncClient):
         """Default is opt-out — existing automation that doesn't pass the
@@ -109,7 +106,6 @@ class TestAPIKeyCreationFlags:
         assert resp.status_code == 200
         assert resp.json()["can_access_cloud"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_cloud_flag_rejected_on_legacy_key(self, async_client: AsyncClient, db_session: AsyncSession):
         """A legacy key (user_id NULL) cannot be flipped to can_access_cloud=True
@@ -142,7 +138,6 @@ class TestCloudRouteGating:
     """The /cloud/* router-level dependency rejects API keys that don't satisfy
     all three fences."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_legacy_key_rejected_with_recreate_message(self, async_client: AsyncClient, db_session: AsyncSession):
         """Legacy ownerless key → /cloud/* responds 401 with explicit recreate copy."""
@@ -166,7 +161,6 @@ class TestCloudRouteGating:
         assert resp.status_code == 401
         assert "recreate" in resp.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_owned_key_without_cloud_flag_rejected(self, async_client: AsyncClient, db_session: AsyncSession):
         """Owner is set but can_access_cloud=False → 403 with 'enable cloud access'."""
@@ -193,7 +187,6 @@ class TestCloudRouteGating:
         assert resp.status_code == 403, f"Expected 403, got {resp.status_code} with body {resp.json()}"
         assert "cloud" in resp.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_owned_key_with_cloud_flag_passes_gate(self, async_client: AsyncClient, db_session: AsyncSession):
         """Owner + can_access_cloud=True + owner has cloud_token → /cloud/status
@@ -225,7 +218,6 @@ class TestCloudRouteGating:
         # status route reports token presence regardless of upstream availability.
         assert body.get("authenticated") is True or body.get("token_present") is True or "email" in body
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_jwt_caller_unaffected_by_api_key_gate(self, async_client: AsyncClient, db_session: AsyncSession):
         """The router-level gate must be a no-op for JWT callers — they're
@@ -248,16 +240,9 @@ class TestOwnerDeletionCleanup:
     ``DELETE FROM api_keys WHERE user_id = ?`` for cross-backend safety.
     This test pins the route's behaviour."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleting_owner_removes_their_api_keys(self, async_client: AsyncClient, db_session: AsyncSession):
-        # Set up: admin + a victim user + an API key owned by the victim.
-        await _setup_auth_with_admin(async_client)
-        admin_login = await async_client.post(
-            "/api/v1/auth/login",
-            json={"username": "cloudadmin", "password": "AdminPass1!"},
-        )
-        admin_token = admin_login.json()["access_token"]
+        admin_token = await _setup_auth_with_admin(async_client)
 
         victim = User(
             username="cascade-victim",
@@ -281,7 +266,6 @@ class TestOwnerDeletionCleanup:
         key_id = owned.id
         victim_id = victim.id
 
-        # Act: admin deletes the victim user via the API.
         del_resp = await async_client.delete(
             f"/api/v1/users/{victim_id}",
             headers={"Authorization": f"Bearer {admin_token}"},
@@ -306,7 +290,6 @@ class TestSliceRouteCloudOwnerResolution:
     the API key's owner had a perfectly valid token on their User row.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_dep_returns_owner_for_key_with_cloud_scope(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -340,7 +323,6 @@ class TestSliceRouteCloudOwnerResolution:
         assert owner is not None, "Dep must resolve owner for a valid cloud-scope key"
         assert owner.id == admin.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_dep_returns_none_for_key_without_cloud_scope(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -374,7 +356,6 @@ class TestSliceRouteCloudOwnerResolution:
         )
         assert owner is None, "Dep must NOT leak owner for a key without cloud scope"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_dep_returns_none_for_legacy_ownerless_key(self, async_client: AsyncClient, db_session: AsyncSession):
         """Legacy keys (user_id NULL) created before #1182 must be ignored
@@ -401,7 +382,6 @@ class TestSliceRouteCloudOwnerResolution:
         )
         assert owner is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_dep_no_op_for_jwt_or_anonymous(self, db_session: AsyncSession):
         """JWT-authed and anonymous callers don't hit the API key path —
@@ -453,7 +433,6 @@ class TestPresetValuesResolvesAsCloudOwner:
         user = resolve.await_args.args[1]
         return owner, user
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_key_with_cloud_scope_resolves_as_its_owner(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -461,7 +440,6 @@ class TestPresetValuesResolvesAsCloudOwner:
         owner, user = await self._resolved_as(async_client, db_session, can_access_cloud=True)
         assert user is not None and user.id == owner.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_key_without_cloud_scope_has_no_cloud_identity(
         self, async_client: AsyncClient, db_session: AsyncSession

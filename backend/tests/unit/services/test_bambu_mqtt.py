@@ -13,20 +13,28 @@ from unittest.mock import MagicMock
 import pytest
 
 
+@pytest.fixture
+def mqtt_client():
+    from backend.app.services.bambu_mqtt import BambuMQTTClient
+
+    return BambuMQTTClient(ip_address="192.168.1.100", serial_number="TEST123", access_code="12345678")
+
+
+class _ConnectedMQTTClientMixin:
+    @pytest.fixture
+    def mqtt_client(self, mqtt_client):
+        # Mark the mock transport connected so commands reach publish.
+        mqtt_client.state.connected = True
+        mqtt_client._client = MagicMock()
+        return mqtt_client
+
+
+def _published_print(client):
+    return json.loads(client._client.publish.call_args.args[1])["print"]
+
+
 class TestTimelapseTracking:
     """Tests for timelapse state tracking during prints."""
-
-    @pytest.fixture
-    def mqtt_client(self):
-        """Create a BambuMQTTClient instance for testing."""
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        return client
 
     def test_timelapse_flag_initializes_to_false(self, mqtt_client):
         """Verify _timelapse_during_print starts as False."""
@@ -77,128 +85,20 @@ class TestTimelapseTracking:
         assert mqtt_client.state.timelapse is False
         assert mqtt_client._timelapse_during_print is True
 
-    def test_timelapse_flag_from_print_data(self, mqtt_client):
-        """Verify timelapse flag is set from print data (not just xcam)."""
-        # Simulate print running
+    @pytest.mark.parametrize("timelapse", [True, False], ids=["enabled", "disabled"])
+    def test_top_level_timelapse_reaches_completion(self, mqtt_client, timelapse):
+        completed = {}
+        mqtt_client.on_print_complete = completed.update
         mqtt_client._was_running = True
-        mqtt_client.state.timelapse = False
-        mqtt_client._timelapse_during_print = False
-
-        # Manually test the timelapse parsing logic from _parse_print_data
-        # This tests the "timelapse" field in the main print data
-        data = {"timelapse": True}
-        mqtt_client.state.timelapse = data["timelapse"] is True
-        if mqtt_client.state.timelapse and mqtt_client._was_running:
-            mqtt_client._timelapse_during_print = True
-
-        assert mqtt_client._timelapse_during_print is True
-
-
-class TestPrintCompletionWithTimelapse:
-    """Tests for print completion including timelapse flag."""
-
-    @pytest.fixture
-    def mqtt_client(self):
-        """Create a BambuMQTTClient instance for testing."""
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        return client
-
-    def test_print_complete_includes_timelapse_flag(self, mqtt_client):
-        """Verify print complete callback includes timelapse_was_active."""
-        # Set up completion callback
-        callback_data = {}
-
-        def on_complete(data):
-            callback_data.update(data)
-
-        mqtt_client.on_print_complete = on_complete
-
-        # Simulate a print that had timelapse active
-        mqtt_client._was_running = True
-        mqtt_client._completion_triggered = False
-        mqtt_client._timelapse_during_print = True
         mqtt_client._previous_gcode_state = "RUNNING"
-        mqtt_client._previous_gcode_file = "test.gcode"
-        mqtt_client.state.subtask_name = "Test Print"
-
-        # Simulate print finish
-        mqtt_client.state.state = "FINISH"
-
-        # Manually trigger the completion logic (simplified)
-        # In real code this happens in _parse_print_data
-        should_trigger = (
-            mqtt_client.state.state in ("FINISH", "FAILED")
-            and not mqtt_client._completion_triggered
-            and mqtt_client.on_print_complete
-            and mqtt_client._previous_gcode_state == "RUNNING"
+        mqtt_client._process_message(
+            {"print": {"gcode_state": "RUNNING", "gcode_file": "test.gcode", "timelapse": timelapse}}
         )
+        assert mqtt_client.state.timelapse is timelapse
+        assert mqtt_client._timelapse_during_print is timelapse
 
-        if should_trigger:
-            status = "completed" if mqtt_client.state.state == "FINISH" else "failed"
-            timelapse_was_active = mqtt_client._timelapse_during_print
-            mqtt_client._completion_triggered = True
-            mqtt_client._was_running = False
-            mqtt_client._timelapse_during_print = False
-            mqtt_client.on_print_complete(
-                {
-                    "status": status,
-                    "filename": mqtt_client._previous_gcode_file,
-                    "subtask_name": mqtt_client.state.subtask_name,
-                    "timelapse_was_active": timelapse_was_active,
-                }
-            )
-
-        assert "timelapse_was_active" in callback_data
-        assert callback_data["timelapse_was_active"] is True
-
-    def test_print_complete_timelapse_flag_false_when_no_timelapse(self, mqtt_client):
-        """Verify timelapse_was_active is False when no timelapse during print."""
-        callback_data = {}
-
-        def on_complete(data):
-            callback_data.update(data)
-
-        mqtt_client.on_print_complete = on_complete
-
-        # Print without timelapse
-        mqtt_client._was_running = True
-        mqtt_client._completion_triggered = False
-        mqtt_client._timelapse_during_print = False  # No timelapse
-        mqtt_client._previous_gcode_state = "RUNNING"
-        mqtt_client._previous_gcode_file = "test.gcode"
-        mqtt_client.state.subtask_name = "Test Print"
-        mqtt_client.state.state = "FINISH"
-
-        # Trigger completion
-        timelapse_was_active = mqtt_client._timelapse_during_print
-        mqtt_client.on_print_complete(
-            {
-                "status": "completed",
-                "filename": mqtt_client._previous_gcode_file,
-                "subtask_name": mqtt_client.state.subtask_name,
-                "timelapse_was_active": timelapse_was_active,
-            }
-        )
-
-        assert callback_data["timelapse_was_active"] is False
-
-    def test_timelapse_flag_reset_after_completion(self, mqtt_client):
-        """Verify _timelapse_during_print is reset after print completion."""
-        mqtt_client._timelapse_during_print = True
-        mqtt_client._was_running = True
-        mqtt_client._completion_triggered = False
-
-        # Simulate completion reset
-        mqtt_client._completion_triggered = True
-        mqtt_client._was_running = False
-        mqtt_client._timelapse_during_print = False
-
+        mqtt_client._process_message({"print": {"gcode_state": "FINISH", "gcode_file": "test.gcode"}})
+        assert completed["timelapse_was_active"] is timelapse
         assert mqtt_client._timelapse_during_print is False
 
 
@@ -209,31 +109,13 @@ class TestRealisticMessageFlow:
     including the order of xcam parsing vs state detection.
     """
 
-    @pytest.fixture
-    def mqtt_client(self):
-        """Create a BambuMQTTClient instance for testing."""
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        return client
-
     def test_timelapse_detected_at_print_start_in_same_message(self, mqtt_client):
         """Test that timelapse is detected when xcam and state come in same message.
 
         This is the critical race condition test - xcam data is parsed BEFORE
         state detection, so the timelapse flag must be set AFTER _was_running is True.
         """
-        # Callbacks to track events
-        start_callback_data = {}
-
-        def on_start(data):
-            start_callback_data.update(data)
-
-        mqtt_client.on_print_start = on_start
+        mqtt_client.on_print_start = lambda data: None
 
         # Initial state - idle
         mqtt_client._was_running = False
@@ -333,14 +215,8 @@ class TestRealisticMessageFlow:
         start_data = {}
         complete_data = {}
 
-        def on_start(data):
-            start_data.update(data)
-
-        def on_complete(data):
-            complete_data.update(data)
-
-        mqtt_client.on_print_start = on_start
-        mqtt_client.on_print_complete = on_complete
+        mqtt_client.on_print_start = start_data.update
+        mqtt_client.on_print_complete = complete_data.update
         # Seed a prior state so the first RUNNING push is treated as a real
         # state transition rather than a Bambuddy-restart catch-up (#1304).
         mqtt_client._previous_gcode_state = "IDLE"
@@ -400,11 +276,8 @@ class TestRealisticMessageFlow:
         """Test that failed print also includes timelapse flag."""
         complete_data = {}
 
-        def on_complete(data):
-            complete_data.update(data)
-
         mqtt_client.on_print_start = lambda data: None
-        mqtt_client.on_print_complete = on_complete
+        mqtt_client.on_print_complete = complete_data.update
 
         # Start with timelapse
         mqtt_client._process_message(
@@ -442,45 +315,14 @@ class TestPrePrintFailureCompletion:
     or _was_running == True) left the queue item stuck at 'printing' forever.
     """
 
-    @pytest.fixture
-    def mqtt_client(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        return BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-
-    def test_prepare_to_failed_triggers_completion(self, mqtt_client):
-        """PREPARE -> FAILED must fire on_print_complete (wrong nozzle size etc.)."""
+    @pytest.mark.parametrize("previous_state", ["PREPARE", "SLICING"])
+    def test_pre_print_failure_triggers_completion(self, mqtt_client, previous_state):
+        """A pre-print failure such as a wrong nozzle must fire on_print_complete."""
         complete_data = {}
         mqtt_client.on_print_start = lambda data: None
-        mqtt_client.on_print_complete = lambda data: complete_data.update(data)
+        mqtt_client.on_print_complete = complete_data.update
 
-        mqtt_client._previous_gcode_state = "PREPARE"
-        mqtt_client._was_running = False
-        mqtt_client._completion_triggered = False
-
-        mqtt_client._process_message(
-            {
-                "print": {
-                    "gcode_state": "FAILED",
-                    "gcode_file": "/data/Metadata/plate_1.gcode",
-                    "subtask_name": "WrongNozzle",
-                }
-            }
-        )
-
-        assert complete_data.get("status") == "failed"
-
-    def test_slicing_to_failed_triggers_completion(self, mqtt_client):
-        """SLICING -> FAILED also treated as a pre-print failure."""
-        complete_data = {}
-        mqtt_client.on_print_start = lambda data: None
-        mqtt_client.on_print_complete = lambda data: complete_data.update(data)
-
-        mqtt_client._previous_gcode_state = "SLICING"
+        mqtt_client._previous_gcode_state = previous_state
         mqtt_client._was_running = False
         mqtt_client._completion_triggered = False
 
@@ -571,18 +413,6 @@ class TestPrePrintFailureCompletion:
 
 class TestAMSDataMerging:
     """Tests for AMS data merging, particularly handling empty slots."""
-
-    @pytest.fixture
-    def mqtt_client(self):
-        """Create a BambuMQTTClient instance for testing."""
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        return client
 
     def test_empty_slot_clears_tray_type(self, mqtt_client):
         """Test that empty slot update clears tray_type (Issue #147).
@@ -1070,7 +900,51 @@ class TestAMSDataMerging:
         assert ams_data[1]["tray"][0]["tray_type"] == "PETG", "AMS1 slot 0 preserved"
 
 
-class TestAMSTrayStateClearning:
+class _H2DFixtureMixin:
+    """Mixin providing a pre-configured H2D Pro client."""
+
+    @pytest.fixture
+    def mqtt_client(self):
+        from backend.app.services.bambu_mqtt import BambuMQTTClient
+
+        return BambuMQTTClient(
+            ip_address="192.168.1.100",
+            serial_number="TEST_H2D",
+            access_code="12345678",
+        )
+
+    @pytest.fixture
+    def h2d_client(self, mqtt_client):
+        """Pre-configure as H2D Pro: dual-nozzle + ams_extruder_map."""
+        mqtt_client._process_message(
+            {
+                "print": {
+                    "device": {
+                        "extruder": {
+                            "info": [
+                                {"id": 0, "snow": 0xFF00FF},
+                                {"id": 1, "snow": 0xFF00FF},
+                            ],
+                            "state": 0x0001,  # right extruder active
+                        }
+                    },
+                    "ams": {
+                        "ams": [
+                            {"id": 0, "info": "2003", "tray": [{"id": i} for i in range(4)]},
+                            {"id": 128, "info": "2104", "tray": [{"id": 0}]},
+                        ],
+                        "tray_now": "255",
+                        "tray_exist_bits": "1000f",
+                    },
+                }
+            }
+        )
+        assert mqtt_client._is_dual_nozzle is True
+        assert mqtt_client.state.ams_extruder_map == {"0": 0, "128": 1}
+        return mqtt_client
+
+
+class TestAMSTrayStateClearning(_H2DFixtureMixin):
     """Tests for AMS tray state-based clearing (#784).
 
     Some printers (e.g. H2D) only send {id, state} in incremental MQTT
@@ -1078,17 +952,6 @@ class TestAMSTrayStateClearning:
     other values (9=empty, 10=spool present but filament not in feeder)
     should clear stale tray data that was set from an earlier pushall.
     """
-
-    @pytest.fixture
-    def mqtt_client(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST_H2D",
-            access_code="12345678",
-        )
-        return client
 
     def _seed_loaded_tray(self, mqtt_client):
         """Seed AMS 0 with a fully loaded tray (state=11) and an empty slot."""
@@ -1213,22 +1076,21 @@ class TestAMSTrayStateClearning:
         assert tray0["tray_color"] == "00FF00FF"
         assert tray0["remain"] == 75
 
-    def test_no_clearing_when_tray_type_already_empty(self, mqtt_client):
-        """Don't re-clear a tray that's already empty (avoids log spam)."""
+    def test_no_clearing_when_tray_type_already_empty(self, mqtt_client, caplog):
+        """A second empty-tray report does not repeat the stale-data clear."""
         self._seed_loaded_tray(mqtt_client)
 
-        # First unload clears
-        update = {
-            "ams": [{"id": 0, "tray": [{"id": 0, "state": 10}, {"id": 1, "state": 11}]}],
-            "power_on_flag": False,
-        }
-        mqtt_client._handle_ams_data(update)
-        assert mqtt_client.state.raw_data["ams"][0]["tray"][0]["tray_type"] == ""
+        with caplog.at_level(logging.INFO, logger="backend.app.services.bambu_mqtt"):
+            for _ in range(2):
+                mqtt_client._handle_ams_data(
+                    {
+                        "ams": [{"id": 0, "tray": [{"id": 0, "state": 10}, {"id": 1, "state": 11}]}],
+                        "power_on_flag": False,
+                    }
+                )
+                assert mqtt_client.state.raw_data["ams"][0]["tray"][0]["tray_type"] == ""
 
-        # Second identical update should not trigger clearing again
-        # (merged_tray.get("tray_type") is already empty/falsy)
-        mqtt_client._handle_ams_data(update)
-        assert mqtt_client.state.raw_data["ams"][0]["tray"][0]["tray_type"] == ""
+        assert sum("clearing stale tray data" in record.message for record in caplog.records) == 1
 
     def test_reload_after_unload_restores_data(self, mqtt_client):
         """After clearing via state=10, a full update with state=11 restores data."""
@@ -1396,15 +1258,6 @@ class TestApplyTrayExistBitsHelper:
         assert units[0]["tray"][0]["tray_type"] == "PLA"
         assert units[0]["tray"][1]["tray_type"] == ""
 
-    def test_promotes_state_to_int_nine(self):
-        """Downstream `tray_state in {9, 10}` uses `==` — int 9, not "9"."""
-        from backend.app.services.bambu_mqtt import apply_tray_exist_bits
-
-        units = [{"id": 0, "tray": [{"id": 0, "state": "11"}]}]
-        apply_tray_exist_bits(units, "0", power_on_flag=True)
-        assert units[0]["tray"][0]["state"] == 9
-        assert isinstance(units[0]["tray"][0]["state"], int)
-
     def test_ams_ht_unit_now_handled_not_skipped(self):
         """AMS-HT (id 128-135) is no longer skipped: it uses its own bit at
         16+(ams_id-128). With all bits 0 the HT slot clears like any other
@@ -1463,6 +1316,7 @@ class TestApplyTrayExistBitsHelper:
         # No tray_type to clear → cleared counter stays 0 but state is set.
         assert cleared == 0
         assert units[0]["tray"][0]["state"] == 9
+        assert isinstance(units[0]["tray"][0]["state"], int)
 
     def test_annotate_exists_marks_present_and_absent(self):
         """#2527: annotate_exists writes the tray_exist_bits presence bit onto
@@ -1577,18 +1431,6 @@ class TestApplyTrayExistBitsHelper:
 
 class TestNozzleRackData:
     """Tests for nozzle rack data parsing from H2 series device.nozzle.info."""
-
-    @pytest.fixture
-    def mqtt_client(self):
-        """Create a BambuMQTTClient instance for testing."""
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        return client
 
     def test_h2c_nozzle_rack_populated_with_8_entries(self, mqtt_client):
         """H2C provides 8 nozzle entries: IDs 0,1 (L/R hotend) + 16-21 (rack)."""
@@ -1841,17 +1683,6 @@ class TestRequestTopicFailSafe:
         BambuMQTTClient._request_topic_cache.clear()
         BambuMQTTClient._request_topic_probe_failures.clear()
 
-    @pytest.fixture
-    def mqtt_client(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        return client
-
     def test_request_topic_supported_by_default(self, mqtt_client):
         """Request topic subscription is attempted by default."""
         assert mqtt_client._request_topic_supported is True
@@ -1901,7 +1732,6 @@ class TestRequestTopicFailSafe:
         and the subscription is retried on the next connection. A printer that
         really does refuse answers the same way every time.
         """
-        import time
 
         mqtt_client._request_topic_sub_time = time.time()
         mqtt_client._request_topic_confirmed = False
@@ -1920,8 +1750,6 @@ class TestRequestTopicFailSafe:
 
     def test_disconnect_after_confirmation_does_not_disable(self, mqtt_client):
         """Disconnect after SUBACK confirmation keeps request topic enabled."""
-        import time
-
         mqtt_client._request_topic_sub_time = time.time()
         mqtt_client._request_topic_confirmed = True
         mqtt_client._last_message_time = 0.0
@@ -1929,11 +1757,10 @@ class TestRequestTopicFailSafe:
         mqtt_client._on_disconnect(None, None)
 
         assert mqtt_client._request_topic_supported is True
+        assert mqtt_client.serial_number not in mqtt_client._request_topic_probe_failures
 
     def test_late_disconnect_does_not_disable(self, mqtt_client):
         """Disconnect long after subscription (>10s) doesn't blame request topic."""
-        import time
-
         mqtt_client._request_topic_sub_time = time.time() - 30.0
         mqtt_client._request_topic_confirmed = False
         mqtt_client._last_message_time = 0.0
@@ -1941,6 +1768,7 @@ class TestRequestTopicFailSafe:
         mqtt_client._on_disconnect(None, None)
 
         assert mqtt_client._request_topic_supported is True
+        assert mqtt_client.serial_number not in mqtt_client._request_topic_probe_failures
 
     def test_on_connect_skips_request_topic_when_unsupported(self, mqtt_client):
         """After marking unsupported, reconnect skips request topic subscription."""
@@ -2153,18 +1981,6 @@ class TestRequestTopicIsCaptured:
 class TestRequestTopicAmsMapping:
     """Tests for capturing ams_mapping from the MQTT request topic."""
 
-    @pytest.fixture
-    def mqtt_client(self):
-        """Create a BambuMQTTClient instance for testing."""
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        return client
-
     def test_captured_ams_mapping_initializes_to_none(self, mqtt_client):
         """Verify _captured_ams_mapping starts as None."""
         assert mqtt_client._captured_ams_mapping is None
@@ -2186,6 +2002,7 @@ class TestRequestTopicAmsMapping:
         data = {
             "print": {
                 "command": "pause",
+                "ams_mapping": [5],
             }
         }
         mqtt_client._handle_request_message(data)
@@ -2230,10 +2047,7 @@ class TestRequestTopicAmsMapping:
         """on_print_start callback data includes captured ams_mapping."""
         start_data = {}
 
-        def on_start(data):
-            start_data.update(data)
-
-        mqtt_client.on_print_start = on_start
+        mqtt_client.on_print_start = start_data.update
         mqtt_client._captured_ams_mapping = [0, 4, -1, -1]
         # Seed a prior state so the first RUNNING push is treated as a real
         # state transition rather than a Bambuddy-restart catch-up (#1304).
@@ -2256,10 +2070,7 @@ class TestRequestTopicAmsMapping:
         """on_print_start callback has ams_mapping=None when no mapping captured."""
         start_data = {}
 
-        def on_start(data):
-            start_data.update(data)
-
-        mqtt_client.on_print_start = on_start
+        mqtt_client.on_print_start = start_data.update
         # Seed a prior state so the first RUNNING push is treated as a real
         # state transition rather than a Bambuddy-restart catch-up (#1304).
         mqtt_client._previous_gcode_state = "IDLE"
@@ -2293,10 +2104,7 @@ class TestRequestTopicAmsMapping:
         """
         start_data = {}
 
-        def on_start(data):
-            start_data.update(data)
-
-        mqtt_client.on_print_start = on_start
+        mqtt_client.on_print_start = start_data.update
         # Explicit: this simulates a fresh Bambuddy process attaching to a
         # printer that's already in the middle of a print.
         mqtt_client._previous_gcode_state = None
@@ -2323,11 +2131,8 @@ class TestRequestTopicAmsMapping:
         """on_print_complete callback data includes captured ams_mapping."""
         complete_data = {}
 
-        def on_complete(data):
-            complete_data.update(data)
-
         mqtt_client.on_print_start = lambda d: None
-        mqtt_client.on_print_complete = on_complete
+        mqtt_client.on_print_complete = complete_data.update
         mqtt_client._captured_ams_mapping = [0, 9, -1, -1]
 
         # Start print
@@ -2388,11 +2193,8 @@ class TestRequestTopicAmsMapping:
         """Full flow: slicer sends print command → MQTT captures mapping → completion delivers it."""
         complete_data = {}
 
-        def on_complete(data):
-            complete_data.update(data)
-
         mqtt_client.on_print_start = lambda d: None
-        mqtt_client.on_print_complete = on_complete
+        mqtt_client.on_print_complete = complete_data.update
 
         # 1. Slicer sends print command (captured from request topic)
         mqtt_client._handle_request_message(
@@ -2480,11 +2282,6 @@ def _extruder_state_payload(state_val):
     }
 
 
-# ---------------------------------------------------------------------------
-# 1. Single-nozzle X1E — direct passthrough
-# ---------------------------------------------------------------------------
-
-
 class TestTrayNowSingleNozzleX1E:
     """Single-nozzle, 1 AMS — tray_now is a direct passthrough."""
 
@@ -2522,11 +2319,6 @@ class TestTrayNowSingleNozzleX1E:
         mqtt_client._process_message(_ams_payload(255))
         assert mqtt_client.state.tray_now == 255
         assert mqtt_client.state.last_loaded_tray == 2
-
-
-# ---------------------------------------------------------------------------
-# 2. Single-nozzle P2S — multiple AMS, global IDs pass through
-# ---------------------------------------------------------------------------
 
 
 class TestTrayNowSingleNozzleP2S:
@@ -2581,84 +2373,27 @@ class TestTrayNowP2SMultiAmsDisambiguation:
         )
         return client
 
-    def test_resolves_ams1_slot1_from_mapping(self, mqtt_client):
-        """tray_now=1 with mapping=[257] → global ID 5 (AMS1-T1).
-
-        257 snow-decoded: ams_hw_id=1, slot=1 → global 1*4+1=5.
-        """
-        # Set mapping field in raw_data (as the MQTT handler would)
-        mqtt_client.state.raw_data["mapping"] = [257]
-        mqtt_client._process_message(
-            _ams_payload(1, ams_exist_bits="3")  # '3' = 0b11 → AMS 0 and 1
-        )
-        assert mqtt_client.state.tray_now == 5
-
-    def test_resolves_ams1_slot0_from_mapping(self, mqtt_client):
-        """tray_now=0 with mapping=[256] → global ID 4 (AMS1-T0).
-
-        256 snow-decoded: ams_hw_id=1, slot=0 → global 1*4+0=4.
-        """
-        mqtt_client.state.raw_data["mapping"] = [256]
-        mqtt_client._process_message(_ams_payload(0, ams_exist_bits="3"))
-        assert mqtt_client.state.tray_now == 4
-
-    def test_resolves_ams1_slot3_from_mapping(self, mqtt_client):
-        """tray_now=3 with mapping=[259] → global ID 7 (AMS1-T3).
-
-        259 snow-decoded: ams_hw_id=1, slot=3 → global 1*4+3=7.
-        """
-        mqtt_client.state.raw_data["mapping"] = [259]
-        mqtt_client._process_message(_ams_payload(3, ams_exist_bits="3"))
-        assert mqtt_client.state.tray_now == 7
-
-    def test_ams0_slot_unchanged_when_mapping_confirms_ams0(self, mqtt_client):
-        """tray_now=1 with mapping=[1] → stays 1 (AMS0-T1).
-
-        1 snow-decoded: ams_hw_id=0, slot=1 → global 0*4+1=1.
-        """
-        mqtt_client.state.raw_data["mapping"] = [1]
-        mqtt_client._process_message(_ams_payload(1, ams_exist_bits="3"))
-        assert mqtt_client.state.tray_now == 1
-
-    def test_multicolor_resolves_ams1_from_multi_entry_mapping(self, mqtt_client):
-        """Multi-color print: mapping=[0, 257] → tray_now=1 resolves to AMS1-T1 (5).
-
-        Entry 0: ams_hw_id=0, slot=0 (local 0) — doesn't match tray_now=1.
-        Entry 257: ams_hw_id=1, slot=1 (local 1) — matches tray_now=1 → global 5.
-        """
-        mqtt_client.state.raw_data["mapping"] = [0, 257]
-        mqtt_client._process_message(_ams_payload(1, ams_exist_bits="3"))
-        assert mqtt_client.state.tray_now == 5
-
-    def test_multicolor_four_slot_mapping(self, mqtt_client):
-        """mapping=[65535, 65535, 65535, 257] → tray_now=1 resolves to global 5.
-
-        Only entry 257 has local slot=1, other entries are unmapped (65535).
-        Reproduces exact data from issue #420 support package.
-        """
-        mqtt_client.state.raw_data["mapping"] = [65535, 65535, 65535, 257]
-        mqtt_client._process_message(_ams_payload(1, ams_exist_bits="3"))
-        assert mqtt_client.state.tray_now == 5
-
-    def test_ambiguous_mapping_falls_back_to_local_slot(self, mqtt_client):
-        """Two AMS units with same local slot in mapping → ambiguous, keep local slot.
-
-        mapping=[1, 257]: both have local slot 1 (AMS0-T1 and AMS1-T1).
-        Cannot disambiguate → fall back to tray_now=1.
-        """
-        mqtt_client.state.raw_data["mapping"] = [1, 257]
-        mqtt_client._process_message(_ams_payload(1, ams_exist_bits="3"))
-        assert mqtt_client.state.tray_now == 1
+    @pytest.mark.parametrize(
+        ("tray", "mapping", "expected"),
+        [
+            pytest.param(1, [257], 5, id="ams1-slot1"),
+            pytest.param(0, [256], 4, id="ams1-slot0"),
+            pytest.param(3, [259], 7, id="ams1-slot3"),
+            pytest.param(1, [1], 1, id="ams0-confirmed"),
+            pytest.param(1, [0, 257], 5, id="multicolor"),
+            pytest.param(1, [65535, 65535, 65535, 257], 5, id="unmapped-slots-issue-420"),
+            pytest.param(1, [1, 257], 1, id="ambiguous"),
+            pytest.param(1, [], 1, id="empty"),
+        ],
+    )
+    def test_disambiguates_local_tray_from_mapping(self, mqtt_client, tray, mapping, expected):
+        mqtt_client.state.raw_data["mapping"] = mapping
+        mqtt_client._process_message(_ams_payload(tray, ams_exist_bits="3"))  # AMS 0 and 1
+        assert mqtt_client.state.tray_now == expected
 
     def test_no_mapping_falls_back_to_local_slot(self, mqtt_client):
         """No mapping field available → fall back to raw tray_now."""
         # No mapping in raw_data (e.g. manual filament load, not during print)
-        mqtt_client._process_message(_ams_payload(1, ams_exist_bits="3"))
-        assert mqtt_client.state.tray_now == 1
-
-    def test_empty_mapping_falls_back_to_local_slot(self, mqtt_client):
-        """Empty mapping list → fall back to raw tray_now."""
-        mqtt_client.state.raw_data["mapping"] = []
         mqtt_client._process_message(_ams_payload(1, ams_exist_bits="3"))
         assert mqtt_client.state.tray_now == 1
 
@@ -2695,91 +2430,41 @@ class TestTrayNowP2SMultiAmsDisambiguation:
 class TestResolveLocalSlotFromMapping:
     """Unit tests for _resolve_local_slot_from_mapping static method."""
 
-    def test_single_match_ams0(self):
+    @pytest.mark.parametrize(
+        ("tray", "mapping", "expected"),
+        [
+            pytest.param(1, [1], 1, id="single-match-ams0"),
+            pytest.param(1, [257], 5, id="single-match-ams1"),
+            pytest.param(2, [514], 10, id="single-match-ams2"),
+            pytest.param(1, [65535, 65535, 65535, 257], 5, id="unmapped-entries-skipped"),
+            pytest.param(2, [0], None, id="no-match-returns-none"),
+            pytest.param(1, [1, 257], None, id="ambiguous-returns-none"),
+            pytest.param(1, None, None, id="none-mapping-returns-none"),
+            pytest.param(1, [], None, id="empty-mapping-returns-none"),
+            pytest.param(0, [32768], 128, id="ams-ht-slot0-match"),
+        ],
+    )
+    def test_resolve_mapping(self, tray, mapping, expected):
         from backend.app.services.bambu_mqtt import BambuMQTTClient
 
-        assert BambuMQTTClient._resolve_local_slot_from_mapping(1, [1]) == 1
+        assert BambuMQTTClient._resolve_local_slot_from_mapping(tray, mapping) == expected
 
-    def test_single_match_ams1(self):
+    @pytest.mark.parametrize(
+        ("tray", "mapping", "units", "expected"),
+        [
+            pytest.param(1, [1, 513], [1, 2], 9, id="units-narrow-ambiguous-match"),
+            pytest.param(2, [514], [0], 10, id="units-do-not-drop-a-single-match"),
+            pytest.param(3, [3, 259], [0, 1], None, id="units-still-ambiguous-returns-none"),
+        ],
+    )
+    def test_resolve_mapping_with_units(self, tray, mapping, units, expected):
         from backend.app.services.bambu_mqtt import BambuMQTTClient
 
-        # 257 = 1*256 + 1 → AMS1 slot1 → global 5
-        assert BambuMQTTClient._resolve_local_slot_from_mapping(1, [257]) == 5
-
-    def test_single_match_ams2(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        # 514 = 2*256 + 2 → AMS2 slot2 → global 10
-        assert BambuMQTTClient._resolve_local_slot_from_mapping(2, [514]) == 10
-
-    def test_unmapped_entries_skipped(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        assert BambuMQTTClient._resolve_local_slot_from_mapping(1, [65535, 65535, 65535, 257]) == 5
-
-    def test_no_match_returns_none(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        # mapping has slot 0 only, looking for slot 2
-        assert BambuMQTTClient._resolve_local_slot_from_mapping(2, [0]) is None
-
-    def test_ambiguous_returns_none(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        # Both AMS0 slot1 (1) and AMS1 slot1 (257) → ambiguous
-        assert BambuMQTTClient._resolve_local_slot_from_mapping(1, [1, 257]) is None
-
-    def test_none_mapping_returns_none(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        assert BambuMQTTClient._resolve_local_slot_from_mapping(1, None) is None
-
-    def test_empty_mapping_returns_none(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        assert BambuMQTTClient._resolve_local_slot_from_mapping(1, []) is None
-
-    def test_ams_ht_slot0_match(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        # AMS-HT id=128: snow = 128*256 + 0 = 32768
-        assert BambuMQTTClient._resolve_local_slot_from_mapping(0, [32768]) == 128
-
-    def test_units_narrow_ambiguous_match(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        # AMS0 slot1 and AMS2 slot1 both mapped; only AMS 2 is on this extruder
-        assert BambuMQTTClient._resolve_local_slot_from_mapping(1, [1, 513], [1, 2]) == 9
-
-    def test_units_do_not_drop_a_single_match(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        # One candidate stands even when the extruder map doesn't list its unit
-        assert BambuMQTTClient._resolve_local_slot_from_mapping(2, [514], [0]) == 10
-
-    def test_units_still_ambiguous_returns_none(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        assert BambuMQTTClient._resolve_local_slot_from_mapping(3, [3, 259], [0, 1]) is None
+        assert BambuMQTTClient._resolve_local_slot_from_mapping(tray, mapping, units) == expected
 
 
-# ---------------------------------------------------------------------------
-# 3. H2D Pro — initial state detection
-# ---------------------------------------------------------------------------
-
-
-class TestTrayNowDualNozzleH2DSetup:
+class TestTrayNowDualNozzleH2DSetup(_H2DFixtureMixin):
     """H2D Pro initial state detection."""
-
-    @pytest.fixture
-    def mqtt_client(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        return BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST_H2D",
-            access_code="12345678",
-        )
 
     def test_dual_nozzle_detected_from_extruder_info(self, mqtt_client):
         """2 entries in device.extruder.info → _is_dual_nozzle=True."""
@@ -2793,44 +2478,13 @@ class TestTrayNowDualNozzleH2DSetup:
         )
         assert mqtt_client._is_dual_nozzle is True
 
-    def test_ams_extruder_map_parsed_from_info_field(self, mqtt_client):
-        """AMS info field is hex: 0x2003 → ext 0 (right), 0x2104 → ext 1 (left)."""
-        # MQTT sends info as string; BambuStudio parses as hex via stoull(str, 16)
-        ams_units = [
-            {"id": 0, "info": "2003", "tray": [{"id": i} for i in range(4)]},
-            {"id": 128, "info": "2104", "tray": [{"id": 0}]},
-        ]
-        payload = {
-            "print": {
-                "ams": {
-                    "ams": ams_units,
-                    "tray_now": "255",
-                    "tray_exist_bits": "1000f",
-                },
-            }
-        }
-        mqtt_client._process_message(payload)
-
-        # 0x2003: bits 8-11 = (0x2003 >> 8) & 0xF = 0x20 & 0xF = 0 → extruder 0 (right)
-        # 0x2104: bits 8-11 = (0x2104 >> 8) & 0xF = 0x21 & 0xF = 1 → extruder 1 (left)
-        assert mqtt_client.state.ams_extruder_map == {"0": 0, "128": 1}
-
     def test_ams_extruder_map_real_h2d_values(self, mqtt_client):
         """Real H2D MQTT values: AMS2 Pro on right, AMS-HT on left."""
         ams_units = [
             {"id": 0, "info": "10001003", "tray": [{"id": i} for i in range(4)]},
             {"id": 128, "info": "10002104", "tray": [{"id": 0}]},
         ]
-        payload = {
-            "print": {
-                "ams": {
-                    "ams": ams_units,
-                    "tray_now": "255",
-                    "tray_exist_bits": "1000a",
-                },
-            }
-        }
-        mqtt_client._process_message(payload)
+        mqtt_client._process_message(_ams_payload(255, ams_units, tray_exist_bits="1000a"))
 
         # 0x10001003: bits 8-11 = (0x10001003 >> 8) & 0xF = 0x10 & 0xF = 0 → right
         # 0x10002104: bits 8-11 = (0x10002104 >> 8) & 0xF = 0x21 & 0xF = 1 → left
@@ -2841,49 +2495,23 @@ class TestTrayNowDualNozzleH2DSetup:
         ams_units = [
             {"id": 0, "info": "e03", "tray": [{"id": i} for i in range(4)]},
         ]
-        payload = {
-            "print": {
-                "ams": {
-                    "ams": ams_units,
-                    "tray_now": "255",
-                    "tray_exist_bits": "f",
-                },
-            }
-        }
-        mqtt_client._process_message(payload)
+        mqtt_client._process_message(_ams_payload(255, ams_units, tray_exist_bits="f"))
         assert mqtt_client.state.ams_extruder_map == {}
 
     def test_ams_extruder_map_partial_update_preserves_entries(self, mqtt_client):
         """Partial MQTT update with one AMS should not overwrite other entries."""
         # First: full update with both AMS units
-        full_payload = {
-            "print": {
-                "ams": {
-                    "ams": [
-                        {"id": 0, "info": "2003", "tray": [{"id": i} for i in range(4)]},
-                        {"id": 128, "info": "2104", "tray": [{"id": 0}]},
-                    ],
-                    "tray_now": "255",
-                    "tray_exist_bits": "1000f",
-                },
-            }
-        }
-        mqtt_client._process_message(full_payload)
+        # Hex info bits 8–11 identify the extruder: 0x2003 is right, 0x2104 is left.
+        ams_units = [
+            {"id": 0, "info": "2003", "tray": [{"id": i} for i in range(4)]},
+            {"id": 128, "info": "2104", "tray": [{"id": 0}]},
+        ]
+        mqtt_client._process_message(_ams_payload(255, ams_units, tray_exist_bits="1000f"))
         assert mqtt_client.state.ams_extruder_map == {"0": 0, "128": 1}
 
         # Then: partial update with only AMS 0 (no info field this time)
-        partial_payload = {
-            "print": {
-                "ams": {
-                    "ams": [
-                        {"id": 0, "tray": [{"id": 0, "remain": 50}]},
-                    ],
-                    "tray_now": "0",
-                    "tray_exist_bits": "1000f",
-                },
-            }
-        }
-        mqtt_client._process_message(partial_payload)
+        ams_units = [{"id": 0, "tray": [{"id": 0, "remain": 50}]}]
+        mqtt_client._process_message(_ams_payload(0, ams_units, tray_exist_bits="1000f"))
         # Both entries should still be present
         assert mqtt_client.state.ams_extruder_map == {"0": 0, "128": 1}
 
@@ -2929,55 +2557,6 @@ class TestTrayNowDualNozzleH2DSetup:
 
 # ---------------------------------------------------------------------------
 # Shared H2D fixture for classes 4-8
-# ---------------------------------------------------------------------------
-
-
-class _H2DFixtureMixin:
-    """Mixin providing a pre-configured H2D Pro client."""
-
-    @pytest.fixture
-    def mqtt_client(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        return BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST_H2D",
-            access_code="12345678",
-        )
-
-    @pytest.fixture
-    def h2d_client(self, mqtt_client):
-        """Pre-configure as H2D Pro: dual-nozzle + ams_extruder_map."""
-        mqtt_client._process_message(
-            {
-                "print": {
-                    "device": {
-                        "extruder": {
-                            "info": [
-                                {"id": 0, "snow": 0xFF00FF},
-                                {"id": 1, "snow": 0xFF00FF},
-                            ],
-                            "state": 0x0001,  # right extruder active
-                        }
-                    },
-                    "ams": {
-                        "ams": [
-                            {"id": 0, "info": "2003", "tray": [{"id": i} for i in range(4)]},
-                            {"id": 128, "info": "2104", "tray": [{"id": 0}]},
-                        ],
-                        "tray_now": "255",
-                        "tray_exist_bits": "1000f",
-                    },
-                }
-            }
-        )
-        assert mqtt_client._is_dual_nozzle is True
-        assert mqtt_client.state.ams_extruder_map == {"0": 0, "128": 1}
-        return mqtt_client
-
-
-# ---------------------------------------------------------------------------
-# 4. H2D Snow field disambiguation
 # ---------------------------------------------------------------------------
 
 
@@ -3080,11 +2659,6 @@ class TestTrayNowDualNozzleH2DSnow(_H2DFixtureMixin):
         assert h2d_client.state.h2d_extruder_snow == {}
 
 
-# ---------------------------------------------------------------------------
-# 5. H2D Pending target disambiguation
-# ---------------------------------------------------------------------------
-
-
 class TestTrayNowDualNozzleH2DPendingTarget(_H2DFixtureMixin):
     """Pending target disambiguation (when Bambuddy initiates load)."""
 
@@ -3099,7 +2673,6 @@ class TestTrayNowDualNozzleH2DPendingTarget(_H2DFixtureMixin):
         """FW-C7: a manual load the printer refused leaves its target pending
         (tray_now stays 255, which keeps it). A print loading the same slot
         number on another AMS much later was shown as that old target."""
-        import time
 
         h2d_client.state.pending_tray_target = 5
         h2d_client.state.pending_tray_target_at = time.monotonic() - 600
@@ -3135,11 +2708,6 @@ class TestTrayNowDualNozzleH2DPendingTarget(_H2DFixtureMixin):
         # tray_now="1" — matches pending (5%4=1), pending should win over snow
         h2d_client._process_message(_ams_payload(1))
         assert h2d_client.state.tray_now == 5
-
-
-# ---------------------------------------------------------------------------
-# 6. H2D ams_extruder_map fallback
-# ---------------------------------------------------------------------------
 
 
 class TestTrayNowDualNozzleH2DFallback(_H2DFixtureMixin):
@@ -3286,11 +2854,6 @@ class TestTrayNowDualNozzleH2DFallback(_H2DFixtureMixin):
         assert h2d_client.state.tray_change_log == [(5, 0), (7, 120)]
 
 
-# ---------------------------------------------------------------------------
-# 6b. H2D last_loaded_tray validation
-# ---------------------------------------------------------------------------
-
-
 class TestLastLoadedTrayValidation(_H2DFixtureMixin):
     """last_loaded_tray only stores physically valid tray IDs."""
 
@@ -3333,22 +2896,12 @@ class TestLastLoadedTrayValidation(_H2DFixtureMixin):
         assert h2d_client.state.last_loaded_tray == 5
 
 
-# ---------------------------------------------------------------------------
-# 7. H2D Active extruder switching
-# ---------------------------------------------------------------------------
-
-
 class TestTrayNowDualNozzleH2DActiveExtruder(_H2DFixtureMixin):
     """Active extruder switching via device.extruder.state bit 8."""
 
     def test_active_extruder_right_by_default(self, h2d_client):
         """Initial state.active_extruder == 0 (right)."""
         assert h2d_client.state.active_extruder == 0
-
-    def test_extruder_state_bit8_switches_to_left(self, h2d_client):
-        """state=0x100 → active_extruder=1 (left)."""
-        h2d_client._process_message(_extruder_state_payload(0x0100))
-        assert h2d_client.state.active_extruder == 1
 
     def test_extruder_state_bit8_switches_back_to_right(self, h2d_client):
         """Cycle 0 → 1 → 0."""
@@ -3407,7 +2960,6 @@ class TestDeviceIdentificationProbe:
         return {"print": {"device": device}}
 
     def test_logs_known_id_fields_once(self, mqtt_client, caplog):
-        import logging
 
         caplog.set_level(logging.INFO, logger="backend.app.services.bambu_mqtt")
         mqtt_client._process_message(
@@ -3420,7 +2972,6 @@ class TestDeviceIdentificationProbe:
         assert "dev_product_name" in msg
 
     def test_one_shot_does_not_repeat(self, mqtt_client, caplog):
-        import logging
 
         caplog.set_level(logging.INFO, logger="backend.app.services.bambu_mqtt")
         payload = self._device_payload({"dev_model_name": "N2S"})
@@ -3432,7 +2983,6 @@ class TestDeviceIdentificationProbe:
 
     def test_fallback_dumps_keys_when_no_known_fields(self, mqtt_client, caplog):
         """Future Bambu rename (e.g. model_name without dev_ prefix) still surfaces."""
-        import logging
 
         caplog.set_level(logging.INFO, logger="backend.app.services.bambu_mqtt")
         mqtt_client._process_message(self._device_payload({"model_name": "MysteryModel", "extruder": {"state": 0}}))
@@ -3441,11 +2991,6 @@ class TestDeviceIdentificationProbe:
         msg = matches[0].getMessage()
         assert "no known id fields" in msg
         assert "model_name" in msg and "extruder" in msg
-
-
-# ---------------------------------------------------------------------------
-# 8. H2D Full multi-message sequences
-# ---------------------------------------------------------------------------
 
 
 class TestTrayNowDualNozzleH2DFullSequence(_H2DFixtureMixin):
@@ -3466,26 +3011,6 @@ class TestTrayNowDualNozzleH2DFullSequence(_H2DFixtureMixin):
         h2d_client._process_message(_ams_payload(1))
         assert h2d_client.state.tray_now == 1
         assert h2d_client.state.last_loaded_tray == 1
-
-    def test_h2d_left_nozzle_ams_ht_lifecycle(self, h2d_client):
-        """Setup → switch left → load AMS HT → verify tray_now=128."""
-        # Switch to left extruder
-        h2d_client._process_message(_extruder_state_payload(0x0100))
-
-        # Snow: ext 1 → AMS HT slot 0
-        h2d_client._process_message(
-            _extruder_info_payload(
-                [
-                    {"id": 0, "snow": 0xFF00FF},
-                    {"id": 1, "snow": 128 << 8 | 0},
-                ]
-            )
-        )
-
-        # Printer reports tray_now="0" (AMS HT single slot)
-        h2d_client._process_message(_ams_payload(0))
-        assert h2d_client.state.tray_now == 128
-        assert h2d_client.state.last_loaded_tray == 128
 
     def test_h2d_multi_color_alternating_nozzles(self, h2d_client):
         """Multi-color print alternating between right and left nozzles.
@@ -3595,16 +3120,6 @@ class TestTrayChangeLog:
 
         assert mqtt_client.state.tray_change_log == [(1, 0)]
 
-    # Helper that mirrors the production gate at bambu_mqtt.py:1571 — tests
-    # below replicate the gate so they validate the *contract* without needing
-    # to feed a synthetic AMS push through the full _process_message path.
-    @staticmethod
-    def _record_if_change(client, tn: int) -> None:
-        if (0 <= tn <= 15) or (128 <= tn <= 135) or tn == 254:
-            if tn != client.state.last_loaded_tray and client._was_running and not client._completion_triggered:
-                client.state.tray_change_log.append((tn, client.state.layer_num))
-            client.state.last_loaded_tray = tn
-
     def test_tray_change_recorded_during_running(self, mqtt_client):
         """Tray change while RUNNING is appended to the log."""
         mqtt_client.state.state = "RUNNING"
@@ -3614,8 +3129,7 @@ class TestTrayChangeLog:
         mqtt_client.state.last_loaded_tray = 0
         mqtt_client.state.tray_change_log = [(0, 0)]
 
-        mqtt_client.state.tray_now = 1
-        self._record_if_change(mqtt_client, mqtt_client.state.tray_now)
+        mqtt_client._handle_ams_data({"tray_now": "1"})
 
         assert mqtt_client.state.tray_change_log == [(0, 0), (1, 50)]
 
@@ -3629,8 +3143,7 @@ class TestTrayChangeLog:
         mqtt_client.state.last_loaded_tray = 0
         mqtt_client.state.tray_change_log = []
 
-        mqtt_client.state.tray_now = 3
-        self._record_if_change(mqtt_client, mqtt_client.state.tray_now)
+        mqtt_client._handle_ams_data({"tray_now": "3"})
 
         assert mqtt_client.state.tray_change_log == []
 
@@ -3643,8 +3156,7 @@ class TestTrayChangeLog:
         mqtt_client.state.last_loaded_tray = 2
         mqtt_client.state.tray_change_log = [(2, 0)]
 
-        mqtt_client.state.tray_now = 5
-        self._record_if_change(mqtt_client, mqtt_client.state.tray_now)
+        mqtt_client._handle_ams_data({"tray_now": "5"})
 
         assert mqtt_client.state.tray_change_log == [(2, 0), (5, 75)]
 
@@ -3670,8 +3182,7 @@ class TestTrayChangeLog:
         mqtt_client.state.tray_change_log = [(0, 0)]
 
         # AMS auto-fallback: T0 ran out, swapped to T1 of same material
-        mqtt_client.state.tray_now = 1
-        self._record_if_change(mqtt_client, mqtt_client.state.tray_now)
+        mqtt_client._handle_ams_data({"tray_now": "1"})
 
         assert mqtt_client.state.tray_change_log == [(0, 0), (1, 42)]
 
@@ -3684,8 +3195,7 @@ class TestTrayChangeLog:
         mqtt_client.state.last_loaded_tray = 1
         mqtt_client.state.tray_change_log = [(0, 0), (1, 50)]
 
-        mqtt_client.state.tray_now = 2
-        self._record_if_change(mqtt_client, mqtt_client.state.tray_now)
+        mqtt_client._handle_ams_data({"tray_now": "2"})
 
         # Log unchanged — completion already triggered so post-print tray
         # movement (e.g. printer self-cleaning) doesn't bleed into the next
@@ -3701,8 +3211,7 @@ class TestTrayChangeLog:
         mqtt_client.state.last_loaded_tray = 2
         mqtt_client.state.tray_change_log = [(2, 0)]
 
-        mqtt_client.state.tray_now = 2
-        self._record_if_change(mqtt_client, mqtt_client.state.tray_now)
+        mqtt_client._handle_ams_data({"tray_now": "2"})
 
         assert mqtt_client.state.tray_change_log == [(2, 0)]
 
@@ -3715,27 +3224,14 @@ class TestTrayChangeLog:
         mqtt_client.state.tray_change_log = [(0, 0)]
 
         for tray, layer in [(1, 50), (3, 120), (0, 200)]:
-            mqtt_client.state.tray_now = tray
             mqtt_client.state.layer_num = layer
-            self._record_if_change(mqtt_client, tray)
+            mqtt_client._handle_ams_data({"tray_now": str(tray)})
 
         assert mqtt_client.state.tray_change_log == [(0, 0), (1, 50), (3, 120), (0, 200)]
 
 
 class TestDeveloperModeDetection:
     """Tests for developer LAN mode detection from MQTT 'fun' field."""
-
-    @pytest.fixture
-    def mqtt_client(self):
-        """Create a BambuMQTTClient instance for testing."""
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        return client
 
     def test_developer_mode_initially_none(self, mqtt_client):
         """Verify developer_mode starts as None (unknown)."""
@@ -3903,16 +3399,6 @@ class TestMqttCommandVerificationFailed:
 class TestDeveloperModeProbeInconclusive:
     """An empty probe response proves nothing and must not read as ENABLED (#2732)."""
 
-    @pytest.fixture
-    def mqtt_client(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        return BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-
     def test_empty_result_stays_unknown(self, mqtt_client):
         """P1S 01.10.00.00 echoes the command back with no `result` field at all."""
         mqtt_client._handle_dev_mode_probe_response({"command": "ams_filament_setting", "sequence_id": "3"})
@@ -3947,8 +3433,6 @@ class TestDeveloperModeProbeTimeout:
 
     @pytest.fixture
     def mqtt_client(self):
-        import time
-        from unittest.mock import MagicMock
 
         from backend.app.services.bambu_mqtt import BambuMQTTClient
 
@@ -3972,7 +3456,6 @@ class TestDeveloperModeProbeTimeout:
 
     def test_first_timeout_allows_retry(self, mqtt_client):
         """After first probe timeout, _dev_mode_probed resets to allow retry."""
-        import time
 
         data = self._make_pushall_data()
 
@@ -4000,7 +3483,6 @@ class TestDeveloperModeProbeTimeout:
         Probe timeout detection runs from paho's network thread (no asyncio
         loop), so force_reconnect_stale_session routes through socket-close
         rather than hard-reset (loop_stop from inside the loop deadlocks)."""
-        import time
 
         data = self._make_pushall_data()
         state_change_called = []
@@ -4027,7 +3509,6 @@ class TestDeveloperModeProbeTimeout:
 
     def test_successful_probe_resets_failure_counter(self, mqtt_client):
         """A probe response after a previous failure resets the counter."""
-        import time
 
         data = self._make_pushall_data()
 
@@ -4065,7 +3546,6 @@ class TestDeveloperModeProbeTimeout:
 
     def test_on_connect_resets_probe_state_but_preserves_developer_mode(self, mqtt_client):
         """_on_connect resets probe tracking but preserves cached developer_mode."""
-        import time
 
         mqtt_client._dev_mode_probed = True
         mqtt_client._dev_mode_probe_seq = "42"
@@ -4087,7 +3567,6 @@ class TestDeveloperModeProbeTimeout:
 
     def test_probe_deferred_when_connect_too_recent(self, mqtt_client):
         """Probe is deferred if less than 5s have passed since _on_connect."""
-        import time
 
         data = self._make_pushall_data()
 
@@ -4102,7 +3581,6 @@ class TestDeveloperModeProbeTimeout:
 
     def test_probe_fires_after_delay(self, mqtt_client):
         """Probe fires once 5s have passed since _on_connect."""
-        import time
 
         data = self._make_pushall_data()
 
@@ -4117,7 +3595,6 @@ class TestDeveloperModeProbeTimeout:
 
     def test_probe_fires_on_incremental_after_delay(self, mqtt_client):
         """After seeing a pushall within 5s, probe fires on later incremental message."""
-        import time
 
         pushall_data = self._make_pushall_data()
         incremental_data = {"gcode_state": "IDLE", "mc_percent": 0}  # < 30 keys
@@ -4136,7 +3613,6 @@ class TestDeveloperModeProbeTimeout:
 
     def test_no_reprobe_when_developer_mode_cached(self, mqtt_client):
         """Auto-reconnect preserves developer_mode, skipping reprobe."""
-        import time
 
         data = self._make_pushall_data()
 
@@ -4170,17 +3646,6 @@ class TestVtTrayNormalization:
     the event loop read the partially-updated state.
     """
 
-    @pytest.fixture
-    def mqtt_client(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        return client
-
     def test_vt_tray_dict_normalized_in_update_state(self, mqtt_client):
         """Verify _update_state wraps a raw vt_tray dict into a list."""
         vt_dict = {
@@ -4211,7 +3676,7 @@ class TestVtTrayNormalization:
         assert isinstance(stored, list)
         assert len(stored) == 2
 
-    def test_preserved_vt_tray_restored_before_probe(self, mqtt_client):
+    def test_preserved_vt_tray_restored_before_probe(self, mqtt_client, monkeypatch):
         """Verify preserved vt_tray is restored before dev-mode probe runs.
 
         On the first message, the incremental handler wraps vt_tray into a list
@@ -4229,7 +3694,15 @@ class TestVtTrayNormalization:
             "gcode_state": "IDLE",
             "vt_tray": {"id": "254", "tray_type": "PETG", "tray_color": "FF0000"},
         }
+        new_data.update({f"firmware_field_{i}": i for i in range(31)})
+        seen_during_probe = []
+        monkeypatch.setattr(
+            mqtt_client,
+            "_probe_developer_mode",
+            lambda: seen_during_probe.append(mqtt_client.state.raw_data["vt_tray"]),
+        )
         mqtt_client._update_state(new_data)
+        assert seen_during_probe == [[{"id": "254", "tray_type": "PLA", "tray_color": "00FF00"}]]
 
         # The preserved list (PLA/green) should take priority over new data
         stored = mqtt_client.state.raw_data["vt_tray"]
@@ -4354,7 +3827,7 @@ class TestSendDryingCommand:
         assert mqtt_client._drying_targets[128] == {"filament": "PA-CF", "temp": 80, "duration_hours": 6}
 
 
-class TestStartPrintAmsMapping:
+class TestStartPrintAmsMapping(_ConnectedMQTTClientMixin):
     """Tests for ams_mapping/ams_mapping2 construction in start_print().
 
     BambuStudio converts virtual tray IDs (254/255) to -1 in the flat
@@ -4363,31 +3836,11 @@ class TestStartPrintAmsMapping:
     with 0700_8012 "Failed to get AMS mapping table".
     """
 
-    @pytest.fixture
-    def mqtt_client(self):
-        from unittest.mock import MagicMock
-
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        client._client = MagicMock()
-        client.state.connected = True
-        return client
-
-    def _get_published_command(self, mqtt_client):
-        """Extract the parsed print command from the last publish call."""
-        call_args = mqtt_client._client.publish.call_args
-        return json.loads(call_args[0][1])["print"]
-
     def test_regular_ams_trays_preserved_in_flat_mapping(self, mqtt_client):
         """Regular AMS tray IDs pass through unchanged in flat ams_mapping."""
         mqtt_client.start_print("test.3mf", ams_mapping=[0, 5, 11])
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["ams_mapping"] == [0, 5, 11]
         assert cmd["ams_mapping2"] == [
             {"ams_id": 0, "slot_id": 0},
@@ -4399,7 +3852,7 @@ class TestStartPrintAmsMapping:
         """Unmapped slots (-1) produce -1 in flat and 0xFF/0xFF in mapping2."""
         mqtt_client.start_print("test.3mf", ams_mapping=[-1, -1])
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["ams_mapping"] == [-1, -1]
         assert cmd["ams_mapping2"] == [
             {"ams_id": 255, "slot_id": 255},
@@ -4410,7 +3863,7 @@ class TestStartPrintAmsMapping:
         """Virtual tray 255 (main nozzle) must be -1 in flat mapping."""
         mqtt_client.start_print("test.3mf", ams_mapping=[255])
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["ams_mapping"] == [-1]
         assert cmd["ams_mapping2"] == [{"ams_id": 255, "slot_id": 0}]
 
@@ -4423,33 +3876,28 @@ class TestStartPrintAmsMapping:
         """
         mqtt_client.start_print("test.3mf", ams_mapping=[254])
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["ams_mapping"] == [-1]
         assert cmd["ams_mapping2"] == [{"ams_id": 255, "slot_id": 0}]
 
     def test_h2d_external_spool_mixed_with_ams(self, mqtt_client):
-        """H2D scenario: AMS trays + unmapped + external deputy nozzle."""
-        # Reproduces the exact scenario from issue #797:
-        # 5-slot 3MF, only slot 5 assigned to external deputy nozzle (254)
-        mqtt_client.start_print("test.3mf", ams_mapping=[-1, -1, -1, -1, 255])
+        """Keep the deputy spool ID in a job with AMS and unmapped slots."""
+        mqtt_client.model = "H2D"
+        mqtt_client.start_print("test.3mf", ams_mapping=[5, -1, 254])
 
-        cmd = self._get_published_command(mqtt_client)
-        # Flat mapping: all -1 (external converted, unmapped stay -1)
-        assert cmd["ams_mapping"] == [-1, -1, -1, -1, -1]
-        # Detailed mapping: unmapped slots use 0xFF, external uses real ams_id
+        cmd = _published_print(mqtt_client)
+        assert cmd["ams_mapping"] == [5, -1, -1]
         assert cmd["ams_mapping2"] == [
+            {"ams_id": 1, "slot_id": 1},
             {"ams_id": 255, "slot_id": 255},
-            {"ams_id": 255, "slot_id": 255},
-            {"ams_id": 255, "slot_id": 255},
-            {"ams_id": 255, "slot_id": 255},
-            {"ams_id": 255, "slot_id": 0},
+            {"ams_id": 254, "slot_id": 0},
         ]
 
     def test_ams_ht_trays_preserved_in_flat_mapping(self, mqtt_client):
         """AMS-HT tray IDs (>=128) pass through in flat mapping."""
         mqtt_client.start_print("test.3mf", ams_mapping=[128, 131])
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["ams_mapping"] == [128, 131]
         assert cmd["ams_mapping2"] == [
             {"ams_id": 128, "slot_id": 0},
@@ -4460,7 +3908,7 @@ class TestStartPrintAmsMapping:
         """Non-H2D: both 254 and 255 map to ams_id=255 (single nozzle)."""
         mqtt_client.start_print("test.3mf", ams_mapping=[254, 255])
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["ams_mapping"] == [-1, -1]
         assert cmd["ams_mapping2"] == [
             {"ams_id": 255, "slot_id": 0},
@@ -4472,7 +3920,7 @@ class TestStartPrintAmsMapping:
         mqtt_client.model = "H2D"
         mqtt_client.start_print("test.3mf", ams_mapping=[254, 255])
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["ams_mapping"] == [-1, -1]
         assert cmd["ams_mapping2"] == [
             {"ams_id": 254, "slot_id": 0},
@@ -4484,7 +3932,7 @@ class TestStartPrintAmsMapping:
         mqtt_client.model = "H2D Pro"
         mqtt_client.start_print("test.3mf", ams_mapping=[254])
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["ams_mapping"] == [-1]
         assert cmd["ams_mapping2"] == [{"ams_id": 254, "slot_id": 0}]
 
@@ -4492,7 +3940,7 @@ class TestStartPrintAmsMapping:
         """Single external spool on non-H2D printer sets use_ams=False."""
         mqtt_client.start_print("test.3mf", ams_mapping=[254], use_ams=True)
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["use_ams"] is False
 
     def test_all_unresolved_keeps_use_ams_true(self, mqtt_client):
@@ -4505,14 +3953,14 @@ class TestStartPrintAmsMapping:
         """
         mqtt_client.start_print("test.3mf", ams_mapping=[-1, -1], use_ams=True)
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["use_ams"] is True
 
     def test_mixed_ams_and_external_keeps_use_ams_true(self, mqtt_client):
         """AMS tray + external spool keeps use_ams=True."""
         mqtt_client.start_print("test.3mf", ams_mapping=[0, 254], use_ams=True)
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["use_ams"] is True
 
     def test_h2d_both_external_keeps_use_ams_true(self, mqtt_client):
@@ -4520,21 +3968,21 @@ class TestStartPrintAmsMapping:
         mqtt_client.model = "H2D"
         mqtt_client.start_print("test.3mf", ams_mapping=[254, 255], use_ams=True)
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["use_ams"] is True
 
     def test_empty_ams_mapping_keeps_use_ams_true(self, mqtt_client):
         """Empty ams_mapping list does not override use_ams."""
         mqtt_client.start_print("test.3mf", ams_mapping=[], use_ams=True)
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["use_ams"] is True
 
     def test_no_ams_mapping_omits_fields(self, mqtt_client):
         """When ams_mapping is None, neither field is in the command."""
         mqtt_client.start_print("test.3mf", ams_mapping=None)
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert "ams_mapping" not in cmd
         assert "ams_mapping2" not in cmd
 
@@ -4548,7 +3996,7 @@ class TestStartPrintAmsMapping:
         mqtt_client.model = "X2D"
         mqtt_client.start_print("test.3mf", ams_mapping=[254, 255])
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["ams_mapping"] == [-1, -1]
         assert cmd["ams_mapping2"] == [
             {"ams_id": 254, "slot_id": 0},
@@ -4573,7 +4021,7 @@ class TestStartPrintAmsMapping:
             layer_inspect=True,
         )
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["timelapse"] is True
         # bed_leveling stays a bool (true only for "on"); the tri-state rides on
         # the auto_bed_leveling int.
@@ -4590,7 +4038,7 @@ class TestStartPrintAmsMapping:
         mqtt_client.model = "P2S"
         mqtt_client.start_print("test.3mf", timelapse=True, flow_cali="off")
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["timelapse"] is True
         assert cmd["flow_cali"] is False
         # flow_cali "off" → extrude_cali_flag=0 (firmware skips the pre-print
@@ -4610,7 +4058,7 @@ class TestStartPrintAmsMapping:
         mqtt_client.model = "H2S"
         mqtt_client.start_print("test.3mf", ams_mapping=[254])
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["ams_mapping"] == [-1]
         assert cmd["ams_mapping2"] == [{"ams_id": 255, "slot_id": 0}]
 
@@ -4623,7 +4071,7 @@ class TestStartPrintAmsMapping:
         mqtt_client.model = "H2S"
         mqtt_client.start_print("test.3mf", ams_mapping=[254], use_ams=True)
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["use_ams"] is False
 
     def test_h2s_uses_boolean_format_for_calibration_fields(self, mqtt_client):
@@ -4645,7 +4093,7 @@ class TestStartPrintAmsMapping:
             layer_inspect=True,
         )
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["timelapse"] is True
         assert cmd["bed_leveling"] is False
         assert cmd["flow_cali"] is True
@@ -4665,7 +4113,7 @@ class TestStartPrintAmsMapping:
         mqtt_client.model = "X1C"
         mqtt_client.start_print("test.3mf", bed_levelling="auto")
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["bed_leveling"] is False
         assert cmd["auto_bed_leveling"] == 2
 
@@ -4674,7 +4122,7 @@ class TestStartPrintAmsMapping:
         mqtt_client.model = "X1C"
         mqtt_client.start_print("test.3mf", bed_levelling="on")
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["bed_leveling"] is True
         assert cmd["auto_bed_leveling"] == 1
 
@@ -4688,7 +4136,7 @@ class TestStartPrintAmsMapping:
         mqtt_client.model = "X1C"
         mqtt_client.start_print("test.3mf", flow_cali="auto")
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["flow_cali"] is False
         assert cmd["extrude_cali_flag"] == 2
 
@@ -4701,10 +4149,11 @@ class TestStartPrintAmsMapping:
         mqtt_client.model = "P1S"
         mqtt_client.start_print("test.3mf")
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["nozzle_offset_cali"] == 0
 
-    def test_nozzle_offset_cali_ignored_on_single_nozzle(self, mqtt_client):
+    @pytest.mark.parametrize("model", ["P1S", "H2S"])
+    def test_nozzle_offset_cali_ignored_on_single_nozzle(self, mqtt_client, model):
         """Single-nozzle printer: `nozzle_offset_cali="on"` is silently dropped.
 
         H2S is in the H2 firmware family but single-nozzle. The toggle has
@@ -4714,10 +4163,10 @@ class TestStartPrintAmsMapping:
         must downgrade it so firmware never tries to calibrate a head it
         doesn't have (#1682).
         """
-        mqtt_client.model = "P1S"
+        mqtt_client.model = model
         mqtt_client.start_print("test.3mf", nozzle_offset_cali="on")
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["nozzle_offset_cali"] == 0
 
     def test_nozzle_offset_cali_honored_on_dual_nozzle(self, mqtt_client):
@@ -4730,7 +4179,7 @@ class TestStartPrintAmsMapping:
         mqtt_client.model = "H2D"
         mqtt_client.start_print("test.3mf", nozzle_offset_cali="on")
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["nozzle_offset_cali"] == 1
 
     def test_nozzle_offset_cali_auto_on_dual_nozzle(self, mqtt_client):
@@ -4738,7 +4187,7 @@ class TestStartPrintAmsMapping:
         mqtt_client.model = "H2D"
         mqtt_client.start_print("test.3mf", nozzle_offset_cali="auto")
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["nozzle_offset_cali"] == 2
 
     def test_nozzle_offset_cali_off_on_dual_nozzle(self, mqtt_client):
@@ -4750,7 +4199,7 @@ class TestStartPrintAmsMapping:
         mqtt_client.model = "H2D Pro"
         mqtt_client.start_print("test.3mf", nozzle_offset_cali="off")
 
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["nozzle_offset_cali"] == 0
 
     @pytest.mark.parametrize("model", ["H3C", "N10", "P3C", "N11"])
@@ -4760,15 +4209,15 @@ class TestStartPrintAmsMapping:
         refused with 0502-4014 (#3886)."""
         mqtt_client.model = model
         mqtt_client.start_print("test.3mf")
-        assert self._get_published_command(mqtt_client)["nozzle_offset_cali"] == 2
+        assert _published_print(mqtt_client)["nozzle_offset_cali"] == 2
 
     def test_nozzle_offset_cali_off_on_a_rack_printer(self, mqtt_client):
         mqtt_client.model = "H3C"
         mqtt_client.start_print("test.3mf", nozzle_offset_cali="off")
-        assert self._get_published_command(mqtt_client)["nozzle_offset_cali"] == 0
+        assert _published_print(mqtt_client)["nozzle_offset_cali"] == 0
 
 
-class TestStartPrintUniqueIdentityFields:
+class TestStartPrintUniqueIdentityFields(_ConnectedMQTTClientMixin):
     """Regression guard: project_id/subtask_id/task_id must be unique per submission (#1011).
 
     Hardcoded "0" values caused third-party MQTT observers (e.g. OctoEverywhere)
@@ -4779,28 +4228,9 @@ class TestStartPrintUniqueIdentityFields:
     "" as "skip validation" and we don't have the file's real digest here.
     """
 
-    @pytest.fixture
-    def mqtt_client(self):
-        from unittest.mock import MagicMock
-
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        client._client = MagicMock()
-        client.state.connected = True
-        return client
-
-    def _get_published_command(self, mqtt_client):
-        call_args = mqtt_client._client.publish.call_args
-        return json.loads(call_args[0][1])["print"]
-
     def test_identity_fields_are_non_zero(self, mqtt_client):
         mqtt_client.start_print("test.3mf")
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["project_id"] != "0"
         assert cmd["subtask_id"] != "0"
         assert cmd["task_id"] != "0"
@@ -4809,32 +4239,28 @@ class TestStartPrintUniqueIdentityFields:
         """All three IDs come from the same submission timestamp — Studio also
         uses a single identity per submission across the three fields."""
         mqtt_client.start_print("test.3mf")
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["project_id"] == cmd["subtask_id"] == cmd["task_id"]
 
     def test_md5_stays_empty(self, mqtt_client):
         """Deliberate: synthetic md5 risks activating firmware validation."""
         mqtt_client.start_print("test.3mf")
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["md5"] == ""
 
-    def test_identity_fields_change_between_submissions(self, mqtt_client):
-        """Two successive start_print calls must produce different IDs.
-
-        Without this, the printer can't tell replays apart and reuses
-        gcode_start_time from the prior job.
-        """
-        mqtt_client.start_print("test.3mf")
-        first = self._get_published_command(mqtt_client)
-
-        time.sleep(0.002)
-
-        mqtt_client.start_print("test.3mf")
-        second = self._get_published_command(mqtt_client)
-
-        assert first["task_id"] != second["task_id"]
-        assert first["subtask_id"] != second["subtask_id"]
-        assert first["project_id"] != second["project_id"]
+    @pytest.mark.parametrize("step_ms", [0, 2], ids=["same-millisecond", "different-milliseconds"])
+    def test_identity_fields_change_between_submissions(self, mqtt_client, monkeypatch, step_ms):
+        # Start just before the signed int32 limit to exercise the wrap as well.
+        ids = set()
+        for i in range(4):
+            now = (2_147_483_646 + i * step_ms) / 1000
+            monkeypatch.setattr(time, "time", lambda now=now: now)
+            assert mqtt_client.start_print("test.3mf")
+            payload = _published_print(mqtt_client)
+            assert payload["task_id"] == payload["subtask_id"] == payload["project_id"]
+            assert 0 < int(payload["task_id"]) < 2**31
+            ids.add(payload["task_id"])
+        assert len(ids) == 4
 
     def test_submission_id_is_numeric_string(self, mqtt_client):
         """ID format: digits-only string. Studio uses cloud task IDs that are
@@ -4842,7 +4268,7 @@ class TestStartPrintUniqueIdentityFields:
         Bambuddy's own subtask_id parser treats '0'/'' as absent — any valid
         digit string that isn't '0' is fine."""
         mqtt_client.start_print("test.3mf")
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["task_id"].isdigit()
         assert int(cmd["task_id"]) > 0
         assert len(cmd["task_id"]) <= 64
@@ -4853,17 +4279,18 @@ class TestStartPrintUniqueIdentityFields:
         echoes subtask_id back — letting a later restart resume by id."""
         assert mqtt_client.last_dispatch_subtask_id is None
         mqtt_client.start_print("test.3mf")
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert mqtt_client.last_dispatch_subtask_id == cmd["subtask_id"]
 
-    def test_last_dispatch_subtask_id_updates_per_submission(self, mqtt_client):
+    def test_last_dispatch_subtask_id_updates_per_submission(self, mqtt_client, monkeypatch):
         """Each dispatch overwrites the recorded id with the new submission's."""
+        monkeypatch.setattr(time, "time", lambda: 1_700_000_000.000)
         mqtt_client.start_print("test.3mf")
         first = mqtt_client.last_dispatch_subtask_id
-        time.sleep(0.002)
+        monkeypatch.setattr(time, "time", lambda: 1_700_000_000.002)
         mqtt_client.start_print("test.3mf")
         assert mqtt_client.last_dispatch_subtask_id != first
-        assert mqtt_client.last_dispatch_subtask_id == self._get_published_command(mqtt_client)["subtask_id"]
+        assert mqtt_client.last_dispatch_subtask_id == _published_print(mqtt_client)["subtask_id"]
 
     def test_submission_id_fits_signed_int32(self, mqtt_client):
         """Regression for #1042: P1S firmware clamps oversized task identity
@@ -4873,7 +4300,7 @@ class TestStartPrintUniqueIdentityFields:
         FAILED job — never leaves IDLE. Keep below 2**31.
         """
         mqtt_client.start_print("test.3mf")
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert int(cmd["task_id"]) < 2**31
         assert int(cmd["project_id"]) < 2**31
         assert int(cmd["subtask_id"]) < 2**31
@@ -4883,7 +4310,7 @@ class TestStartPrintUniqueIdentityFields:
         (sequence_id, command verb, calibration defaults, profile_id) must be
         unchanged to avoid silently breaking printer behavior."""
         mqtt_client.start_print("test.3mf")
-        cmd = self._get_published_command(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["sequence_id"] == "20000"
         assert cmd["command"] == "project_file"
         assert cmd["param"] == "Metadata/plate_1.gcode"
@@ -4907,7 +4334,6 @@ class TestDeleteKProfileDualNozzleDetection:
     """
 
     def _make_client(self, *, serial: str = "TEST", model: str | None = None, dual_runtime: bool = False):
-        from unittest.mock import MagicMock
 
         from backend.app.services.bambu_mqtt import BambuMQTTClient
 
@@ -4922,30 +4348,16 @@ class TestDeleteKProfileDualNozzleDetection:
         client._is_dual_nozzle = dual_runtime
         return client
 
-    def _published(self, client):
-        return json.loads(client._client.publish.call_args[0][1])["print"]
-
-    def test_h2d_model_uses_dual_nozzle_format(self):
-        client = self._make_client(serial="09400A000000001", model="H2D")
+    @pytest.mark.parametrize(
+        ("serial", "model"),
+        [("09400A000000001", "H2D"), ("20P90A000000001", "X2D"), ("31B8BP000000001", "H2C")],
+        ids=["h2d", "x2d", "h2c-new-prefix"],
+    )
+    def test_dual_nozzle_format(self, serial, model):
+        # The newer H2C prefix still uses the model to select dual format (#1105).
+        client = self._make_client(serial=serial, model=model)
         client.delete_kprofile(cali_idx=1, filament_id="GFA00", nozzle_id="HH00-0.4")
-        cmd = self._published(client)
-        # Dual-nozzle command omits setting_id.
-        assert "setting_id" not in cmd
-        assert cmd["extruder_id"] == 0
-
-    def test_x2d_model_uses_dual_nozzle_format(self):
-        client = self._make_client(serial="20P90A000000001", model="X2D")
-        client.delete_kprofile(cali_idx=1, filament_id="GFA00", nozzle_id="HH00-0.4")
-        cmd = self._published(client)
-        assert "setting_id" not in cmd
-        assert cmd["extruder_id"] == 0
-
-    def test_h2c_model_uses_dual_nozzle_format(self):
-        """Post-2026 H2C batches ship with '31B8B' prefix instead of '094' (#1105).
-        Model-name detection works regardless of serial prefix."""
-        client = self._make_client(serial="31B8BP000000001", model="H2C")
-        client.delete_kprofile(cali_idx=1, filament_id="GFA00", nozzle_id="HH00-0.4")
-        cmd = self._published(client)
+        cmd = _published_print(client)
         assert "setting_id" not in cmd
         assert cmd["extruder_id"] == 0
 
@@ -4955,46 +4367,19 @@ class TestDeleteKProfileDualNozzleDetection:
         seen yet)."""
         client = self._make_client(serial="UNKNOWN", model=None, dual_runtime=True)
         client.delete_kprofile(cali_idx=1, filament_id="GFA00", nozzle_id="HH00-0.4")
-        cmd = self._published(client)
+        cmd = _published_print(client)
         assert "setting_id" not in cmd
 
-    def test_h2s_uses_single_nozzle_format(self):
-        """H2S shares serial prefix "094" with H2D but is single-nozzle (#1386).
-        Must take the single-nozzle branch with setting_id included.
-        """
-        client = self._make_client(serial="09400S000000001", model="H2S")
-        client.delete_kprofile(
-            cali_idx=1,
-            filament_id="GFA00",
-            nozzle_id="HH00-0.4",
-            setting_id="PFB123",
-        )
-        cmd = self._published(client)
-        assert cmd["setting_id"] == "PFB123"
-
-    def test_p2s_uses_single_nozzle_format(self):
-        """P2S is single-nozzle — must NOT take the dual-nozzle branch."""
-        client = self._make_client(serial="22E00A000000001", model="P2S")
-        client.delete_kprofile(
-            cali_idx=1,
-            filament_id="GFA00",
-            nozzle_id="HH00-0.4",
-            setting_id="PFB123",
-        )
-        cmd = self._published(client)
-        # Single-nozzle command includes setting_id.
-        assert cmd["setting_id"] == "PFB123"
-
-    def test_x1c_uses_single_nozzle_format(self):
-        client = self._make_client(serial="00M00A000000001", model="X1C")
-        client.delete_kprofile(
-            cali_idx=1,
-            filament_id="GFA00",
-            nozzle_id="HH00-0.4",
-            setting_id="PFB123",
-        )
-        cmd = self._published(client)
-        assert cmd["setting_id"] == "PFB123"
+    @pytest.mark.parametrize(
+        ("serial", "model"),
+        [("09400S000000001", "H2S"), ("22E00A000000001", "P2S"), ("00M00A000000001", "X1C")],
+        ids=["h2s-shared-prefix", "p2s", "x1c"],
+    )
+    def test_single_nozzle_format(self, serial, model):
+        # H2S shares the 094 prefix with H2D (#1386).
+        client = self._make_client(serial=serial, model=model)
+        client.delete_kprofile(cali_idx=1, filament_id="GFA00", nozzle_id="HH00-0.4", setting_id="PFB123")
+        assert _published_print(client)["setting_id"] == "PFB123"
 
 
 class TestStaleReconnect:
@@ -5013,7 +4398,6 @@ class TestStaleReconnect:
 
     def test_check_staleness_sets_flag_and_broadcasts_once(self, mqtt_client):
         """check_staleness() should set connected=False, broadcast, and set _stale_reconnecting."""
-        import time
 
         state_changes = []
         mqtt_client.on_state_change = lambda s: state_changes.append(s.connected)
@@ -5029,7 +4413,6 @@ class TestStaleReconnect:
 
     def test_check_staleness_noop_when_not_connected(self, mqtt_client):
         """check_staleness() should not set flag when already disconnected."""
-        import time
 
         mqtt_client.state.connected = False
         mqtt_client._last_message_time = time.time() - 120
@@ -5040,7 +4423,6 @@ class TestStaleReconnect:
 
     def test_check_staleness_noop_when_not_stale(self, mqtt_client):
         """check_staleness() should not set flag when messages are recent."""
-        import time
 
         mqtt_client.state.connected = True
         mqtt_client._last_message_time = time.time() - 5  # 5s ago, well within 60s
@@ -5054,8 +4436,6 @@ class TestStaleReconnect:
     def test_check_staleness_logs_serial_hint_when_no_reports(self, mqtt_client, caplog):
         """#1465 — a stale connection that never received a status report logs
         an actionable serial-number hint, exactly once."""
-        import logging
-        import time
 
         mqtt_client.state.connected = True
         mqtt_client._last_message_time = time.time() - 120
@@ -5081,8 +4461,6 @@ class TestStaleReconnect:
         reconnect landing just before the staleness check leaves it at 0 for
         reasons that have nothing to do with the serial. A healthy P1S was being
         told to check its serial number 1 ms after reconnecting."""
-        import logging
-        import time
 
         mqtt_client.state.connected = True
         mqtt_client._last_message_time = time.time() - 120
@@ -5100,8 +4478,6 @@ class TestStaleReconnect:
     def test_check_staleness_serial_hint_when_session_old_enough(self, mqtt_client, caplog):
         """A session that has been up past the stale window and still received
         nothing is the case the hint was written for."""
-        import logging
-        import time
 
         mqtt_client.state.connected = True
         mqtt_client._last_message_time = time.time() - 120
@@ -5117,8 +4493,6 @@ class TestStaleReconnect:
     def test_check_staleness_no_serial_hint_when_reports_received(self, mqtt_client, caplog):
         """A stale connection that DID receive reports (a normal mid-session
         quiet gap) must not log the serial-number hint."""
-        import logging
-        import time
 
         mqtt_client.state.connected = True
         mqtt_client._last_message_time = time.time() - 120
@@ -5163,14 +4537,7 @@ class TestStaleReconnect:
         mqtt_client._stale_reconnecting = True
         mqtt_client.state.connected = False
 
-        subscribe_calls = []
-        mock_client = type(
-            "MockClient",
-            (),
-            {
-                "subscribe": lambda self, topic: subscribe_calls.append(topic) or (0, 1),
-            },
-        )()
+        mock_client = MagicMock(subscribe=MagicMock(return_value=(0, 1)))
 
         mqtt_client._on_connect(mock_client, None, None, 0)
 
@@ -5179,7 +4546,6 @@ class TestStaleReconnect:
 
     def test_full_stale_reconnect_cycle_no_bounce(self, mqtt_client):
         """Full cycle: stale → disconnect callback → reconnect. UI should see exactly one disconnect."""
-        import time
 
         state_changes = []
         mqtt_client.on_state_change = lambda s: state_changes.append(s.connected)
@@ -5196,21 +4562,13 @@ class TestStaleReconnect:
         assert state_changes == [False]
 
         # Step 3: Paho reconnects
-        subscribe_calls = []
-        mock_client = type(
-            "MockClient",
-            (),
-            {
-                "subscribe": lambda self, topic: subscribe_calls.append(topic) or (0, 1),
-            },
-        )()
+        mock_client = MagicMock(subscribe=MagicMock(return_value=(0, 1)))
         mqtt_client._on_connect(mock_client, None, None, 0)
         assert state_changes == [False, True]  # Now connected again
         assert mqtt_client._stale_reconnecting is False
 
     def test_spurious_disconnect_suppressed_when_recent_messages(self, mqtt_client):
         """Non-error disconnect with recent messages should be suppressed."""
-        import time
 
         state_changes = []
         mqtt_client.on_state_change = lambda s: state_changes.append(s.connected)
@@ -5225,7 +4583,6 @@ class TestStaleReconnect:
 
     def test_error_disconnect_not_suppressed_despite_recent_messages(self, mqtt_client):
         """Error disconnect should always be processed, even with recent messages."""
-        import time
 
         import paho.mqtt.client as mqtt
         from paho.mqtt.reasoncodes import ReasonCode
@@ -5350,8 +4707,6 @@ class TestZombieSessionDetection:
 
     @pytest.fixture
     def mqtt_client(self):
-        import time
-        from unittest.mock import MagicMock
 
         from backend.app.services.bambu_mqtt import BambuMQTTClient
 
@@ -5376,7 +4731,6 @@ class TestZombieSessionDetection:
 
     def test_publish_sets_pending_time(self, mqtt_client):
         """set_ams_filament_setting records the publish timestamp."""
-        import time
 
         before = time.monotonic()
         mqtt_client.ams_set_filament_setting(
@@ -5393,37 +4747,13 @@ class TestZombieSessionDetection:
 
     def test_reset_slot_sets_pending_time(self, mqtt_client):
         """reset_ams_slot also records the publish timestamp."""
-        import time
 
         before = time.monotonic()
         mqtt_client.reset_ams_slot(ams_id=0, tray_id=0)
         assert mqtt_client._last_ams_cmd_time >= before
 
-    def test_response_clears_pending(self, mqtt_client):
-        """An ams_filament_setting response clears the pending state."""
-        import time
-
-        mqtt_client._last_ams_cmd_time = time.monotonic()
-        mqtt_client._ams_cmd_unanswered = 1
-
-        # Simulate receiving a user-command response (sequence_id "0")
-        print_data = {
-            "command": "ams_filament_setting",
-            "sequence_id": "0",
-            "result": "success",
-        }
-        # Walk the same path as _on_message: command response check then _update_state
-        cmd = print_data.get("command")
-        if cmd == "ams_filament_setting" and mqtt_client._last_ams_cmd_time > 0:
-            mqtt_client._last_ams_cmd_time = 0.0
-            mqtt_client._ams_cmd_unanswered = 0
-
-        assert mqtt_client._last_ams_cmd_time == 0.0
-        assert mqtt_client._ams_cmd_unanswered == 0
-
     def test_single_timeout_increments_counter(self, mqtt_client):
         """One unanswered command increments the counter but does not reconnect."""
-        import time
 
         mqtt_client._last_ams_cmd_time = time.monotonic() - 11.0
 
@@ -5442,7 +4772,6 @@ class TestZombieSessionDetection:
         — which is the safe option since loop_stop() from inside the loop
         thread would deadlock. Hard-reset is reserved for async-context callers
         on the queue dispatch path."""
-        import time
 
         state_change_called = []
         mqtt_client.on_state_change = lambda s: state_change_called.append(True)
@@ -5466,7 +4795,6 @@ class TestZombieSessionDetection:
 
     def test_response_between_timeouts_resets_counter(self, mqtt_client):
         """A successful response after one timeout resets the counter."""
-        import time
 
         # First unanswered command
         mqtt_client._last_ams_cmd_time = time.monotonic() - 11.0
@@ -5475,8 +4803,11 @@ class TestZombieSessionDetection:
 
         # Now a response arrives — clear pending
         mqtt_client._last_ams_cmd_time = time.monotonic()
-        mqtt_client._last_ams_cmd_time = 0.0
-        mqtt_client._ams_cmd_unanswered = 0
+        mqtt_client._process_message(
+            {"print": {"command": "ams_filament_setting", "sequence_id": "0", "result": "success"}}
+        )
+        assert mqtt_client._last_ams_cmd_time == 0.0
+        assert mqtt_client._ams_cmd_unanswered == 0
 
         # Next unanswered command should be count=1, not count=2
         mqtt_client._last_ams_cmd_time = time.monotonic() - 11.0
@@ -5493,7 +4824,6 @@ class TestZombieSessionDetection:
         on a totally unrelated command (possibly minutes or hours later)
         takes it to 2 and force-reconnects, surfacing as 'AMS slot config
         doesn't reach the printer ~6 changes in'."""
-        import time
 
         # First command publishes, then doesn't get a response for >10s.
         # Watchdog fires: counter=1, _last_ams_cmd_time zeroed.
@@ -5534,7 +4864,6 @@ class TestZombieSessionDetection:
 
     def test_on_connect_resets_tracking(self, mqtt_client):
         """_on_connect resets zombie tracking fields."""
-        import time
 
         mqtt_client._last_ams_cmd_time = time.monotonic()
         mqtt_client._ams_cmd_unanswered = 5
@@ -5554,7 +4883,6 @@ class TestZombieSessionDetection:
 
     def test_no_timeout_within_window(self, mqtt_client):
         """A command published <10s ago should not trigger a timeout."""
-        import time
 
         mqtt_client._last_ams_cmd_time = time.monotonic() - 5.0
         mqtt_client._update_state({"gcode_state": "IDLE"})
@@ -5817,7 +5145,6 @@ class TestForceReconnectRouting:
 
     @pytest.fixture
     def mqtt_client(self):
-        from unittest.mock import MagicMock
 
         from backend.app.services.bambu_mqtt import BambuMQTTClient
 
@@ -5841,7 +5168,6 @@ class TestForceReconnectRouting:
 
     def test_routing_uses_hard_reset_when_loop_is_running(self, mqtt_client):
         """Async caller → loop available → hard-reset path wipes the queue."""
-        import asyncio
 
         original = mqtt_client._client
         # Stub connect() so the rebuild doesn't open a real socket.
@@ -5875,7 +5201,6 @@ class TestHardResetClientDirect:
 
     @pytest.fixture
     def mqtt_client(self):
-        from unittest.mock import MagicMock
 
         from backend.app.services.bambu_mqtt import BambuMQTTClient
 
@@ -5919,7 +5244,7 @@ class TestHardResetClientDirect:
         assert mqtt_client._client is None
 
 
-class TestStartPrintRecordsDispatchedPlate:
+class TestStartPrintRecordsDispatchedPlate(_ConnectedMQTTClientMixin):
     """Tests for the dispatched-plate record set by start_print() — used by the
     /cover route to pick the right thumbnail when the printer's gcode_file
     echo doesn't include the plate path (#1166).
@@ -5930,21 +5255,6 @@ class TestStartPrintRecordsDispatchedPlate:
     publish site lets resolve_plate_id() return the right plate without
     needing to introspect the 3MF.
     """
-
-    @pytest.fixture
-    def mqtt_client(self):
-        from unittest.mock import MagicMock
-
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        client._client = MagicMock()
-        client.state.connected = True
-        return client
 
     def test_dispatched_plate_recorded_after_start_print(self, mqtt_client):
         # Default state has no dispatched plate.
@@ -6004,7 +5314,6 @@ class TestStartPrintNozzleMappingDispatch:
 
     @pytest.fixture
     def mqtt_client(self):
-        from unittest.mock import MagicMock
 
         from backend.app.services.bambu_mqtt import BambuMQTTClient
 
@@ -6017,10 +5326,6 @@ class TestStartPrintNozzleMappingDispatch:
         client.state.connected = True
         return client
 
-    def _published_print_cmd(self, mqtt_client):
-        call_args = mqtt_client._client.publish.call_args
-        return json.loads(call_args[0][1])["print"]
-
     def test_dual_nozzle_includes_nozzle_mapping(self, mqtt_client):
         """Dual-nozzle + nozzle_mapping present → parsed JSON array injected
         verbatim onto the dispatched project_file command."""
@@ -6031,7 +5336,7 @@ class TestStartPrintNozzleMappingDispatch:
             nozzle_mapping=json.dumps([16, -1, -1, 1, -1, -1, -1, -1]),
         )
 
-        cmd = self._published_print_cmd(mqtt_client)
+        cmd = _published_print(mqtt_client)
         # List, not string — the wire shape must match BambuStudio's.
         assert cmd["nozzle_mapping"] == [16, -1, -1, 1, -1, -1, -1, -1]
 
@@ -6047,7 +5352,7 @@ class TestStartPrintNozzleMappingDispatch:
             nozzle_mapping=json.dumps([16, 0, 19]),
         )
 
-        cmd = self._published_print_cmd(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert "nozzle_mapping" not in cmd
 
     def test_dual_nozzle_no_field_no_injection(self, mqtt_client):
@@ -6059,7 +5364,7 @@ class TestStartPrintNozzleMappingDispatch:
 
         mqtt_client.start_print("test.3mf", nozzle_mapping=None)
 
-        cmd = self._published_print_cmd(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert "nozzle_mapping" not in cmd
 
     def test_malformed_nozzle_mapping_is_logged_and_omitted(self, mqtt_client, caplog):
@@ -6077,7 +5382,7 @@ class TestStartPrintNozzleMappingDispatch:
             )
 
         assert result is True  # dispatch still proceeded
-        cmd = self._published_print_cmd(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert "nozzle_mapping" not in cmd
         assert any("Invalid nozzle_mapping" in rec.message for rec in caplog.records)
 
@@ -6089,7 +5394,7 @@ class TestStartPrintNozzleMappingDispatch:
 
         mqtt_client.start_print("test.3mf", nozzle_mapping="")
 
-        cmd = self._published_print_cmd(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert "nozzle_mapping" not in cmd
 
 
@@ -6102,16 +5407,6 @@ class TestFilamentTrackSwitchDetection:
     no longer tied to a specific extruder. Detection comes from the presence of
     the print.device.fila_switch object in MQTT push_status.
     """
-
-    @pytest.fixture
-    def mqtt_client(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        return BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
 
     def test_fts_default_not_installed(self, mqtt_client):
         """Without any MQTT data, fila_switch.installed must be False so the
@@ -6182,16 +5477,6 @@ class TestFilamentTrackSwitchInletBinding:
     (``DevFilaSystem.cpp``, ``DevFilaSwitch::SwitchPos``), not inferred.
     """
 
-    @pytest.fixture
-    def mqtt_client(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        return BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-
     @staticmethod
     def _info(*, inlet_bits: int, extruder: int = 0xE, ams_type: int = 1) -> str:
         """Build an AMS ``info`` hex string with the fields we read out of it."""
@@ -6253,14 +5538,7 @@ class TestFilamentTrackSwitchInletBinding:
         """Partial push_status frames carry the AMS block without device.*.
         The switch stays installed (sticky) so the binding must not be dropped."""
         self._frame(mqtt_client, [{"id": "0", "info": self._info(inlet_bits=1), "tray": []}])
-        mqtt_client._process_message(
-            {
-                "print": {
-                    "gcode_state": "IDLE",
-                    "ams": {"ams": [{"id": "0", "info": self._info(inlet_bits=1), "tray": []}]},
-                }
-            }
-        )
+        self._frame(mqtt_client, [{"id": "0", "info": self._info(inlet_bits=1), "tray": []}], fts=False)
         assert mqtt_client.state.ams_switch_inlet == {"0": "A"}
 
     def test_a_rebind_is_picked_up(self, mqtt_client):
@@ -6300,36 +5578,13 @@ class TestFilamentTrackSwitchInletSlotDecode:
         assert FilaSwitchState(installed=True, in_slots=[0x0003, 0x0102]).inlet_slot("C") is None
 
 
-class TestAmsLoadFilamentEncoding:
+class TestAmsLoadFilamentEncoding(_ConnectedMQTTClientMixin):
     """Per-target ams_change_filament command encoding (#891)."""
-
-    @pytest.fixture
-    def mqtt_client(self):
-        from unittest.mock import MagicMock
-
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        # Pretend the MQTT layer is connected so the publish path is reached.
-        client._client = MagicMock()
-        client.state.connected = True
-        return client
-
-    @staticmethod
-    def _published(client) -> dict:
-        """Return the JSON of the most recent publish() call."""
-        last_call = client._client.publish.call_args_list[-1]
-        topic, payload, *_ = last_call.args
-        return json.loads(payload)
 
     def test_ams_slot_uses_local_index_and_minus_one_temps(self, mqtt_client):
         """tray_id=5 → ams_id=1, slot_id=1, target=5, curr/tar=-1."""
         assert mqtt_client.ams_load_filament(5) is True
-        cmd = self._published(mqtt_client)["print"]
+        cmd = _published_print(mqtt_client)
         assert cmd["command"] == "ams_change_filament"
         assert cmd["ams_id"] == 1
         assert cmd["slot_id"] == 1
@@ -6344,7 +5599,7 @@ class TestAmsLoadFilamentEncoding:
         verbatim so existing single-external setups don't regress.
         """
         assert mqtt_client.ams_load_filament(254) is True
-        cmd = self._published(mqtt_client)["print"]
+        cmd = _published_print(mqtt_client)
         assert cmd["ams_id"] == 255
         assert cmd["slot_id"] == 254
         assert cmd["target"] == 254
@@ -6357,15 +5612,15 @@ class TestAmsLoadFilamentEncoding:
         nozzle temp.
         """
         # Simulate a heated right nozzle.
-        mqtt_client.state.temperatures["nozzle_2"] = 215.0
+        mqtt_client.state.temperatures["nozzle_2"] = 235.0
 
         assert mqtt_client.ams_load_filament(255) is True
-        cmd = self._published(mqtt_client)["print"]
+        cmd = _published_print(mqtt_client)
         assert cmd["ams_id"] == 255
         assert cmd["slot_id"] == 0
         assert cmd["target"] == 255
-        assert cmd["curr_temp"] == 215
-        assert cmd["tar_temp"] == 215
+        assert cmd["curr_temp"] == 235
+        assert cmd["tar_temp"] == 235
 
     def test_external_right_falls_back_when_nozzle_cold(self, mqtt_client):
         """If the right nozzle reports < 180 °C, fall back to a sane default
@@ -6375,7 +5630,7 @@ class TestAmsLoadFilamentEncoding:
         mqtt_client.state.temperatures["nozzle_2"] = 25.0
 
         assert mqtt_client.ams_load_filament(255) is True
-        cmd = self._published(mqtt_client)["print"]
+        cmd = _published_print(mqtt_client)
         assert cmd["curr_temp"] == 215
         assert cmd["tar_temp"] == 215
 
@@ -6394,13 +5649,13 @@ class TestAmsLoadFilamentEncoding:
         value would be us guessing at something it already knows.
         """
         assert mqtt_client.ams_load_filament(5) is True
-        assert "extruder_id" not in self._published(mqtt_client)["print"]
+        assert "extruder_id" not in _published_print(mqtt_client)
 
     @pytest.mark.parametrize("extruder_id", [0, 1])
     def test_extruder_id_rides_along_when_given(self, mqtt_client, extruder_id):
         """With a switch fitted the hotend has to be named, or nothing happens."""
         assert mqtt_client.ams_load_filament(5, extruder_id=extruder_id) is True
-        assert self._published(mqtt_client)["print"]["extruder_id"] == extruder_id
+        assert _published_print(mqtt_client)["extruder_id"] == extruder_id
 
 
 class TestAmsUnloadFilamentTargeting:
@@ -6414,7 +5669,6 @@ class TestAmsUnloadFilamentTargeting:
 
     @pytest.fixture
     def mqtt_client(self):
-        from unittest.mock import MagicMock
 
         from backend.app.services.bambu_mqtt import BambuMQTTClient, ExtruderSlot
 
@@ -6437,16 +5691,10 @@ class TestAmsUnloadFilamentTargeting:
         }
         return client
 
-    @staticmethod
-    def _published(client) -> dict:
-        last_call = client._client.publish.call_args_list[-1]
-        _topic, payload, *_ = last_call.args
-        return json.loads(payload)
-
     def test_an_addressed_unload_targets_that_slots_ams(self, mqtt_client):
         """Tray 2 is on the left hotend, which tray_now does not name."""
         assert mqtt_client.ams_unload_filament(2) is True
-        cmd = self._published(mqtt_client)["print"]
+        cmd = _published_print(mqtt_client)
         assert cmd["ams_id"] == 0
         assert cmd["slot_id"] == 255
         assert cmd["target"] == 255
@@ -6454,7 +5702,7 @@ class TestAmsUnloadFilamentTargeting:
     def test_an_unaddressed_unload_still_follows_tray_now(self, mqtt_client):
         """Single-nozzle printers have no slot to pass; that path is unchanged."""
         assert mqtt_client.ams_unload_filament() is True
-        assert self._published(mqtt_client)["print"]["ams_id"] == 1
+        assert _published_print(mqtt_client)["ams_id"] == 1
 
     def test_a_slot_no_hotend_holds_publishes_nothing(self, mqtt_client):
         """Clicking Unload on an idle slot is a no-op, not a command."""
@@ -6469,7 +5717,7 @@ class TestAmsUnloadFilamentTargeting:
         """
         mqtt_client.state.extruder_slots = {}
         assert mqtt_client.ams_unload_filament(7) is True
-        assert self._published(mqtt_client)["print"]["ams_id"] == 1
+        assert _published_print(mqtt_client)["ams_id"] == 1
 
     def test_a_single_nozzle_printer_is_never_gated_on_snow(self, mqtt_client):
         """One hotend means tray_now is already unambiguous.
@@ -6482,30 +5730,16 @@ class TestAmsUnloadFilamentTargeting:
         mqtt_client._is_dual_nozzle = False
 
         assert mqtt_client.ams_unload_filament(7) is True
-        assert self._published(mqtt_client)["print"]["ams_id"] == 1
+        assert _published_print(mqtt_client)["ams_id"] == 1
 
     def test_the_external_spool_is_not_matched_against_ams_slots(self, mqtt_client):
         """254/255 are not ams*4+slot, so the slot arithmetic cannot describe them."""
         assert mqtt_client.ams_unload_filament(254) is True
-        assert self._published(mqtt_client)["print"]["ams_id"] == 255
+        assert _published_print(mqtt_client)["ams_id"] == 255
 
 
 class TestParseExtruderSlots:
     """Decoding ``device.extruder.info`` into per-hotend loaded slots."""
-
-    @pytest.fixture
-    def mqtt_client(self):
-        from unittest.mock import MagicMock
-
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        client._client = MagicMock()
-        return client
 
     def test_snow_decodes_to_ams_and_slot(self, mqtt_client):
         """snow is bits 8-15 = AMS id, bits 0-7 = slot — same shape as fila_switch.in."""
@@ -6538,7 +5772,7 @@ class TestParseExtruderSlots:
         assert ExtruderSlot().holds(0, 0) is False
 
 
-class TestAmsFilamentSettingExternalSpoolEncoding:
+class TestAmsFilamentSettingExternalSpoolEncoding(_ConnectedMQTTClientMixin):
     """Encoding of `ams_filament_setting` / `reset_ams_slot` for the external spool.
 
     Regression coverage for #1279. The encoding is verified against a captured
@@ -6550,25 +5784,6 @@ class TestAmsFilamentSettingExternalSpoolEncoding:
     The previous code sent `tray_id: 0` for the single-external case, which the
     P1S in #1279 rejected with `result: "fail"`.
     """
-
-    @pytest.fixture
-    def mqtt_client(self):
-        from unittest.mock import MagicMock
-
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        client._client = MagicMock()
-        client.state.connected = True
-        return client
-
-    def _published(self, mqtt_client):
-        call_args = mqtt_client._client.publish.call_args
-        return json.loads(call_args[0][1])["print"]
 
     def test_single_external_uses_tray_id_254(self, mqtt_client):
         """X1C/P1S/A1 (single external slot): ams_id=255, tray_id=254, slot_id=0."""
@@ -6586,7 +5801,7 @@ class TestAmsFilamentSettingExternalSpoolEncoding:
             nozzle_temp_max=230,
         )
 
-        cmd = self._published(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["command"] == "ams_filament_setting"
         assert cmd["ams_id"] == 255
         assert cmd["tray_id"] == 254, (
@@ -6602,7 +5817,7 @@ class TestAmsFilamentSettingExternalSpoolEncoding:
 
         assert mqtt_client.reset_ams_slot(ams_id=255, tray_id=0)
 
-        cmd = self._published(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["command"] == "ams_filament_setting"
         assert cmd["ams_id"] == 255
         assert cmd["tray_id"] == 254
@@ -6626,7 +5841,7 @@ class TestAmsFilamentSettingExternalSpoolEncoding:
             nozzle_temp_max=230,
         )
 
-        cmd = self._published(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["ams_id"] == 0
         assert cmd["tray_id"] == 2
         assert cmd["slot_id"] == 2
@@ -6646,7 +5861,7 @@ class TestAmsFilamentSettingExternalSpoolEncoding:
             nozzle_temp_max=230,
         )
 
-        cmd = self._published(mqtt_client)
+        cmd = _published_print(mqtt_client)
         assert cmd["ams_id"] == 128
         assert cmd["tray_id"] == 0
         assert cmd["slot_id"] == 0
@@ -6667,7 +5882,7 @@ class TestAmsFilamentSettingExternalSpoolEncoding:
             nozzle_temp_max=230,
         )
 
-        cmd = self._published(mqtt_client)
+        cmd = _published_print(mqtt_client)
         # Ext-L → mqtt_ams_id = 254
         assert cmd["ams_id"] == 254
         # tray_id stays at 0 for dual external; this pins current behavior so
@@ -7003,16 +6218,6 @@ class TestPrintRunningObservedCallback:
     the first observation in the same session.
     """
 
-    @pytest.fixture
-    def mqtt_client(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        return BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-
     def test_fires_on_first_running_push_after_startup(self, mqtt_client):
         """First push the client sees has _previous_gcode_state=None, so the
         #1304 guard suppresses on_print_start. on_print_running_observed
@@ -7090,7 +6295,8 @@ class TestPrintRunningObservedCallback:
 
         assert len(running_observed_calls) == 1
 
-    def test_does_not_fire_when_not_running(self, mqtt_client):
+    @pytest.mark.parametrize("gcode_state", ["IDLE", "PREPARE", "FINISH"])
+    def test_does_not_fire_when_not_running(self, mqtt_client, gcode_state):
         """An IDLE / PREPARE / FINISH first-push must not trigger the
         restart-recovery path — there's no print to baseline."""
         running_observed_calls: list[dict] = []
@@ -7102,9 +6308,9 @@ class TestPrintRunningObservedCallback:
         mqtt_client._process_message(
             {
                 "print": {
-                    "gcode_state": "IDLE",
-                    "gcode_file": "",
-                    "subtask_name": "",
+                    "gcode_state": gcode_state,
+                    "gcode_file": "test.gcode",
+                    "subtask_name": "Test Print",
                 }
             }
         )
@@ -7304,22 +6510,6 @@ class TestTotalLayersPreservation:
     can't bleed into the next.
     """
 
-    @pytest.fixture
-    def mqtt_client(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        return client
-
-    def test_nonzero_total_layer_num_sets_state(self, mqtt_client):
-        # Baseline: a fresh push with the slicer's total updates state.total_layers.
-        mqtt_client._process_message({"print": {"total_layer_num": 260}})
-        assert mqtt_client.state.total_layers == 260
-
     def test_zero_total_layer_num_does_not_clobber_cached_value(self, mqtt_client):
         # Firmware-reset frame: total_layer_num=0 arrives mid- or end-of-print.
         # The guard must NOT overwrite the previously-captured 260.
@@ -7353,28 +6543,12 @@ class TestTotalLayersPreservation:
         assert mqtt_client.state.total_layers == 0
 
 
-class TestAmsFilamentBackupHoldTimer:
+class TestAmsFilamentBackupHoldTimer(_ConnectedMQTTClientMixin):
     """Regression: stale push_status arriving within the hold window after a
     toggle command MUST NOT flip ams_filament_backup back to the printer's
     old cfg. Same race-guard pattern xcam uses for spaghetti / first-layer
     detector settings.
     """
-
-    @pytest.fixture
-    def mqtt_client(self):
-        from unittest.mock import MagicMock
-
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        # Pretend we're connected so _set_print_option actually publishes.
-        client.state.connected = True
-        client._client = MagicMock()
-        return client
 
     def test_cfg_push_with_old_value_is_ignored_during_hold(self, mqtt_client):
         # User toggled ON via badge → command sent → state optimistically set.
@@ -7409,7 +6583,7 @@ class TestAmsFilamentBackupHoldTimer:
         assert mqtt_client._xcam_hold_start["print_option_auto_switch_filament"] == before_hold
 
 
-class TestCommandAckIsNotTelemetry:
+class TestCommandAckIsNotTelemetry(_ConnectedMQTTClientMixin):
     """Regression (#3040): a printer's command acknowledgement echoes the
     fields Bambuddy sent, so ingesting one as status reads our own request
     back as the printer's state.
@@ -7420,21 +6594,6 @@ class TestCommandAckIsNotTelemetry:
     A1 Mini, A2L) the wrong value stuck until the user toggled it — which
     silently disabled the prefer-lowest-remaining gate for the rest of the day.
     """
-
-    @pytest.fixture
-    def mqtt_client(self):
-        from unittest.mock import MagicMock
-
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
-        client.state.connected = True
-        client._client = MagicMock()
-        return client
 
     def test_project_file_ack_does_not_clear_backup_state(self, mqtt_client):
         mqtt_client.state.ams_filament_backup = True
@@ -7597,13 +6756,6 @@ class TestTrayNowH2SExternalSpoolOverride:
             access_code="12345678",
         )
 
-    def test_all_external_mapping_promotes_tray_now_to_254(self, mqtt_client):
-        """Reporter's scenario: H2S, single nozzle, captured ams_mapping=[-1],
-        firmware sends tray_now=0 -> Bambuddy promotes to 254."""
-        mqtt_client._captured_ams_mapping = [-1]
-        mqtt_client._process_message(_ams_payload(0))
-        assert mqtt_client.state.tray_now == 254
-
     def test_multi_external_mapping_also_promotes(self, mqtt_client):
         """Multi-filament print, every filament mapped to external. Still
         all-external -> still promotes."""
@@ -7651,7 +6803,8 @@ class TestTrayNowH2SExternalSpoolOverride:
 
     def test_unloaded_after_print_still_resolves_correctly(self, mqtt_client):
         """When the firmware unloads (tray_now=255), the override is skipped
-        because the branch only fires for tray_now in 0-3."""
+        because the branch only fires for tray_now in 0-3. H2S reports 0
+        during a single-nozzle external print (captured mapping [-1], #1822)."""
         mqtt_client._captured_ams_mapping = [-1]
         mqtt_client._process_message(_ams_payload(0))
         assert mqtt_client.state.tray_now == 254
@@ -7818,16 +6971,6 @@ class TestNoLastLayerFinishPhotoTrigger:
 
 class TestBillingProgressTracking:
     """The latest positive MQTT progress is the fallback for partial billing."""
-
-    @pytest.fixture
-    def mqtt_client(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        return BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
 
     def test_current_frame_is_retained_and_zero_reset_does_not_overwrite_it(self, mqtt_client):
         """Even the first positive frame must survive an immediate printer abort."""
@@ -8019,7 +7162,6 @@ class TestPresumedPowerOffRecovery:
     def test_reconnect_discards_saved_state(self, mqtt_client):
         """A real power cut drops the MQTT session; on reconnect the saved state
         is stale and must not be broadcast ahead of the printer's first report."""
-        from unittest.mock import MagicMock
 
         mqtt_client.mark_power_off()
 
@@ -8166,8 +7308,7 @@ class TestKProfileNozzleDiameterFromEnvelope:
         print_data = {"command": "extrusion_cali_get", "filament_id": "", "filaments": entries}
         if nozzle is not None:
             print_data["nozzle_diameter"] = nozzle
-        if seq is not None:
-            print_data["sequence_id"] = seq
+        print_data["sequence_id"] = seq
         return {"print": print_data}
 
     def test_broadcast_uses_envelope_diameter(self, mqtt_client):
@@ -8177,7 +7318,6 @@ class TestKProfileNozzleDiameterFromEnvelope:
         mqtt_client._process_message(self._response(nozzle="0.8"))
         assert [p.nozzle_diameter for p in mqtt_client.state.kprofiles] == ["0.8"]
 
-    @pytest.mark.asyncio
     async def test_awaited_response_uses_envelope_diameter(self, mqtt_client):
         profiles = await self._fetch(mqtt_client, "0.6", self._response(nozzle="0.6", seq="7"))
         assert [p.nozzle_diameter for p in profiles] == ["0.6"]
@@ -8235,21 +7375,17 @@ class TestKProfileWriteAcks:
         client._client = MagicMock()
         return client
 
-    @staticmethod
-    def _sent(client):
-        return json.loads(client._client.publish.call_args[0][1])["print"]
-
     def test_set_sends_tray_id_zero(self, mqtt_client):
         mqtt_client.set_kprofile(filament_id="GFL99", name="test", k_value="0.022000")
-        assert self._sent(mqtt_client)["filaments"][0]["tray_id"] == 0
+        assert _published_print(mqtt_client)["filaments"][0]["tray_id"] == 0
 
     def test_batch_sends_tray_id_zero(self, mqtt_client):
         mqtt_client.set_kprofiles_batch([{"filament_id": "GFL99", "name": "t", "k_value": "0.020000"}])
-        assert self._sent(mqtt_client)["filaments"][0]["tray_id"] == 0
+        assert _published_print(mqtt_client)["filaments"][0]["tray_id"] == 0
 
     def test_writers_return_their_sequence_id(self, mqtt_client):
         seq = mqtt_client.set_kprofile(filament_id="GFL99", name="test", k_value="0.022000")
-        assert seq == self._sent(mqtt_client)["sequence_id"]
+        assert seq == _published_print(mqtt_client)["sequence_id"]
         assert seq in mqtt_client._pending_cali_acks
 
     def test_writers_return_none_when_disconnected(self, mqtt_client):
@@ -8264,9 +7400,8 @@ class TestKProfileWriteAcks:
         before = mqtt_client._sequence_id
         mqtt_client.extrusion_cali_set(tray_id=0, k_value=0.02)
         assert mqtt_client._sequence_id > before
-        assert self._sent(mqtt_client)["sequence_id"] == str(mqtt_client._sequence_id)
+        assert _published_print(mqtt_client)["sequence_id"] == str(mqtt_client._sequence_id)
 
-    @pytest.mark.asyncio
     async def test_failure_ack_is_reported_as_failure(self, mqtt_client):
         seq = mqtt_client.set_kprofile(filament_id="GFL99", name="test", k_value="0.022000")
         mqtt_client._process_message(
@@ -8283,7 +7418,6 @@ class TestKProfileWriteAcks:
         assert ok is False
         assert detail == "invalid tray_id"
 
-    @pytest.mark.asyncio
     async def test_success_ack_passes(self, mqtt_client):
         seq = mqtt_client.set_kprofile(filament_id="GFL99", name="test", k_value="0.022000")
         mqtt_client._process_message(
@@ -8292,7 +7426,6 @@ class TestKProfileWriteAcks:
         ok, _ = await mqtt_client.await_cali_ack(seq, timeout=2.0)
         assert ok is True
 
-    @pytest.mark.asyncio
     async def test_ack_for_another_write_does_not_resolve_this_one(self, mqtt_client):
         seq = mqtt_client.set_kprofile(filament_id="GFL99", name="test", k_value="0.022000")
         mqtt_client._process_message(
@@ -8311,7 +7444,6 @@ class TestKProfileWriteAcks:
         assert ok is True
         assert "no acknowledgement" in detail
 
-    @pytest.mark.asyncio
     async def test_silence_is_not_treated_as_rejection(self, mqtt_client):
         # Firmware that never answers must not turn every save into an error.
         seq = mqtt_client.delete_kprofile(cali_idx=1, filament_id="GFL99", nozzle_id="HH00-0.4")
@@ -8319,7 +7451,6 @@ class TestKProfileWriteAcks:
         assert ok is True
         assert "no acknowledgement" in detail
 
-    @pytest.mark.asyncio
     async def test_pending_slot_is_released(self, mqtt_client):
         seq = mqtt_client.set_kprofile(filament_id="GFL99", name="test", k_value="0.022000")
         await mqtt_client.await_cali_ack(seq, timeout=0.3)
@@ -8368,7 +7499,6 @@ class TestKProfileRequestCorrelation:
             }
         }
 
-    @pytest.mark.asyncio
     async def test_concurrent_requests_each_get_their_own_response(self, mqtt_client):
         # The failing sequence from the report: 0.8 is requested, then 0.4,
         # then the 0.8 answer lands. Under nozzle-only matching the expected
@@ -8391,7 +7521,6 @@ class TestKProfileRequestCorrelation:
         assert [p.name for p in await big] == ["wide"]
         assert [p.name for p in await small] == ["narrow"]
 
-    @pytest.mark.asyncio
     async def test_falls_back_to_nozzle_match_when_sequence_id_is_not_echoed(self, mqtt_client):
         # Firmware that answers with its own sequence_id must keep working.
         mqtt_client._client.publish.side_effect = lambda *a, **kw: mqtt_client._process_message(
@@ -8400,7 +7529,6 @@ class TestKProfileRequestCorrelation:
         profiles = await mqtt_client.get_kprofiles(nozzle_diameter="0.6", timeout=2.0)
         assert [p.name for p in profiles] == ["echoed-nothing"]
 
-    @pytest.mark.asyncio
     async def test_unrelated_broadcast_does_not_clobber_a_pending_fetch(self, mqtt_client):
         # The printer broadcasts 0.4 profiles unsolicited. One arriving while a
         # 0.8 fetch is open must neither satisfy nor overwrite it.
@@ -8414,7 +7542,6 @@ class TestKProfileRequestCorrelation:
         assert [p.name for p in profiles] == ["wanted"]
         assert [p.name for p in mqtt_client.state.kprofiles] == ["wanted"]
 
-    @pytest.mark.asyncio
     async def test_pending_entry_is_released_on_timeout(self, mqtt_client):
         # A timed-out attempt must not leave its entry behind, or a later
         # broadcast would be matched to a request nobody is waiting on.
@@ -8424,7 +7551,6 @@ class TestKProfileRequestCorrelation:
             await mqtt_client.get_kprofiles(nozzle_diameter="0.8", timeout=0.01, max_retries=1)
         assert mqtt_client._pending_kprofile_requests == {}
 
-    @pytest.mark.asyncio
     async def test_no_answer_is_an_error_not_an_empty_table(self, mqtt_client):
         """#3404: an empty list is a printer without profiles for the nozzle."""
         from backend.app.services.bambu_mqtt import KProfileReadError
@@ -8433,7 +7559,6 @@ class TestKProfileRequestCorrelation:
             await mqtt_client.get_kprofiles(nozzle_diameter="0.4", timeout=0.01, max_retries=2)
         assert mqtt_client._client.publish.call_count == 2
 
-    @pytest.mark.asyncio
     async def test_not_connected_is_an_error(self, mqtt_client):
         from backend.app.services.bambu_mqtt import KProfileReadError
 
@@ -8453,16 +7578,6 @@ class TestConnectRefusalReporting:
     hint of the real cause. Bambu speaks MQTT 3.1.1, whose CONNACK return codes
     4 and 5 paho maps to reason codes 134 / 135.
     """
-
-    @pytest.fixture
-    def mqtt_client(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        return BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
 
     @staticmethod
     def _connack(v3_return_code):
@@ -8671,6 +7786,7 @@ class TestEndOfPrintProbe:
             mqtt_client._process_message({"print": {"gcode_state": "RUNNING", "mc_percent": 100}})
             caplog.clear()
             mqtt_client._process_message({"print": {"gcode_state": "FINISH"}})
+            caplog.clear()
             # Same value the probe already recorded on the opening frame.
             mqtt_client._eop_probe_open = True
             mqtt_client._eop_probe_armed = True
@@ -8779,16 +7895,6 @@ class TestAmsFilamentSettingRefusalLogging:
     assignment and every K-profile re-apply sends one — so logging each ack
     would bury the one line worth reading.
     """
-
-    @pytest.fixture
-    def mqtt_client(self):
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        return BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
 
     def _refusals(self, caplog):
         return [line for line in caplog.text.splitlines() if "ams_filament_setting refused" in line]

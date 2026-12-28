@@ -26,7 +26,6 @@ async def _old_archives(archive_factory, printer_factory, db_session):
     return favourite.id, ordinary.id, fresh.id
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("purge_stats", [False, True])
 async def test_preview_leaves_favourites_out_and_counts_them(
@@ -45,7 +44,6 @@ async def test_preview_leaves_favourites_out_and_counts_them(
     assert body["favorites_kept"] == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("purge_stats", [False, True])
 async def test_manual_purge_keeps_favourites(
@@ -68,7 +66,6 @@ async def test_manual_purge_keeps_favourites(
     assert (await db_session.get(PrintArchive, fresh_id)).deleted_at is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_auto_purge_keeps_favourites(async_client: AsyncClient, archive_factory, printer_factory, db_session):
     """``async_client`` activates the ``async_session`` patches the per-row
@@ -86,7 +83,6 @@ async def test_auto_purge_keeps_favourites(async_client: AsyncClient, archive_fa
     assert (await db_session.get(PrintArchive, ordinary_id)).deleted_at is not None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_favourite_already_purged_is_not_counted_as_kept(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
