@@ -4960,8 +4960,6 @@ async def _run_migrations(conn):
                 UNIQUE (material, subtype, brand, color_name)
             )""",
         )
-        async with conn.begin_nested():
-            await conn.execute(text("UPDATE filament_sku_settings SET lead_time_days = 0 WHERE lead_time_days = 7"))
         await _safe_execute(
             conn, "ALTER TABLE filament_sku_settings ADD COLUMN safety_margin_value INTEGER NOT NULL DEFAULT 14"
         )
@@ -5115,8 +5113,6 @@ async def _run_migrations(conn):
                 UNIQUE (material, subtype, brand, color_name)
             )""",
         )
-        async with conn.begin_nested():
-            await conn.execute(text("UPDATE filament_sku_settings SET lead_time_days = 0 WHERE lead_time_days = 7"))
         await _safe_execute(
             conn,
             "ALTER TABLE filament_sku_settings ADD COLUMN IF NOT EXISTS safety_margin_value INTEGER NOT NULL DEFAULT 14",

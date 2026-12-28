@@ -319,10 +319,8 @@ export function GitHubBackupSettings() {
 
   // Auto-save debounce
   const settingsAutoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const tokenAutoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initializationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSavedAutosaveStateRef = useRef<GitHubBackupAutosaveState | null>(null);
-  const lastTokenScheduledForSaveRef = useRef('');
   const [isInitialized, setIsInitialized] = useState(false);
 
   const autoSaveState = useMemo<GitHubBackupAutosaveState>(() => ({
@@ -350,6 +348,7 @@ export function GitHubBackupSettings() {
     queryKey: ['github-backup-config'],
     queryFn: api.getGitHubBackupConfig,
   });
+  const hasConfig = !!config;
 
   const { data: status } = useQuery<GitHubBackupStatus>({
     queryKey: ['github-backup-status'],
@@ -445,7 +444,6 @@ export function GitHubBackupSettings() {
       setBackupArchives(config.backup_archives);
       setAllowInsecureHttp(config.allow_insecure_http ?? false);
       setEnabled(config.enabled);
-      setAccessToken(''); // Don't show stored token
       // Mark as initialized after a tick to avoid auto-save on initial load
       initializationTimerRef.current = setTimeout(() => { setIsInitialized(true); }, 100);
     } else {
@@ -466,16 +464,16 @@ export function GitHubBackupSettings() {
     if (!config) return; // Only auto-save if config already exists
 
     try {
-      if (includeToken && accessToken) {
+      if (includeToken) {
+        if (!accessToken) return;
         // Full save with new token
         await api.saveGitHubBackupConfig({
           ...autoSaveState,
           access_token: accessToken,
         });
-        setAccessToken(''); // Clear after save
+        setAccessToken((draft) => draft === accessToken ? '' : draft);
         setSaveError(null);
         showToast(t('backup.tokenUpdated'));
-        lastTokenScheduledForSaveRef.current = '';
       } else {
         // Update without token
         await api.updateGitHubBackupConfig(getChangedAutosaveFields(
@@ -512,7 +510,7 @@ export function GitHubBackupSettings() {
     }
 
     settingsAutoSaveTimerRef.current = setTimeout(() => {
-      autoSave(false);
+      autoSaveRef.current(false);
     }, 500);
 
     return () => {
@@ -520,28 +518,18 @@ export function GitHubBackupSettings() {
         clearTimeout(settingsAutoSaveTimerRef.current);
       }
     };
-  }, [isInitialized, config, autoSaveStateFingerprint, autoSave]);
+  }, [isInitialized, config, autoSaveStateFingerprint]);
 
-  // Auto-save token when it changes (with longer debounce)
+  // The token draft and its debounce survive settings refetches. Use the
+  // latest form settings when sending the token.
   useEffect(() => {
-    if (!isInitialized || !config || !accessToken) return;
-    if (accessToken === lastTokenScheduledForSaveRef.current) return;
-    lastTokenScheduledForSaveRef.current = accessToken;
-
-    if (tokenAutoSaveTimerRef.current) {
-      clearTimeout(tokenAutoSaveTimerRef.current);
-    }
-
-    tokenAutoSaveTimerRef.current = setTimeout(() => {
+    if (!hasConfig || !accessToken) return;
+    const timer = setTimeout(() => {
       autoSaveRef.current(true);
     }, 1000);
 
-    return () => {
-      if (tokenAutoSaveTimerRef.current) {
-        clearTimeout(tokenAutoSaveTimerRef.current);
-      }
-    };
-  }, [isInitialized, accessToken, config]);
+    return () => clearTimeout(timer);
+  }, [hasConfig, accessToken]);
 
   // Mutations
   const saveConfigMutation = useMutation({

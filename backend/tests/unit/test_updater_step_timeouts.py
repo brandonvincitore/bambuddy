@@ -4,8 +4,8 @@ Every git, pip and npm step was awaited with no deadline. A network stall in
 git fetch or npm install left the status at "downloading" or "installing" for
 good, and every retry answered "Update already in progress" until Bambuddy was
 restarted. Steps now have a deadline (git 300 s, pip and npm 900 s); the
-process is killed and the update ends with an error, except the optional
-frontend build, whose pre-built files ship with the release.
+process is killed and the update ends with an error. Only releases without
+a bundled UI need to run npm.
 """
 
 import asyncio
@@ -19,7 +19,11 @@ from backend.app.api.routes import updates as updates_module
 def _fake_exec(hang_on: str, procs: list):
     async def create(*args, **kwargs):
         proc = MagicMock()
-        proc.returncode = 0
+        proc.returncode = int(
+            (hang_on == "pip-error" and "pip" in args)
+            or (hang_on == "install-error" and args[:2] == ("/usr/bin/npm", "install"))
+            or (hang_on == "build-error" and "build" in args)
+        )
         proc.killed = False
 
         def kill():
@@ -36,7 +40,8 @@ def _fake_exec(hang_on: str, procs: list):
 
             proc.communicate = never
         else:
-            proc.communicate = AsyncMock(return_value=(b"git@github.com:maziggy/bambuddy.git\n", b""))
+            stdout = b"git@github.com:maziggy/bambuddy.git\n" if "get-url" in args else b"abc123\n"
+            proc.communicate = AsyncMock(return_value=(b"" if "status" in args else stdout, b""))
         proc.args = args
         procs.append(proc)
         return proc
@@ -93,10 +98,11 @@ async def test_a_stalled_pip_install_ends_the_update_with_an_error(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_frontend_build_falls_back_to_the_prebuilt_files(tmp_path):
+async def test_a_stalled_source_build_requires_recovery(tmp_path):
     status, procs = await _update(tmp_path, "build", npm=True)
 
-    assert status["status"] == "complete"
+    assert status["status"] == "error"
+    assert "before restarting" in status["error"]
     assert [p for p in procs if "build" in p.args][0].killed
 
 
@@ -114,10 +120,11 @@ def test_the_deadlines_are_generous():
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_npm_install_falls_back_to_the_prebuilt_files(tmp_path):
+async def test_a_stalled_source_install_requires_recovery(tmp_path):
     status, procs = await _update(tmp_path, "npm install", npm=True)
 
-    assert status["status"] == "complete"
+    assert status["status"] == "error"
+    assert "before restarting" in status["error"]
     assert [p for p in procs if p.args[:2] == ("/usr/bin/npm", "install")][0].killed
 
 
@@ -165,8 +172,8 @@ async def test_a_step_in_its_own_session_is_killed_with_its_children(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_git_reset_says_the_code_may_be_partly_in_place(tmp_path):
-    status, _ = await _update(tmp_path, "reset")
+async def test_a_stalled_git_merge_says_the_code_may_be_partly_in_place(tmp_path):
+    status, _ = await _update(tmp_path, "merge")
 
     assert status["status"] == "error"
     assert "partly in place" in status["error"] and "before restarting" in status["error"]
@@ -181,7 +188,7 @@ async def test_a_step_is_asked_to_stop_before_it_is_killed():
     process.wait = AsyncMock(return_value=-15)
 
     with pytest.raises(updates_module._StepTimedOut):
-        await updates_module._communicate(process, 0.05, "git reset")
+        await updates_module._communicate(process, 0.05, "git merge")
 
     process.terminate.assert_called_once()
     process.kill.assert_not_called()
@@ -207,3 +214,38 @@ async def test_a_step_that_ignores_the_request_is_killed(monkeypatch):
 
     process.terminate.assert_called_once()
     process.kill.assert_called_once()
+
+
+async def test_failed_pip_install_never_recommends_restart(tmp_path):
+    status, procs = await _update(tmp_path, "pip-error", npm=True)
+    assert status["status"] == "error"
+    assert "before restarting" in status["error"]
+    assert not any(p.args[0] == "/usr/bin/npm" for p in procs)
+
+
+async def test_windows_timeout_stops_the_process_without_posix_signals(monkeypatch):
+    process = MagicMock(pid=None)
+    process.communicate = asyncio.Event().wait
+    process.wait = AsyncMock(return_value=1)
+    monkeypatch.setattr(updates_module, "signal", object())
+    with pytest.raises(updates_module._StepTimedOut):
+        await updates_module._communicate(process, 0.01, "git fetch")
+    process.terminate.assert_called_once_with()
+
+
+@pytest.mark.parametrize("failure", ["install-error", "build-error", "missing-output"])
+async def test_source_update_requires_a_working_frontend(tmp_path, failure):
+    status, procs = await _update(tmp_path, failure, npm=True)
+    assert status["status"] == "error"
+    assert "before restarting" in status["error"]
+    assert any("build" in p.args for p in procs) == (failure != "install-error")
+
+
+async def test_source_update_preserves_local_static_files(tmp_path):
+    static_dir = tmp_path / "app" / "static"
+    static_dir.mkdir(parents=True)
+    (static_dir / "local").write_text("keep")
+    status, procs = await _update(tmp_path, "", npm=True)
+    assert status["status"] == "error"
+    assert not any(p.args[0] == "/usr/bin/npm" for p in procs)
+    assert (static_dir / "local").read_text() == "keep"

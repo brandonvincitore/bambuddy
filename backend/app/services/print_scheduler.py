@@ -329,10 +329,9 @@ class _KeepWarmEntry:
     - ``held_target``: last bed target we successfully published. On release
       we only send bed-off when firmware still reports this value, so a user
       or subsequent print that changed the target isn't clobbered.
-    - ``expired``: latched True when the max-duration timeout fires. Prevents
-      re-engagement (and re-seeding of ``started``) on subsequent ticks. The
-      release sweep drops the entry entirely once the printer leaves the
-      candidate set.
+    - ``expired``: latched True after the timeout sends bed-off or sees that
+      the bed target has changed. Prevents re-engagement (and re-seeding of
+      ``started``) until the printer leaves the candidate set.
     """
 
     started: float
@@ -9506,13 +9505,16 @@ class PrintScheduler:
             self._keep_warm.pop(pid, None)
             return
         try:
-            client.set_bed_temperature(0)
-            logger.info("Queue: keep-warm released for printer %d (bed → 0)", pid)
-            self._keep_warm.pop(pid, None)
+            if not client.set_bed_temperature(0):
+                logger.warning("Queue: keep-warm release for printer %d could not send bed-off", pid)
+                return
         except Exception as exc:
             # Keep the entry so the next tick tries again rather than leaving
             # the bed hot with nothing tracking it.
             logger.warning("Queue: keep-warm release for printer %d failed: %s", pid, exc)
+            return
+        logger.info("Queue: keep-warm released for printer %d (bed → 0)", pid)
+        self._keep_warm.pop(pid, None)
 
     def _sweep_keep_warm(self, active_candidates: set[int], dispatched: set[int]) -> None:
         """Release printers that dropped out of the keep-warm candidate set.
@@ -9640,6 +9642,33 @@ class PrintScheduler:
             client = printer_manager.get_client(pid)
             if client is None:
                 continue
+            # Apply the existing hold's time limit before evaluating the next
+            # item. A changed item must not prevent a pending bed-off retry.
+            if entry is not None and now_mono - entry.started > max_hold_seconds:
+                cur_bed_target = float((state.temperatures or {}).get("bed_target", 0) or 0)
+                if int(cur_bed_target) == entry.held_target:
+                    try:
+                        if not client.set_bed_temperature(0):
+                            logger.warning("Queue: keep-warm timeout could not send bed-off for printer %d", pid)
+                            continue
+                    except Exception as exc:
+                        logger.warning("Queue: keep-warm timeout bed-off failed for printer %d: %s", pid, exc)
+                        continue
+                    logger.warning(
+                        "Queue: keep-warm timeout for printer %d (held for %.0fs), sent bed-off",
+                        pid,
+                        now_mono - entry.started,
+                    )
+                else:
+                    logger.info(
+                        "Queue: keep-warm timeout for printer %d skipped bed-off (firmware target %d != held %d)",
+                        pid,
+                        int(cur_bed_target),
+                        entry.held_target,
+                    )
+                entry.expired = True
+                continue
+
             next_item = next((it for it in items if it.printer_id == pid), None)
             if next_item is None:
                 continue
@@ -9671,36 +9700,6 @@ class PrintScheduler:
             if entry is None:
                 entry = _KeepWarmEntry(started=now_mono, held_target=bed_target)
                 self._keep_warm[pid] = entry
-
-            elapsed = now_mono - entry.started
-            if elapsed > max_hold_seconds:
-                # Timeout: publish bed → 0 once (if firmware still holds our
-                # target) and latch expired. The entry stays until the release
-                # sweep drops it, preventing the next tick from re-seeding.
-                logger.warning(
-                    "Queue: keep-warm timeout for printer %d (held for %.0fs) — publishing bed → 0",
-                    pid,
-                    elapsed,
-                )
-                cur_bed_target = float((state.temperatures or {}).get("bed_target", 0) or 0)
-                if int(cur_bed_target) == entry.held_target:
-                    try:
-                        client.set_bed_temperature(0)
-                    except Exception as exc:
-                        logger.warning(
-                            "Queue: keep-warm timeout bed-off failed for printer %d: %s",
-                            pid,
-                            exc,
-                        )
-                else:
-                    logger.info(
-                        "Queue: keep-warm timeout for printer %d skipped bed-off (firmware target %d != held %d)",
-                        pid,
-                        int(cur_bed_target),
-                        entry.held_target,
-                    )
-                entry.expired = True
-                continue
 
             # Idempotence: skip publish when firmware already has our target.
             cur_bed_target = float((state.temperatures or {}).get("bed_target", 0) or 0)

@@ -180,7 +180,8 @@ async function request<T>(
   options: RequestInit = {}
 ): Promise<T> {
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+    // Let the browser include the multipart boundary for file uploads.
+    ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
     ...options.headers as Record<string, string>,
   };
 
@@ -265,9 +266,7 @@ async function request<T>(
   return await response.json();
 }
 
-/** Upload a CSV to the spool import endpoint (#1576). Multipart, so it bypasses
- *  `request<T>()` (which sends JSON): the browser must set the form-data
- *  boundary itself. `dryRun` toggles preview-only vs. real import. */
+/** Upload a CSV to the spool import endpoint (#1576). `dryRun` previews the import. */
 async function uploadSpoolsCsv<T>(file: File, dryRun: boolean): Promise<T> {
   const form = new FormData();
   form.append('file', file);
@@ -6996,23 +6995,13 @@ export const api = {
     const safe = filename.replace(/[/\\?#]/g, '_');
     return `${API_BASE}/archives/${archiveId}/source-dl/${token}/${encodeURIComponent(safe.endsWith('.3mf') ? safe : safe + '.3mf')}`;
   },
-  uploadSource3mf: async (archiveId: number, file: File): Promise<{ status: string; filename: string }> => {
+  uploadSource3mf: (archiveId: number, file: File) => {
     const formData = new FormData();
     formData.append('file', file);
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/archives/${archiveId}/source`, {
+    return request<{ status: string; filename: string }>(`/archives/${archiveId}/source`, {
       method: 'POST',
-      headers,
       body: formData,
     });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    return response.json();
   },
   deleteSource3mf: (archiveId: number) =>
     request<{ status: string }>(`/archives/${archiveId}/source`, {
@@ -7041,23 +7030,13 @@ export const api = {
     document.body.removeChild(a);
     window.URL.revokeObjectURL(url);
   },
-  uploadF3d: async (archiveId: number, file: File): Promise<{ status: string; filename: string }> => {
+  uploadF3d: (archiveId: number, file: File) => {
     const formData = new FormData();
     formData.append('file', file);
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    const response = await fetch(`${API_BASE}/archives/${archiveId}/f3d`, {
+    return request<{ status: string; filename: string }>(`/archives/${archiveId}/f3d`, {
       method: 'POST',
-      headers,
       body: formData,
     });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.detail || `HTTP ${response.status}`);
-    }
-    return response.json();
   },
   deleteF3d: (archiveId: number) =>
     request<{ status: string }>(`/archives/${archiveId}/f3d`, {

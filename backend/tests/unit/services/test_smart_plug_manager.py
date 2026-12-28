@@ -6,7 +6,7 @@ that were identified as common regression points.
 
 import asyncio
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -660,6 +660,48 @@ class TestScheduleLoop:
     @pytest.fixture
     def manager(self):
         return SmartPlugManager()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scheduled_state", ["ON", "OFF"])
+    async def test_one_sided_schedule_runs_again_the_next_day(self, manager, scheduled_state):
+        plug = MagicMock(
+            id=1,
+            plug_type="tasmota",
+            printer_id=None,
+            ha_entity_id=None,
+            schedule_on_time="08:00" if scheduled_state == "ON" else None,
+            schedule_off_time="08:00" if scheduled_state == "OFF" else None,
+        )
+        mock_db = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.scalars.return_value.all.return_value = [plug]
+        mock_db.execute.return_value = mock_result
+        service = AsyncMock()
+        switch = getattr(service, f"turn_{scheduled_state.lower()}")
+        switch.side_effect = [False, True, True]
+
+        with (
+            patch("backend.app.services.smart_plug_manager.datetime") as clock,
+            patch("backend.app.core.database.async_session") as session,
+            patch.object(manager, "get_service_for_plug", return_value=service),
+            patch("backend.app.services.smart_plug_manager.publish_plug_state", new_callable=AsyncMock),
+        ):
+            session.return_value.__aenter__.return_value = mock_db
+            clock.now.return_value = datetime(2026, 12, 27, 8, 0)
+            await manager._check_schedules()
+            clock.now.return_value = datetime(2026, 12, 27, 8, 0, 15)
+            await manager._check_schedules()
+            clock.now.return_value = datetime(2026, 12, 27, 8, 0, 30)
+            await manager._check_schedules()
+            assert switch.await_args_list == [call(plug), call(plug)]
+
+            # A manual switch later that day should be corrected at the next scheduled minute.
+            plug.last_state = "OFF" if scheduled_state == "ON" else "ON"
+            clock.now.return_value = datetime(2026, 12, 28, 8, 0)
+            await manager._check_schedules()
+
+        assert switch.await_args_list == [call(plug), call(plug), call(plug)]
+        assert plug.last_state == scheduled_state
 
     @pytest.mark.asyncio
     async def test_check_schedules_turns_on_at_scheduled_time(self, manager):

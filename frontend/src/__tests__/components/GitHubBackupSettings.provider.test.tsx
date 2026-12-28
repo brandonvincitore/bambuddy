@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { render } from '../utils';
 import { GitHubBackupSettings } from '../../components/GitHubBackupSettings';
 import { http, HttpResponse } from 'msw';
@@ -378,100 +378,130 @@ describe('GitHubBackupSettings - Provider Selection', () => {
     }, { timeout: 2000 });
   });
 
-  it('does not let pending token autosave cancel provider settings autosave', async () => {
-    let patchBody: Record<string, unknown> | null = null;
-    let postBody: Record<string, unknown> | null = null;
+  function mockAutosaveConfig() {
+    let savedConfig = {
+      id: 6,
+      repository_url: 'http://git.example.com/owner/repo',
+      has_token: true,
+      branch: 'main',
+      provider: 'gitea',
+      allow_insecure_http: true,
+      schedule_enabled: false,
+      schedule_type: 'daily',
+      backup_kprofiles: true,
+      backup_cloud_profiles: true,
+      backup_settings: false,
+      backup_spools: false,
+      backup_archives: false,
+      enabled: true,
+      last_backup_at: null,
+      last_backup_status: null,
+      last_backup_message: null,
+      last_backup_commit_sha: null,
+      next_scheduled_run: null,
+      created_at: '2024-01-01T00:00:00Z',
+      updated_at: '2024-01-01T00:00:00Z',
+    };
+    const requests: Array<{ method: string; body?: Record<string, unknown> }> = [];
 
     server.use(
-      http.get('/api/v1/github-backup/config', () =>
-        HttpResponse.json({
-          id: 6,
-          repository_url: 'http://git.example.com/owner/repo',
-          has_token: true,
-          branch: 'main',
-          provider: 'gitea',
-          allow_insecure_http: true,
-          schedule_enabled: false,
-          schedule_type: 'daily',
-          backup_kprofiles: true,
-          backup_cloud_profiles: true,
-          backup_settings: false,
-          backup_spools: false,
-          backup_archives: false,
-          enabled: true,
-          last_backup_at: null,
-          last_backup_status: null,
-          last_backup_message: null,
-          last_backup_commit_sha: null,
-          next_scheduled_run: null,
-          created_at: '2024-01-01T00:00:00Z',
-          updated_at: '2024-01-01T00:00:00Z',
-        })
-      ),
+      http.get('/api/v1/github-backup/config', () => {
+        requests.push({ method: 'GET' });
+        return HttpResponse.json(savedConfig);
+      }),
       http.patch('/api/v1/github-backup/config', async ({ request }) => {
-        patchBody = await request.json() as Record<string, unknown>;
-        return HttpResponse.json({
-          id: 6,
-          repository_url: 'http://git.example.com/owner/repo',
-          has_token: true,
-          branch: 'main',
-          provider: patchBody.provider ?? 'gitea',
-          allow_insecure_http: true,
-          schedule_enabled: false,
-          schedule_type: 'daily',
-          backup_kprofiles: true,
-          backup_cloud_profiles: true,
-          backup_settings: false,
-          backup_spools: false,
-          backup_archives: false,
-          enabled: true,
-          last_backup_at: null,
-          last_backup_status: null,
-          last_backup_message: null,
-          last_backup_commit_sha: null,
-          next_scheduled_run: null,
-          created_at: '2024-01-01T00:00:00Z',
-          updated_at: '2024-01-01T00:00:00Z',
-        });
+        const body = await request.json() as Record<string, unknown>;
+        requests.push({ method: 'PATCH', body });
+        savedConfig = { ...savedConfig, ...body, updated_at: '2024-01-02T00:00:00Z' };
+        return HttpResponse.json(savedConfig);
       }),
       http.post('/api/v1/github-backup/config', async ({ request }) => {
-        postBody = await request.json() as Record<string, unknown>;
-        return HttpResponse.json({
-          id: 6,
-          repository_url: postBody.repository_url,
-          has_token: true,
-          branch: postBody.branch,
-          provider: postBody.provider,
-          allow_insecure_http: postBody.allow_insecure_http,
-          schedule_enabled: postBody.schedule_enabled,
-          schedule_type: postBody.schedule_type,
-          backup_kprofiles: postBody.backup_kprofiles,
-          backup_cloud_profiles: postBody.backup_cloud_profiles,
-          backup_settings: postBody.backup_settings,
-          backup_spools: postBody.backup_spools,
-          backup_archives: postBody.backup_archives,
-          enabled: postBody.enabled,
-          last_backup_at: null,
-          last_backup_status: null,
-          last_backup_message: null,
-          last_backup_commit_sha: null,
-          next_scheduled_run: null,
-          created_at: '2024-01-01T00:00:00Z',
-          updated_at: '2024-01-01T00:00:00Z',
-        });
-      })
+        const { access_token, ...settings } = await request.json() as Record<string, unknown>;
+        requests.push({ method: 'POST', body: { ...settings, access_token } });
+        savedConfig = { ...savedConfig, ...settings, updated_at: '2024-01-03T00:00:00Z' };
+        return HttpResponse.json(savedConfig);
+      }),
     );
+    return requests;
+  }
 
-    render(<GitHubBackupSettings />);
+  const advanceAutosave = async (ms: number) => {
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  };
 
-    const tokenInput = await screen.findByPlaceholderText('Enter new token to update');
-    fireEvent.change(tokenInput, { target: { value: 'new-token' } });
+  it.each([
+    {
+      field: 'branch',
+      getInput: () => screen.getByPlaceholderText('main'),
+      patch: { branch: 'dev' },
+      value: 'dev',
+    },
+    {
+      field: 'provider',
+      getInput: () => screen.getByRole('combobox', { name: /git provider/i }),
+      patch: { provider: 'forgejo' },
+      value: 'forgejo',
+    },
+  ])('saves the pending token after a $field PATCH refetches config', async ({ getInput, patch, value }) => {
+    const requests = mockAutosaveConfig();
+    vi.useFakeTimers();
 
-    const providerSelect = await screen.findByRole('combobox', { name: /git provider/i });
-    fireEvent.change(providerSelect, { target: { value: 'forgejo' } });
+    try {
+      render(<GitHubBackupSettings />);
+      await advanceAutosave(200);
 
-    await waitFor(() => {
-      expect(patchBody).toEqual({ provider: 'forgejo' });
-    }, { timeout: 2000 });
+      const tokenInput = screen.getByPlaceholderText('Enter new token to update');
+      fireEvent.change(getInput(), { target: { value } });
+      fireEvent.change(tokenInput, { target: { value: 'new-token' } });
+
+      await advanceAutosave(750);
+
+      expect(requests).toEqual([
+        { method: 'GET' },
+        { method: 'PATCH', body: patch },
+        { method: 'GET' },
+      ]);
+      expect(tokenInput).toHaveValue('new-token');
+
+      await advanceAutosave(400);
+
+      expect(requests.slice(3)).toEqual([
+        { method: 'POST', body: expect.objectContaining({ ...patch, access_token: 'new-token' }) },
+        { method: 'GET' },
+      ]);
+      expect(getInput()).toHaveValue(value);
+      expect(tokenInput).toHaveValue('');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels a cleared token draft and saves it if the same value is entered again', async () => {
+    const requests = mockAutosaveConfig();
+    vi.useFakeTimers();
+
+    try {
+      render(<GitHubBackupSettings />);
+      await advanceAutosave(200);
+
+      const tokenInput = screen.getByPlaceholderText('Enter new token to update');
+      fireEvent.change(tokenInput, { target: { value: 'new-token' } });
+      await advanceAutosave(600);
+
+      fireEvent.change(tokenInput, { target: { value: '' } });
+      await advanceAutosave(1200);
+      expect(requests).toEqual([{ method: 'GET' }]);
+
+      fireEvent.change(tokenInput, { target: { value: 'new-token' } });
+      await advanceAutosave(1200);
+
+      expect(requests.slice(1)).toEqual([
+        { method: 'POST', body: expect.objectContaining({ access_token: 'new-token' }) },
+        { method: 'GET' },
+      ]);
+      expect(tokenInput).toHaveValue('');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

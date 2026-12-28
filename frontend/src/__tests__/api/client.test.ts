@@ -461,3 +461,24 @@ describe('Project cover image URL (#1155)', () => {
     expect(params.get('v')).toBe('v9');
   });
 });
+
+describe('Archive attachment uploads', () => {
+  it.each([
+    ['source', api.uploadSource3mf],
+    ['f3d', api.uploadF3d],
+  ] as const)('shows the backup conflict when uploading %s', async (route, upload) => {
+    let contentType: string | null = null;
+    server.use(
+      http.post(`/api/v1/archives/17/${route}`, ({ request }) => {
+        contentType = request.headers.get('Content-Type');
+        return HttpResponse.json(
+          { detail: { code: 'backup_running', message: 'A backup is already running' } },
+          { status: 409 },
+        );
+      }),
+    );
+
+    await expect(upload(17, new File(['test'], 'model.' + route))).rejects.toThrow('A backup is already running');
+    expect(contentType).toMatch(/^multipart\/form-data; boundary=/);
+  });
+});

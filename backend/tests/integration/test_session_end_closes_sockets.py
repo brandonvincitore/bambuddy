@@ -14,6 +14,7 @@ import pytest
 from httpx import AsyncClient
 
 from backend.app.models.auth_ephemeral import AuthEphemeralToken, TokenType
+from backend.tests._fixtures.sqlite_backup import create_legacy_backup_schema
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -113,7 +114,7 @@ async def test_a_backup_restore_closes_the_signed_in_sockets(async_client: Async
 
     db_path = tmp_path / "bambuddy.db"
     with sqlite3.connect(db_path) as db:
-        db.execute("CREATE TABLE backup_marker (id INTEGER PRIMARY KEY)")
+        create_legacy_backup_schema(db)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(app_settings, "base_dir", tmp_path)
     monkeypatch.setattr(app_settings, "database_url", f"sqlite+aiosqlite:///{db_path}")
@@ -164,7 +165,7 @@ async def test_a_restore_that_turns_authentication_on_closes_the_anonymous_socke
 
     db_path = tmp_path / "bambuddy.db"
     with sqlite3.connect(db_path) as db:
-        db.execute("CREATE TABLE backup_marker (id INTEGER PRIMARY KEY)")
+        create_legacy_backup_schema(db)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(app_settings, "base_dir", tmp_path)
     monkeypatch.setattr(app_settings, "database_url", f"sqlite+aiosqlite:///{db_path}")
@@ -497,7 +498,7 @@ async def test_a_restore_reads_the_restored_auth_setting_not_the_cached_one(
 
     db_path = tmp_path / "bambuddy.db"
     with sqlite3.connect(db_path) as db:
-        db.execute("CREATE TABLE backup_marker (id INTEGER PRIMARY KEY)")
+        create_legacy_backup_schema(db)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(app_settings, "base_dir", tmp_path)
     monkeypatch.setattr(app_settings, "database_url", f"sqlite+aiosqlite:///{db_path}")

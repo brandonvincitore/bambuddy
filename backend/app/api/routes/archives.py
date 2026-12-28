@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import re as _re
+import tempfile
 import zipfile
 from collections import defaultdict
 from dataclasses import replace
@@ -15,8 +16,9 @@ from types import SimpleNamespace
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql.elements import ColumnElement
 
 from backend.app.api.model_preview import PreviewView, preview_response
@@ -5838,7 +5840,7 @@ async def slice_archive(
 
     src_path = (
         Path(settings.base_dir) / src_relative
-    )  # SEC-PATH-OK: src_relative is archive.source_3mf_path from DB, set by _resolve_source_3mf_path which already does resolve+relative_to containment
+    )  # SEC-PATH-OK: src_relative is from the DB; attachment upload checks containment
     if not src_path.exists():
         raise HTTPException(status_code=404, detail="Archive source file missing on disk")
 
@@ -6056,51 +6058,186 @@ async def get_project_image(
 # =============================================================================
 
 
-def _resolve_source_3mf_path(archive: PrintArchive, source_filename: str) -> Path:
-    """Resolve where to write a source 3MF for ``archive``.
-
-    Normal archives nest the source under ``<archive_file_dir>/source/``.
-    "Fallback" archives (created in main.py when MQTT reports a print start
-    but Bambuddy never saw the source 3MF — cloud / Handy / pre-existing
-    SD-card prints) carry ``file_path=""``. Joining that with ``base_dir``
-    via the ``/`` operator silently yields ``base_dir`` itself, whose parent
-    is ``base_dir.parent`` — which sent the upload to ``/app/source/`` and
-    raised a 500 on the final ``relative_to`` (#1531). Fallback archives
-    now land under ``<base_dir>/archive/no_source/<archive_id>/`` instead,
-    which stays inside the data volume and remains addressable by every
-    read site that does ``base_dir / archive.source_3mf_path``.
-
-    The resolved directory is asserted to be inside ``base_dir`` even when
-    ``archive.file_path`` is populated, so a row corrupted by an old import
-    or manual SQL edit fails with a clear 500 instead of writing outside
-    the data volume.
-    """
+def _resolve_attachment_path(archive: PrintArchive, filename: str, directory: str) -> Path:
+    """Keep attachments inside the data volume, including for fallback archives (#1531)."""
     if archive.file_path:
-        archive_file = settings.base_dir / archive.file_path
-        source_dir = archive_file.parent / "source"
+        attachment_dir = (settings.base_dir / archive.file_path).parent / directory
     else:
-        source_dir = settings.base_dir / "archive" / "no_source" / str(archive.id)
+        attachment_dir = settings.base_dir / "archive" / "no_source" / str(archive.id)
+        if directory != "source":
+            attachment_dir /= directory
 
-    # Containment check via resolve() — catches absolute file_path, `..`
-    # traversal, and any other shape that escapes the data volume — but we
-    # return the *literal* source_dir below. Resolving the returned path
-    # would canonicalise away a symlinked DATA_DIR (legitimate on TrueNAS /
-    # QNAP / Synology storage pools, and any `-v /symlink:/app/data`
-    # mount), which would then make the caller's
-    # ``source_path.relative_to(settings.base_dir)`` raise because the
-    # left side is canonical and the right is the symlink path.
+    # Keep the configured base path when DATA_DIR is itself a symlink.
+    base_dir = settings.base_dir
     try:
-        source_dir.resolve().relative_to(settings.base_dir.resolve())
+        relative_dir = attachment_dir.resolve().relative_to(base_dir.resolve())
     except ValueError as exc:
         raise HTTPException(
             500,
             f"Archive {archive.id} resolves to a path outside the data directory; cannot attach source.",
         ) from exc
-
-    source_dir.mkdir(parents=True, exist_ok=True)
+    if not attachment_dir.is_relative_to(base_dir):
+        attachment_dir = base_dir / relative_dir
     return (
-        source_dir / source_filename
-    )  # SEC-PATH-OK: callers pass _safe_filename(...) basename-stripped; source_dir resolve+relative_to checked above
+        attachment_dir / filename
+    )  # SEC-PATH-OK: callers pass _safe_filename(...) basename-stripped; attachment_dir checked above
+
+
+def _remove_archive_attachment(path: Path) -> None:
+    try:
+        parent = path.parent.resolve()
+        base_dir = settings.base_dir.resolve()
+        if not parent.is_relative_to(base_dir):
+            return
+        path.unlink(missing_ok=True)
+    except (OSError, RuntimeError):
+        logger.warning("Could not remove archive attachment %s", path, exc_info=True)
+    else:
+        if parent != base_dir and path.parent.name.startswith(".attachment-"):
+            try:
+                path.parent.rmdir()
+            except OSError:
+                pass
+
+
+def _archive_file_reference(relative_path: str):
+    return (
+        select(PrintArchive.id)
+        .where(
+            or_(
+                PrintArchive.file_path == relative_path,
+                PrintArchive.source_3mf_path == relative_path,
+                PrintArchive.f3d_path == relative_path,
+            )
+        )
+        .limit(1)
+    )
+
+
+def _archive_attachment_write_lock() -> asyncio.Lock:
+    from backend.app.api.routes import settings as backup_routes
+
+    # A backup snapshots the database before it copies these files. Refuse
+    # while a backup or restore has claimed the lock so the request's open
+    # database session cannot block a restore that it is waiting for.
+    if backup_routes._backup_claims:
+        busy = backup_routes.BackupAlreadyRunning(restore=backup_routes._restore_running)
+        raise HTTPException(409, backup_routes._busy_detail(busy.restore, str(busy)))
+    return backup_routes._backup_lock
+
+
+async def _update_archive_attachment(
+    db: AsyncSession,
+    archive: PrintArchive,
+    column: InstrumentedAttribute[str | None],
+    previous: str | None,
+    replacement: str | None,
+) -> None:
+    # Match what we read and hold the row through publication and commit.
+    change = (
+        update(PrintArchive)
+        .where(
+            PrintArchive.id == archive.id,
+            PrintArchive.file_path == archive.file_path,
+            PrintArchive.deleted_at.is_(None),
+            column == previous,
+        )
+        .values({column: replacement})
+        .returning(PrintArchive.id)
+    )
+    if await db.scalar(change) is None:
+        raise HTTPException(409, "Archive attachment has changed. Retry the request.")
+
+
+def _publish_archive_attachment(staged: Path, destination: Path, previous: Path | None) -> Path:
+    # Publish without overwriting an existing or still-referenced file.
+    if previous is None or previous.resolve() != destination.resolve():
+        try:
+            destination.hardlink_to(staged)
+            return destination
+        except OSError:
+            pass
+
+    # A collision or a filesystem without hard links needs its own directory.
+    # Keep the final basename separate from the staging file's namespace.
+    version_dir = Path(tempfile.mkdtemp(prefix=".attachment-", dir=destination.parent))
+    versioned = version_dir / destination.name
+    try:
+        return staged.replace(versioned)
+    except BaseException:
+        _remove_archive_attachment(versioned)
+        raise
+
+
+async def _replace_archive_attachment(
+    db: AsyncSession,
+    archive: PrintArchive,
+    column: InstrumentedAttribute[str | None],
+    filename: str,
+    directory: str,
+    content: bytes,
+) -> str:
+    async with _archive_attachment_write_lock():
+        previous = getattr(archive, column.key)
+        previous_path = settings.base_dir / previous if previous else None
+        destination = _resolve_attachment_path(archive, filename, directory)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        staging_dir = Path(tempfile.mkdtemp(prefix=".attachment-", dir=destination.parent))
+        staged = staging_dir / "upload.tmp"
+        try:
+            staged.write_bytes(content)
+            await _update_archive_attachment(db, archive, column, previous, previous)
+            destination = _publish_archive_attachment(staged, destination, previous_path)
+            relative_path = str(destination.relative_to(settings.base_dir))
+            setattr(archive, column.key, relative_path)
+            try:
+                remove_previous = (
+                    previous_path is not None
+                    and previous_path.is_file()
+                    and await db.scalar(_archive_file_reference(previous)) is None
+                )
+                await db.commit()
+            except Exception:
+                # A connection failure can leave the commit outcome ambiguous.
+                # Remove the new file only if the database confirms it is unused.
+                try:
+                    await db.rollback()
+                    if await db.scalar(_archive_file_reference(relative_path)) is None:
+                        _remove_archive_attachment(destination)
+                except Exception:
+                    logger.warning(
+                        "Could not verify failed archive attachment commit for %s", destination, exc_info=True
+                    )
+                raise
+
+            if remove_previous and previous_path is not None:
+                _remove_archive_attachment(previous_path)
+            return relative_path
+        finally:
+            _remove_archive_attachment(staged)
+
+
+async def _delete_archive_attachment(
+    db: AsyncSession,
+    archive: PrintArchive,
+    column: InstrumentedAttribute[str | None],
+    previous: str,
+) -> None:
+    async with _archive_attachment_write_lock():
+        await _update_archive_attachment(db, archive, column, previous, None)
+        remove_previous = await db.scalar(_archive_file_reference(previous)) is None
+        await db.commit()
+        if remove_previous:
+            _remove_archive_attachment(settings.base_dir / previous)
+
+
+async def _save_source_3mf(db: AsyncSession, archive: PrintArchive, filename: str, file: UploadFile) -> str:
+    from backend.app.api.routes.library import validate_print_file_upload
+
+    content = await file.read()
+    # Keep the same upload validation as the other print-file routes (#1401).
+    validate_print_file_upload(filename, content)
+    return await _replace_archive_attachment(db, archive, PrintArchive.source_3mf_path, filename, "source", content)
 
 
 @router.post("/{archive_id}/source")
@@ -6125,34 +6262,12 @@ async def upload_source_3mf(
     if not file.filename or not file.filename.endswith(".3mf"):
         raise HTTPException(400, "File must be a .3mf file")
 
-    # Save the source 3MF file - preserve original filename, strip directory components
     source_filename = _safe_filename(file.filename)
-    source_path = _resolve_source_3mf_path(archive, source_filename)
-
-    # Delete old source file if exists
-    if archive.source_3mf_path:
-        old_source_path = settings.base_dir / archive.source_3mf_path
-        if old_source_path.exists():
-            old_source_path.unlink()
-
-    content = await file.read()
-    # #1401: validate zip header on source 3MF uploads too — source files
-    # are uploaded for reprint and slicing, so an invalid one breaks the
-    # same downstream paths as a bad sliced file.
-    from backend.app.api.routes.library import validate_print_file_upload
-
-    validate_print_file_upload(file.filename, content)
-    source_path.write_bytes(content)
-
-    # Update archive with source path (relative to base_dir)
-    archive.source_3mf_path = str(source_path.relative_to(settings.base_dir))
-
-    await db.commit()
-    await db.refresh(archive)
+    source_path = await _save_source_3mf(db, archive, source_filename, file)
 
     return {
         "status": "uploaded",
-        "source_3mf_path": archive.source_3mf_path,
+        "source_3mf_path": source_path,
         "filename": source_filename,
     }
 
@@ -6346,36 +6461,14 @@ async def upload_source_3mf_by_name(
     if not archive:
         raise HTTPException(404, f"No archive found matching '{print_name}'")
 
-    # Save the source 3MF file - preserve original filename, strip directory components
-    source_filename = safe_filename
-    source_path = _resolve_source_3mf_path(archive, source_filename)
-
-    # Delete old source file if exists
-    if archive.source_3mf_path:
-        old_source_path = settings.base_dir / archive.source_3mf_path
-        if old_source_path.exists():
-            old_source_path.unlink()
-
-    content = await file.read()
-    # #1401: same zip-header check as the other upload routes — the
-    # match-by-name endpoint is used by slicer post-processing scripts,
-    # so a misconfigured script is exactly how a bad 3MF would slip in.
-    from backend.app.api.routes.library import validate_print_file_upload
-
-    validate_print_file_upload(file.filename, content)
-    source_path.write_bytes(content)
-
-    # Update archive with source path
-    archive.source_3mf_path = str(source_path.relative_to(settings.base_dir))
-    await db.commit()
-    await db.refresh(archive)
+    source_path = await _save_source_3mf(db, archive, safe_filename, file)
 
     return {
         "status": "uploaded",
         "archive_id": archive.id,
         "archive_name": archive.print_name or archive.filename,
-        "source_3mf_path": archive.source_3mf_path,
-        "filename": source_filename,
+        "source_3mf_path": source_path,
+        "filename": safe_filename,
     }
 
 
@@ -6400,14 +6493,7 @@ async def delete_source_3mf(
     if not archive.source_3mf_path:
         raise HTTPException(404, "No source 3MF attached to this archive")
 
-    # Delete the file
-    source_path = settings.base_dir / archive.source_3mf_path
-    if source_path.exists():
-        source_path.unlink()
-
-    # Clear the path in database
-    archive.source_3mf_path = None
-    await db.commit()
+    await _delete_archive_attachment(db, archive, PrintArchive.source_3mf_path, archive.source_3mf_path)
 
     return {"status": "deleted"}
 
@@ -6439,34 +6525,13 @@ async def upload_f3d(
     if not file.filename or not file.filename.endswith(".f3d"):
         raise HTTPException(400, "File must be a .f3d file")
 
-    # Get archive directory and create f3d subdirectory
-    file_path = settings.base_dir / archive.file_path
-    archive_dir = file_path.parent
-    f3d_dir = archive_dir / "f3d"
-    f3d_dir.mkdir(exist_ok=True)
-
-    # Delete old F3D file if exists
-    if archive.f3d_path:
-        old_f3d_path = settings.base_dir / archive.f3d_path
-        if old_f3d_path.exists():
-            old_f3d_path.unlink()
-
-    # Save the F3D file - preserve original filename, strip directory components
     f3d_filename = _safe_filename(file.filename)
-    f3d_path = f3d_dir / f3d_filename  # SEC-PATH-OK: f3d_filename = _safe_filename(...) basename-stripped above
-
     content = await file.read()
-    f3d_path.write_bytes(content)
-
-    # Update archive with F3D path (relative to base_dir)
-    archive.f3d_path = str(f3d_path.relative_to(settings.base_dir))
-
-    await db.commit()
-    await db.refresh(archive)
+    f3d_path = await _replace_archive_attachment(db, archive, PrintArchive.f3d_path, f3d_filename, "f3d", content)
 
     return {
         "status": "uploaded",
-        "f3d_path": archive.f3d_path,
+        "f3d_path": f3d_path,
         "filename": f3d_filename,
     }
 
@@ -6526,13 +6591,6 @@ async def delete_f3d(
     if not archive.f3d_path:
         raise HTTPException(404, "No F3D file attached to this archive")
 
-    # Delete the file
-    f3d_path = settings.base_dir / archive.f3d_path
-    if f3d_path.exists():
-        f3d_path.unlink()
-
-    # Clear the path in database
-    archive.f3d_path = None
-    await db.commit()
+    await _delete_archive_attachment(db, archive, PrintArchive.f3d_path, archive.f3d_path)
 
     return {"status": "deleted"}

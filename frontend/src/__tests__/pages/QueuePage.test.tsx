@@ -793,6 +793,20 @@ describe('QueuePage', () => {
         // The plate is named per model, not in the title.
         expect(within(row).queryByText(/• Plate/)).toBeNull();
       });
+
+      it('shows separate plans when only the last RGB digit differs', async () => {
+        serve(item({ ...red, color: '#FF000F', color_name: 'Pink Red' }));
+        render(<QueuePage />);
+        const row = await rowOf();
+
+        await waitFor(() => {
+          const [p1s, p2s] = within(row).getAllByTestId('queue-variant-filaments');
+          expect(p1s).toHaveTextContent('P1S · Plate 2:');
+          expect(p1s).toHaveTextContent('PLA · Red');
+          expect(p2s).toHaveTextContent('P2S · Plate 2:');
+          expect(p2s).toHaveTextContent('PLA · Pink Red');
+        });
+      });
     });
 
     it('shows all used plate colours and only overrides the matching slot (#3132)', async () => {

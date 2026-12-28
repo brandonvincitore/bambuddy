@@ -81,6 +81,9 @@ async def cancel_job(archive_id: int) -> bool:
     job.task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await job.task
+    # A task cancelled before its first turn never reaches _run's handler.
+    if job.task.cancelled():
+        job.status = CANCELLED
     return True
 
 

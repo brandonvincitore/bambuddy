@@ -4,7 +4,7 @@
  * and the job needs a tray for it.
  */
 import { describe, expect, it } from "vitest";
-import { plannedQueueFilaments } from "../../utils/queuePlannedFilaments";
+import { plannedQueueFilaments, plansAgree } from "../../utils/queuePlannedFilaments";
 import type { PlateMetadata } from "../../types/plates";
 
 const plate = {
@@ -56,5 +56,24 @@ describe("plannedQueueFilaments", () => {
     expect(
       plannedQueueFilaments(1, null, [unused])?.map((f) => f.slotId),
     ).toEqual([1, 6]);
+  });
+});
+
+describe("plansAgree", () => {
+  it.each([
+    ["#FF0000", "#FF000F", false],
+    ["FF0000", "FF000F", false],
+    ["#FF000000", "#ff000fff", false],
+    ["#FF000F", "ff000f", true],
+    ["#FF000F", "#ff000f80", true],
+    ["#ff000f00", "FF000FFF", true],
+  ])("compares the six RGB digits of %s and %s", (left, right, agree) => {
+    const plans = [left, right].map((color, index) => ({
+      model: index === 0 ? "X1C" : "P1S",
+      plateLabel: null,
+      filaments: [{ slotId: 1, type: "PLA", color, colorName: "Red" }],
+    }));
+
+    expect(plansAgree(plans)).toBe(agree);
   });
 });

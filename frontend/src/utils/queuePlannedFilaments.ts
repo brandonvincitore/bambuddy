@@ -1,4 +1,5 @@
 import { getColorName } from './colors';
+import { normalizeColorForCompare } from './amsHelpers';
 import { productLineOf } from '../components/PrintModal/useFilamentLabels';
 import type { PrintQueueItem } from '../api/client';
 import type { PlateMetadata } from '../types/plates';
@@ -119,7 +120,7 @@ export function plansAgree(plans: VariantPlan[]): boolean {
   const key = (plan: VariantPlan) =>
     JSON.stringify([
       plan.plateLabel,
-      plan.filaments.map((f) => [f.slotId, f.type.toUpperCase(), f.color.toUpperCase().slice(0, 6)]),
+      plan.filaments.map((f) => [f.slotId, f.type.toUpperCase(), normalizeColorForCompare(f.color)]),
     ]);
   return plans.every((plan) => key(plan) === key(plans[0]));
 }

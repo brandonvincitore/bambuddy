@@ -566,7 +566,8 @@ async def update_virtual_printer(
     actor: User | ApiKeyActor | None = RequestActor,
 ):
     """Update a virtual printer."""
-    from backend.app.models.virtual_printer import VirtualPrinter
+    from backend.app.models.printer import Printer
+    from backend.app.models.virtual_printer import VP_MODE_VALUES, VirtualPrinter, normalize_vp_mode
     from backend.app.services.virtual_printer import VIRTUAL_PRINTER_MODELS, virtual_printer_manager
 
     result = await db.execute(select(VirtualPrinter).where(VirtualPrinter.id == vp_id))
@@ -579,13 +580,12 @@ async def update_virtual_printer(
     # the plaintext value at DEBUG, violating the project no-secrets-in-logs
     # rule. Replace with a marker that still signals "the user changed it"
     # vs "the user didn't touch this field".
-    _safe_body = body.model_dump(exclude_unset=True)
-    if "access_code" in _safe_body:
-        _safe_body["access_code"] = "***"
+    submitted = body.model_dump(exclude_unset=True)
+    safe_body = {field: "***" if field == "access_code" else value for field, value in submitted.items()}
     logger.debug(
         "Update VP %d: body=%s, current state: mode=%s, enabled=%s, access_code_set=%s, bind_ip=%s, target=%s",
         vp_id,
-        _safe_body,
+        safe_body,
         vp.mode,
         vp.enabled,
         bool(vp.access_code),
@@ -593,118 +593,83 @@ async def update_virtual_printer(
         vp.target_printer_id,
     )
 
-    # Apply updates
-    if body.name is not None:
-        vp.name = body.name
+    # Stage the whole edit before touching the ORM row. The request session
+    # commits when the handler returns normally, including on a JSON error.
+    # Explicit null clears the target or restores the default upload folder.
+    changes = {
+        field: value
+        for field, value in submitted.items()
+        if value is not None or field in {"target_printer_id", "library_folder_id"}
+    }
     if body.mode is not None:
-        from backend.app.models.virtual_printer import VP_MODE_VALUES, normalize_vp_mode
-
-        canonical_mode = normalize_vp_mode(body.mode) or body.mode
+        canonical_mode = normalize_vp_mode(body.mode)
         if canonical_mode not in VP_MODE_VALUES:
             return JSONResponse(status_code=400, content={"detail": "Invalid mode"})
-        vp.mode = canonical_mode
-    if body.model is not None:
-        if body.model not in VIRTUAL_PRINTER_MODELS:
-            return JSONResponse(
-                status_code=400,
-                content={"detail": f"Invalid model. Must be one of: {', '.join(VIRTUAL_PRINTER_MODELS.keys())}"},
-            )
-        vp.model = body.model
-    if body.access_code is not None:
-        if body.access_code and len(body.access_code) != 8:
-            return JSONResponse(status_code=400, content={"detail": "Access code must be exactly 8 characters"})
-        vp.access_code = body.access_code
-    if "target_printer_id" in body.model_fields_set and body.target_printer_id is None:
-        # An explicit null clears the target: a queue VP then sends its jobs
-        # to any printer of its model. The access code stays what it was, so
-        # a slicer already bound keeps working. A proxy VP needs a target, so
-        # the enable checks below turn it off.
-        vp.target_printer_id = None
-    elif body.target_printer_id is not None:
-        from backend.app.models.printer import Printer
+        changes["mode"] = canonical_mode
+    if body.model is not None and body.model not in VIRTUAL_PRINTER_MODELS:
+        return JSONResponse(
+            status_code=400,
+            content={"detail": f"Invalid model. Must be one of: {', '.join(VIRTUAL_PRINTER_MODELS.keys())}"},
+        )
+    if body.access_code and len(body.access_code) != 8:
+        return JSONResponse(status_code=400, content={"detail": "Access code must be exactly 8 characters"})
 
-        result = await db.execute(select(Printer).where(Printer.id == body.target_printer_id))
-        target_printer = result.scalar_one_or_none()
+    target_printer = None
+    if body.target_printer_id is not None:
+        target_printer = await db.get(Printer, body.target_printer_id)
         if not target_printer or not printer_scope.allows(target_printer.id):
             return _target_missing(body.target_printer_id)
-        vp.target_printer_id = body.target_printer_id
-        # Auto-inherit model from target printer in proxy mode (unless user explicitly set model)
-        if body.model is None and vp.mode == "proxy" and target_printer.model:
-            vp.model = (
+
+    if body.library_folder_id is not None and (
+        refused := await _check_upload_folder(db, body.library_folder_id, actor)
+    ):
+        return refused
+
+    mode = changes.get("mode", vp.mode)
+    target_printer_id = changes.get("target_printer_id", vp.target_printer_id)
+    inherit_model = (
+        mode == "proxy" and body.model is None and (body.mode == "proxy" or body.target_printer_id is not None)
+    )
+    if target_printer is None and target_printer_id is not None and (inherit_model or mode != "proxy"):
+        target_printer = await db.get(Printer, target_printer_id)
+    if target_printer is not None:
+        if inherit_model and target_printer.model:
+            changes["model"] = (
                 _resolve_printer_model(target_printer.model, target_printer.serial_number) or target_printer.model
             )
-    if "library_folder_id" in body.model_fields_set and body.library_folder_id is None:
-        vp.library_folder_id = None  # back to the shared "Virtual Printer" folder
-    elif body.library_folder_id is not None:
-        if refused := await _check_upload_folder(db, body.library_folder_id, actor):
-            return refused
-        vp.library_folder_id = body.library_folder_id
-    if body.queue_remove_after_print is not None:
-        vp.queue_remove_after_print = body.queue_remove_after_print
-    if body.auto_dispatch is not None:
-        vp.auto_dispatch = body.auto_dispatch
-    if body.queue_force_color_match is not None:
-        vp.queue_force_color_match = body.queue_force_color_match
-    if body.save_ams_mapping is not None:
-        vp.save_ams_mapping = body.save_ams_mapping
-    if body.gcode_injection is not None:
-        vp.gcode_injection = body.gcode_injection
-    if body.bind_ip is not None:
-        vp.bind_ip = body.bind_ip
-    if body.remote_interface_ip is not None:
-        vp.remote_interface_ip = body.remote_interface_ip
-    if body.tailscale_disabled is not None:
-        vp.tailscale_disabled = body.tailscale_disabled
+        if mode != "proxy":
+            # The bridge forwards the slicer's auth bytes to the target, so
+            # resync its code on every edit as in create_virtual_printer.
+            changes["access_code"] = target_printer.access_code
 
-    # Auto-inherit model when switching to proxy mode with existing target printer
-    if body.mode == "proxy" and body.model is None and body.target_printer_id is None and vp.target_printer_id:
-        from backend.app.models.printer import Printer as PrinterModel
-
-        result = await db.execute(select(PrinterModel).where(PrinterModel.id == vp.target_printer_id))
-        existing_target = result.scalar_one_or_none()
-        if existing_target and existing_target.model:
-            vp.model = (
-                _resolve_printer_model(existing_target.model, existing_target.serial_number) or existing_target.model
-            )
-
-    # Force-inherit the access code from the target printer for non-proxy VPs.
-    # See create_virtual_printer for the rationale: the bridge forwards slicer
-    # auth bytes through, so the VP's code MUST equal the target's. This block
-    # runs after every patch (whether or not access_code or target were in the
-    # body), so changing the target also resyncs the code, and an explicit
-    # access_code submitted alongside a target is silently overridden.
-    if vp.mode != "proxy" and vp.target_printer_id is not None:
-        from backend.app.models.printer import Printer as PrinterModelAC
-
-        result = await db.execute(select(PrinterModelAC).where(PrinterModelAC.id == vp.target_printer_id))
-        target_for_ac = result.scalar_one_or_none()
-        if target_for_ac is not None and vp.access_code != target_for_ac.access_code:
-            vp.access_code = target_for_ac.access_code
-
-    # Determine final enabled state
+    bind_ip = changes.get("bind_ip", vp.bind_ip)
+    access_code = changes.get("access_code", vp.access_code)
+    new_enabled = changes.get("enabled", vp.enabled)
     explicitly_enabling = body.enabled is True
-    new_enabled = body.enabled if body.enabled is not None else vp.enabled
-    effective_mode = vp.mode
+    if explicitly_enabling and not bind_ip:
+        logger.warning("Update VP %d rejected: no bind_ip", vp_id)
+        return JSONResponse(status_code=400, content={"detail": "Bind IP is required when enabling"})
+    if new_enabled and not explicitly_enabling:
+        # An edit that drops an enable requirement turns off an enabled VP.
+        new_enabled = bool(bind_ip and (target_printer_id if mode == "proxy" else access_code))
 
-    if explicitly_enabling:
-        # User is explicitly toggling on — enforce all requirements
-        if not vp.bind_ip:
-            logger.warning("Update VP %d rejected: no bind_ip", vp_id)
-            return JSONResponse(status_code=400, content={"detail": "Bind IP is required when enabling"})
-        # Validate bind_ip uniqueness (against all enabled VPs)
+    if new_enabled and (explicitly_enabling or bind_ip != vp.bind_ip):
         existing = await db.execute(
-            select(VirtualPrinter).where(
-                VirtualPrinter.bind_ip == vp.bind_ip,
+            select(VirtualPrinter)
+            .where(
+                VirtualPrinter.bind_ip == bind_ip,
                 VirtualPrinter.id != vp_id,
                 VirtualPrinter.enabled == True,  # noqa: E712
             )
+            .order_by(VirtualPrinter.id)
+            .limit(1)
         )
         conflict = existing.scalar_one_or_none()
         if conflict:
             logger.warning(
                 "Update VP %d rejected: bind_ip %s already in use by VP %d (enabled=%s, mode=%s)",
                 vp_id,
-                vp.bind_ip,
+                bind_ip,
                 conflict.id,
                 conflict.enabled,
                 conflict.mode,
@@ -712,34 +677,22 @@ async def update_virtual_printer(
             return JSONResponse(
                 status_code=400,
                 content={
-                    "detail": f"Bind IP {vp.bind_ip} is already in use by '{conflict.name}'"
+                    "detail": f"Bind IP {bind_ip} is already in use by '{conflict.name}'"
                     if printer_scope.allows(conflict.target_printer_id)
-                    else f"Bind IP {vp.bind_ip} is already in use"
+                    else f"Bind IP {bind_ip} is already in use"
                 },
             )
-        if effective_mode == "proxy":
-            if not vp.target_printer_id:
-                logger.warning("Update VP %d rejected: no target_printer_id for proxy mode", vp_id)
-                return JSONResponse(status_code=400, content={"detail": "Target printer is required for proxy mode"})
-        else:
-            if not vp.access_code:
-                logger.warning(
-                    "Update VP %d rejected: no access_code for non-proxy enable (mode=%s)", vp_id, effective_mode
-                )
-                return JSONResponse(status_code=400, content={"detail": "Access code is required when enabling"})
-    elif new_enabled and body.enabled is None:
-        # VP is already enabled and user is changing other fields —
-        # auto-disable if new state doesn't meet requirements
-        if not vp.bind_ip:
-            new_enabled = False
-        elif effective_mode == "proxy":
-            if not vp.target_printer_id:
-                new_enabled = False
-        else:
-            if not vp.access_code:
-                new_enabled = False
+    if explicitly_enabling:
+        if mode == "proxy" and not target_printer_id:
+            logger.warning("Update VP %d rejected: no target_printer_id for proxy mode", vp_id)
+            return JSONResponse(status_code=400, content={"detail": "Target printer is required for proxy mode"})
+        if mode != "proxy" and not access_code:
+            logger.warning("Update VP %d rejected: no access_code for non-proxy enable (mode=%s)", vp_id, mode)
+            return JSONResponse(status_code=400, content={"detail": "Access code is required when enabling"})
 
-    vp.enabled = new_enabled
+    changes["enabled"] = new_enabled
+    for field, value in changes.items():
+        setattr(vp, field, value)
 
     await db.commit()
     await db.refresh(vp)

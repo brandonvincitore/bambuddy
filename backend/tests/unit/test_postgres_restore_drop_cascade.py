@@ -78,8 +78,7 @@ async def test_restore_drops_tables_with_cascade_not_metadata_drop_all():
 
         mock_conn.run_sync = AsyncMock(side_effect=_run_sync)
 
-        # `pg_engine.begin()` is used twice (drop+create, then import).
-        # Both must yield the same captured-conn so we observe everything.
+        # Drops, creates, inserts and constraint restoration share one transaction.
         begin_cm = MagicMock()
         begin_cm.__aenter__ = AsyncMock(return_value=mock_conn)
         begin_cm.__aexit__ = AsyncMock(return_value=False)
@@ -96,6 +95,7 @@ async def test_restore_drops_tables_with_cascade_not_metadata_drop_all():
             new=MagicMock(return_value=mock_engine),
         ):
             await settings_module._import_sqlite_to_postgres(sqlite_path)
+        mock_engine.begin.assert_called_once_with()
 
         # 1. CASCADE drop is emitted, hitting every public-schema table.
         cascade_drops = [s for s in executed_sql if "CASCADE" in s and "pg_tables" in s]
@@ -119,9 +119,7 @@ async def test_restore_drops_tables_with_cascade_not_metadata_drop_all():
         )
         assert "create_all" in run_sync_calls, f"metadata.create_all should still be called: {run_sync_calls}"
 
-        # 4. Drop runs before create. The captured SQL is in execution order
-        #    within the same pg_engine.begin() block, and run_sync_calls is
-        #    in invocation order across both blocks.
+        # 4. Drop runs before create within the same pg_engine.begin() block.
         first_create_idx = run_sync_calls.index("create_all")
         # No drop_all anywhere — the cascade DO block (executed via .execute,
         # not run_sync) is what runs first. Its presence is confirmed above.
@@ -288,6 +286,39 @@ async def test_restore_never_mutates_the_process_wide_orm_metadata(create_all_fa
                 await settings_module._import_sqlite_to_postgres(sqlite_path)
 
         assert _fk_names(table) == before, "The restore must not add or remove constraints on the shared ORM metadata"
+    finally:
+        sqlite_path.unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio
+async def test_restore_reinstalls_previous_key_if_postgres_commit_fails(monkeypatch, tmp_path):
+    from backend.app.api.routes import settings as settings_module
+
+    key = tmp_path / ".mfa_encryption_key"
+    key.write_bytes(b"original key")
+    backup_key = tmp_path / "backup-key"
+    backup_key.write_bytes(b"new key")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    sqlite_path = _make_sqlite_source()
+    engine = _mock_pg_engine([])
+
+    async def fail_commit(*args):
+        assert args == (None, None, None)
+        assert key.read_bytes() == b"new key"
+        raise RuntimeError("commit failed")
+
+    engine.begin.return_value.__aexit__.side_effect = fail_commit
+
+    try:
+        with (
+            patch("backend.app.core.database._create_engine", return_value=engine),
+            settings_module._stage_restored_mfa_key(backup_key) as staged_key,
+            pytest.raises(RuntimeError, match="commit failed"),
+        ):
+            await settings_module._import_sqlite_to_postgres(sqlite_path, staged_key)
+
+        assert key.read_bytes() == b"original key"
+        assert not list(tmp_path.glob(".mfa-restore-*"))
     finally:
         sqlite_path.unlink(missing_ok=True)
 

@@ -426,7 +426,10 @@ class SpoolmanInventoryCreate(BaseModel):
         # material is required only when the caller has not pre-selected a Spoolman filament
         if self.spoolman_filament_id is None and not self.material:
             raise ValueError("material is required when spoolman_filament_id is not provided")
-        if self.weight_used > self.label_weight:
+        # A selected catalog entry may be larger than the 1 kg form default.
+        # _resolve_create_weights validates it against the actual size.
+        uses_catalog_size = self.spoolman_filament_id is not None and "label_weight" not in self.model_fields_set
+        if not uses_catalog_size and self.weight_used > self.label_weight:
             raise ValueError("weight_used must not exceed label_weight")
         return self
 
@@ -644,6 +647,29 @@ async def _resolve_filament_id(data: SpoolmanInventoryCreate, client: SpoolmanCl
         )
 
 
+async def _resolve_create_weights(
+    data: SpoolmanInventoryCreate, client: SpoolmanClient, filament_id: int
+) -> tuple[float | None, float | None]:
+    """Return initial and remaining weights for the Spoolman create request."""
+    if "label_weight" in data.model_fields_set:
+        return float(data.label_weight), data.label_weight - data.weight_used
+    # Spoolman can inherit the catalog size and start a full spool without either field.
+    if data.weight_used == 0:
+        return None, None
+
+    async with _translate_spoolman_errors():
+        try:
+            filament = await client.get_filament(filament_id)
+        except SpoolmanNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=f"Filament {filament_id} not found in Spoolman") from exc
+    catalog_weight = spoolman_net_weight({"filament": filament})
+    if catalog_weight is None or catalog_weight <= 0:
+        raise HTTPException(status_code=422, detail="label_weight is required when the Spoolman filament has no weight")
+    if data.weight_used > catalog_weight:
+        raise HTTPException(status_code=422, detail="weight_used must not exceed the Spoolman filament weight")
+    return None, catalog_weight - data.weight_used
+
+
 async def _resolve_create_default(
     db: AsyncSession, data: SpoolmanInventoryCreate, spool: dict
 ) -> profile_defaults.ResolvedProfiles | None:
@@ -740,19 +766,16 @@ async def create_spool(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    remaining = max(0.0, data.label_weight - data.weight_used)
+    initial_weight, remaining_weight = await _resolve_create_weights(data, client, filament_id)
     try:
         async with _translate_spoolman_errors():
             spool = await client.create_spool(
                 filament_id=filament_id,
-                remaining_weight=remaining,
+                remaining_weight=remaining_weight,
                 comment=data.note or None,
                 location=storage_location or None,
                 spool_weight=(data.core_weight if "core_weight" in data.model_fields_set else None),
-                # Only a label weight the caller gave: left off, Spoolman uses
-                # the filament's weight, which is the right size for a caller
-                # that didn't say (#3194).
-                initial_weight=(float(data.label_weight) if "label_weight" in data.model_fields_set else None),
+                initial_weight=initial_weight,
             )
     except HTTPException as exc:
         if exc.status_code == 404 and data.spoolman_filament_id is not None:
@@ -805,7 +828,7 @@ async def bulk_create_spools(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    remaining = max(0.0, data.label_weight - data.weight_used)
+    initial_weight, remaining_weight = await _resolve_create_weights(data, client, filament_id)
     created: list[dict] = []
     failures: list[str] = []
     # Every copy is the same product: one lookup for the batch, on the first.
@@ -815,14 +838,11 @@ async def bulk_create_spools(
         try:
             spool = await client.create_spool(
                 filament_id=filament_id,
-                remaining_weight=remaining,
+                remaining_weight=remaining_weight,
                 comment=data.note or None,
                 location=storage_location or None,
                 spool_weight=(data.core_weight if "core_weight" in data.model_fields_set else None),
-                # Only a label weight the caller gave: left off, Spoolman uses
-                # the filament's weight, which is the right size for a caller
-                # that didn't say (#3194).
-                initial_weight=(float(data.label_weight) if "label_weight" in data.model_fields_set else None),
+                initial_weight=initial_weight,
             )
         except (SpoolmanUnavailableError, SpoolmanClientError, SpoolmanNotFoundError) as exc:
             logger.warning("Bulk spool creation: one spool failed: %s", exc)

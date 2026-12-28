@@ -472,6 +472,64 @@ class TestVirtualPrinterDiagnosticAPI:
         assert by_id["running"] == "skip"
 
 
+class TestVirtualPrinterUpdateValidation:
+    @pytest.mark.asyncio
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        ("changes", "detail"),
+        [
+            ({"mode": "invalid"}, "Invalid mode"),
+            ({"mode": "review", "model": "invalid"}, "Invalid model"),
+            ({"mode": "review", "access_code": "short"}, "Access code must be exactly 8 characters"),
+            ({"mode": "review", "target_printer_id": 999999}, "Printer with ID 999999 not found"),
+            ({"enabled": True, "bind_ip": ""}, "Bind IP is required when enabling"),
+            ({"enabled": True, "mode": "proxy", "target_printer_id": None}, "Target printer is required"),
+            ({"enabled": True, "target_printer_id": None, "access_code": ""}, "Access code is required"),
+            ({"enabled": True, "bind_ip": "192.0.2.11"}, "Bind IP 192.0.2.11 is already in use by 'Other VP'"),
+            ({"bind_ip": "192.0.2.11"}, "Bind IP 192.0.2.11 is already in use by 'Other VP'"),
+        ],
+    )
+    async def test_rejected_update_preserves_the_saved_configuration(
+        self, async_client: AsyncClient, db_session, printer_factory, changes, detail
+    ):
+        from backend.app.models.library import LibraryFolder
+        from backend.app.models.virtual_printer import VirtualPrinter
+
+        target = await printer_factory(access_code="12345678")
+        folder = LibraryFolder(name="Uploads", shared=True)
+        db_session.add(folder)
+        await db_session.flush()
+        vp = VirtualPrinter(
+            name="Original VP",
+            enabled=True,
+            mode="queue",
+            model="BL-P001",
+            access_code=target.access_code,
+            target_printer_id=target.id,
+            library_folder_id=folder.id,
+            bind_ip="192.0.2.10",
+        )
+        db_session.add_all(
+            [vp, VirtualPrinter(name="Other VP", enabled=True, access_code="12345678", bind_ip="192.0.2.11")]
+        )
+        await db_session.commit()
+        await db_session.refresh(vp)
+        columns = VirtualPrinter.__table__.columns.keys()
+        before = {column: getattr(vp, column) for column in columns}
+
+        with patch("backend.app.services.virtual_printer.virtual_printer_manager.sync_from_db", AsyncMock()) as sync:
+            response = await async_client.put(
+                f"/api/v1/virtual-printers/{vp.id}",
+                json={"name": "Changed VP", "auto_dispatch": False, "library_folder_id": None, **changes},
+            )
+
+        assert response.status_code == 400, response.text
+        assert detail in response.json()["detail"]
+        sync.assert_not_awaited()
+        await db_session.refresh(vp)
+        assert {column: getattr(vp, column) for column in columns} == before
+
+
 class TestVirtualPrinterAccessCodeInheritance:
     """Non-proxy VPs with a target printer must inherit the target's access
     code at write time.
@@ -841,10 +899,16 @@ class TestVirtualPrinterUploadFolder:
         folder_id = await self._folder(db_session, name="NAS", is_external=True, external_path=str(tmp_path))
         vp_id = (await async_client.post("/api/v1/virtual-printers", json={"name": "Lab"})).json()["id"]
 
-        response = await async_client.put(f"/api/v1/virtual-printers/{vp_id}", json={"library_folder_id": folder_id})
+        response = await async_client.put(
+            f"/api/v1/virtual-printers/{vp_id}", json={"name": "Changed Lab", "library_folder_id": folder_id}
+        )
 
         assert response.status_code == 400
         assert "external" in response.json()["detail"]
+        saved = await async_client.get(f"/api/v1/virtual-printers/{vp_id}")
+        assert saved.status_code == 200
+        assert saved.json()["name"] == "Lab"
+        assert saved.json()["library_folder_id"] is None
 
     @pytest.mark.asyncio
     @pytest.mark.integration

@@ -34,6 +34,8 @@ npm ci
 npm run build
 ```
 
+To update this fork, pull changes from your fork and rebuild the frontend. The in-app updater only fast-forwards a clean checkout of the official repository. If it reports local changes, check `git status` and save any edits, including rebuilt files in `static/`, before retrying with **Check Now**.
+
 [The workshop integration](docs/workshop.md) and [H2D artwork](docs/h2d-diagram.md) require separate setup.
 
 [AGPL-3.0](LICENSE)

@@ -14,17 +14,22 @@ numbers does, which is what the manifest is for.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import os
 import shutil
 import sqlite3
+import threading
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from backend.app.core.config import APP_VERSION, settings as app_settings
+from backend.tests._fixtures.sqlite_backup import create_legacy_backup_schema
 
 
 @pytest.mark.asyncio
@@ -53,6 +58,7 @@ def _incompatible_backup(tmp_path: Path, *, version: str) -> bytes:
     """A backup whose `cost_centers` has no `name` -- NOT NULL, no default."""
     db = tmp_path / "bambuddy.db"
     conn = sqlite3.connect(db)
+    create_legacy_backup_schema(conn)
     conn.execute("CREATE TABLE cost_centers (id INTEGER PRIMARY KEY, code TEXT)")
     conn.execute("INSERT INTO cost_centers (id, code) VALUES (1, 'abc')")
     conn.commit()
@@ -95,7 +101,7 @@ def restore_env(monkeypatch, tmp_path):
     # Keep the restored database separate from the integration-test engine.
     db_path = tmp_path / "bambuddy.db"
     with sqlite3.connect(db_path) as db:
-        db.execute("CREATE TABLE backup_marker (id INTEGER PRIMARY KEY)")
+        create_legacy_backup_schema(db)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(app_settings, "base_dir", tmp_path)
     monkeypatch.setattr(app_settings, "database_url", f"sqlite+aiosqlite:///{db_path}")
@@ -120,6 +126,289 @@ async def _restore_zip(client, payload):
     assert response.status_code == 200, response.text
     assert response.json()["success"]
     return response.json()
+
+
+def _restore_payload(db: Path) -> bytes:
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.write(db, "bambuddy.db")
+        archive.writestr(".mfa_encryption_key", b"backup key")
+        archive.writestr("archive/print.3mf", b"backup print")
+    return payload.getvalue()
+
+
+def _corrupt_backup_data_page(path: Path) -> None:
+    with closing(sqlite3.connect(path)) as db, db:
+        create_legacy_backup_schema(db)
+        db.execute("CREATE TABLE bulk_payload (data BLOB)")
+        db.execute("INSERT INTO bulk_payload VALUES (zeroblob(65536))")
+        (page,) = db.execute("SELECT rootpage FROM sqlite_master WHERE name = 'bulk_payload'").fetchone()
+        (page_size,) = db.execute("PRAGMA page_size").fetchone()
+    assert page > 4
+    with path.open("r+b") as backup_file:
+        backup_file.seek((page - 1) * page_size)
+        backup_file.write(b"\x00")  # Invalid B-tree page type, past the intact schema pages.
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
+        assert db.execute("SELECT name FROM sqlite_master WHERE name = 'settings'").fetchone() == ("settings",)
+        assert {row[1] for row in db.execute("PRAGMA table_info(settings)")} == {"id", "key", "value"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+@pytest.mark.parametrize("restore_to_sqlite", [True, False], ids=["sqlite", "postgresql"])
+@pytest.mark.parametrize(
+    ("database_content", "detail"),
+    [
+        (b"", "does not contain the Bambuddy schema"),
+        ("VACUUM", "does not contain the Bambuddy schema"),
+        ("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)", "does not contain the Bambuddy schema"),
+        (
+            "CREATE TABLE settings (id INTEGER PRIMARY KEY, key TEXT, value TEXT); "
+            "CREATE TABLE printers (id INTEGER PRIMARY KEY, serial_number TEXT); "
+            "CREATE TABLE print_archives (id INTEGER PRIMARY KEY)",
+            "does not contain the Bambuddy schema",
+        ),
+        (b"not a database", "is not readable"),
+        (_corrupt_backup_data_page, "failed its SQLite integrity check"),
+    ],
+    ids=["zero-bytes", "schema-less", "unrelated", "wrong-columns", "not-sqlite", "corrupt-data-page"],
+)
+async def test_invalid_database_leaves_live_install_untouched(
+    async_client, monkeypatch, restore_env, restore_to_sqlite, database_content, detail
+):
+    from backend.app.core import database
+    from backend.app.services.notification_service import notification_service
+    from backend.app.services.print_scheduler import scheduler
+    from backend.app.services.smart_plug_manager import smart_plug_manager
+    from backend.app.services.virtual_printer import virtual_printer_manager
+
+    live_path = restore_env / "bambuddy.db"
+    with closing(sqlite3.connect(live_path)) as db, db:
+        db.execute("INSERT INTO settings (key, value) VALUES ('currency', 'EUR')")
+    live_bytes = live_path.read_bytes()
+    key = restore_env / ".mfa_encryption_key"
+    key.write_bytes(b"current key")
+    live_print = restore_env / "archive" / "print.3mf"
+    live_print.parent.mkdir()
+    live_print.write_bytes(b"current print")
+
+    invalid_path = restore_env / "invalid.db"
+    if isinstance(database_content, bytes):
+        invalid_path.write_bytes(database_content)
+    elif callable(database_content):
+        database_content(invalid_path)
+    else:
+        with closing(sqlite3.connect(invalid_path)) as db:
+            db.executescript(database_content)
+
+    monkeypatch.setitem(virtual_printer_manager._instances, 4242, object())
+    with (
+        patch("backend.app.core.db_dialect.is_sqlite", return_value=restore_to_sqlite),
+        patch.object(virtual_printer_manager, "stop_all", new_callable=AsyncMock) as stop_all,
+        patch("backend.app.api.routes.settings._import_sqlite_to_postgres", new_callable=AsyncMock) as import_db,
+    ):
+        response = await async_client.post(
+            "/api/v1/settings/restore",
+            files={"file": ("backup.zip", _restore_payload(invalid_path), "application/zip")},
+        )
+
+    assert response.status_code == 400, response.text
+    assert detail in response.json()["detail"]
+    assert live_path.read_bytes() == live_bytes
+    assert key.read_bytes() == b"current key"
+    assert live_print.read_bytes() == b"current print"
+    stop_all.assert_not_awaited()
+    scheduler.stop.assert_not_called()
+    smart_plug_manager.stop_scheduler.assert_not_called()
+    notification_service.stop_digest_scheduler.assert_not_called()
+    database.close_all_connections.assert_not_awaited()
+    import_db.assert_not_awaited()
+
+
+@pytest.mark.sqlite_only
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_a_legacy_backup_without_manifest_restores_its_data(async_client, restore_env):
+    backup_path = restore_env / "legacy.db"
+    with closing(sqlite3.connect(backup_path)) as db, db:
+        create_legacy_backup_schema(db)
+        db.execute("INSERT INTO settings (key, value) VALUES ('currency', 'USD')")
+
+    live_path = restore_env / "bambuddy.db"
+    with closing(sqlite3.connect(live_path)) as db, db:
+        db.execute("INSERT INTO settings (key, value) VALUES ('currency', 'EUR')")
+
+    await _restore_zip(async_client, _restore_payload(backup_path))
+
+    with closing(sqlite3.connect(live_path)) as db:
+        assert db.execute("SELECT value FROM settings WHERE key = 'currency'").fetchall() == [("USD",)]
+    assert (restore_env / ".mfa_encryption_key").read_bytes() == b"backup key"
+    assert (restore_env / "archive" / "print.3mf").read_bytes() == b"backup print"
+
+
+def _patch_staged_sqlite_connection(monkeypatch, connection_type):
+    connect = sqlite3.connect
+
+    def connect_with_factory(path, *args, **kwargs):
+        if kwargs.get("uri") and str(path).endswith("/bambuddy.db?mode=ro"):
+            kwargs["factory"] = connection_type
+        return connect(path, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect_with_factory)
+
+
+@pytest.mark.sqlite_only
+@pytest.mark.asyncio
+@pytest.mark.integration
+@pytest.mark.parametrize("existing_key", [True, False])
+async def test_sqlite_copy_failure_preserves_live_database_and_key(
+    async_client, monkeypatch, restore_env, existing_key
+):
+    live_path = restore_env / "bambuddy.db"
+    live_bytes = live_path.read_bytes()
+    key = restore_env / ".mfa_encryption_key"
+    if existing_key:
+        key.write_bytes(b"current key")
+
+    class FailedCopy(sqlite3.Connection):
+        def backup(self, *args, **kwargs):
+            assert key.read_bytes() == b"backup key"
+            raise sqlite3.OperationalError("copy failed after key publication")
+
+    _patch_staged_sqlite_connection(monkeypatch, FailedCopy)
+    response = await async_client.post(
+        "/api/v1/settings/restore", files={"file": ("backup.zip", _restore_payload(live_path), "application/zip")}
+    )
+
+    assert response.status_code == 500, response.text
+    assert "Restart Bambuddy to resume paused services" in response.json()["message"]
+    assert live_path.read_bytes() == live_bytes
+    assert (key.read_bytes() if key.is_file() else None) == (b"current key" if existing_key else None)
+    assert not list(restore_env.glob(".mfa-restore-*"))
+
+
+@pytest.mark.sqlite_only
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_cancelled_restore_holds_lock_through_finalization(monkeypatch, restore_env):
+    from fastapi import UploadFile
+
+    from backend.app.api.routes import settings as route
+    from backend.app.core import database, encryption
+
+    live_path = restore_env / "bambuddy.db"
+    backup_path = restore_env / "source.db"
+    with closing(sqlite3.connect(backup_path)) as db, db:
+        create_legacy_backup_schema(db)
+        db.execute("INSERT INTO settings (key, value) VALUES ('currency', 'USD')")
+    key = restore_env / ".mfa_encryption_key"
+    key.write_bytes(b"current key")
+    encryption._fernet_instance = object()
+    started = threading.Event()
+    finish = threading.Event()
+    lock_during_session_invalidation = []
+    database.invalidate_all_sessions.side_effect = lambda *_: lock_during_session_invalidation.append(
+        route._backup_lock.locked()
+    )
+
+    class SlowCopy(sqlite3.Connection):
+        def backup(self, *args, **kwargs):
+            started.set()
+            assert finish.wait(timeout=10)
+            return super().backup(*args, **kwargs)
+
+    _patch_staged_sqlite_connection(monkeypatch, SlowCopy)
+    upload = UploadFile(io.BytesIO(_restore_payload(backup_path)), filename="backup.zip")
+    restore = asyncio.create_task(route.restore_backup(upload, db=None))
+    try:
+        assert await asyncio.to_thread(started.wait, 10)
+        restore.cancel()
+        await asyncio.sleep(0)
+        assert not restore.done()
+        assert route._backup_lock.locked()
+        assert key.read_bytes() == b"backup key"
+    finally:
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await restore
+
+    assert not route._backup_lock.locked()
+    assert key.read_bytes() == b"backup key"
+    assert (restore_env / "archive" / "print.3mf").read_bytes() == b"backup print"
+    assert lock_during_session_invalidation == [True]
+    assert encryption._fernet_instance is None
+    with closing(sqlite3.connect(live_path)) as db:
+        assert db.execute("SELECT value FROM settings WHERE key = 'currency'").fetchall() == [("USD",)]
+    assert not list(restore_env.glob(".mfa-restore-*"))
+
+
+@pytest.mark.skipif(not os.getenv("TEST_POSTGRES_URL"), reason="needs the disposable PostgreSQL test server")
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_postgres_insert_failure_rolls_back_schema_and_leaves_key(async_client, monkeypatch, tmp_path, caplog):
+    from sqlalchemy import text
+
+    from backend.app.core import database
+
+    monkeypatch.setattr(app_settings, "base_dir", tmp_path)
+    monkeypatch.setattr(app_settings, "plate_calibration_dir", tmp_path / "plate_calibration")
+    key = tmp_path / ".mfa_encryption_key"
+    key.write_bytes(b"current key")
+    async with database.engine.begin() as conn:
+        await conn.execute(text("CREATE TABLE restore_legacy_marker (label TEXT PRIMARY KEY)"))
+        await conn.execute(text("INSERT INTO restore_legacy_marker VALUES ('live row')"))
+
+    backup_path = tmp_path / "source.db"
+    with closing(sqlite3.connect(backup_path)) as db, db:
+        create_legacy_backup_schema(db)
+        db.execute("CREATE TABLE cost_centers (id INTEGER PRIMARY KEY, code TEXT, name TEXT)")
+        db.execute("INSERT INTO cost_centers VALUES (1, 'center', ?)", ("X" * 151,))
+
+    with (
+        patch("backend.app.core.database.reinitialize_database", new_callable=AsyncMock),
+        patch("backend.app.core.database.init_db", new_callable=AsyncMock),
+        patch("backend.app.services.print_scheduler.scheduler.stop"),
+        patch("backend.app.services.smart_plug_manager.smart_plug_manager.stop_scheduler"),
+        patch("backend.app.services.notification_service.notification_service.stop_digest_scheduler"),
+    ):
+        response = await async_client.post(
+            "/api/v1/settings/restore", files={"file": ("backup.zip", _restore_payload(backup_path), "application/zip")}
+        )
+        assert response.status_code == 500, response.text
+        assert "value too long for type character varying(150)" in caplog.text
+        assert key.read_bytes() == b"current key"
+        async with database.engine.begin() as conn:
+            assert (await conn.execute(text("SELECT label FROM restore_legacy_marker"))).scalar_one() == "live row"
+
+        with closing(sqlite3.connect(backup_path)) as db, db:
+            db.execute("UPDATE cost_centers SET name = 'Restored center'")
+
+        replace = Path.replace
+
+        def refuse_key_rename(path, destination):
+            if path.name == ".mfa_encryption_key.restore-tmp":
+                raise OSError("MFA key could not be renamed")
+            return replace(path, destination)
+
+        with monkeypatch.context() as key_failure:
+            key_failure.setattr(Path, "replace", refuse_key_rename)
+            response = await async_client.post(
+                "/api/v1/settings/restore",
+                files={"file": ("backup.zip", _restore_payload(backup_path), "application/zip")},
+            )
+        assert response.status_code == 500, response.text
+        assert "Database is unchanged" in response.json()["detail"]
+        assert key.read_bytes() == b"current key"
+        async with database.engine.begin() as conn:
+            assert (await conn.execute(text("SELECT label FROM restore_legacy_marker"))).scalar_one() == "live row"
+
+        await _restore_zip(async_client, _restore_payload(backup_path))
+
+    assert key.read_bytes() == b"backup key"
+    async with database.engine.begin() as conn:
+        assert (await conn.execute(text("SELECT to_regclass('restore_legacy_marker')"))).scalar_one() is None
+        assert (await conn.execute(text("SELECT name FROM cost_centers"))).scalar_one() == "Restored center"
+        await conn.execute(text("DELETE FROM cost_centers WHERE code = 'center'"))
 
 
 @pytest.mark.sqlite_only
@@ -254,7 +543,7 @@ async def test_invalid_directory_list_is_rejected_before_restore(async_client, r
     assert response.status_code == 400
     assert "captured_dirs" in response.json()["detail"]
     with sqlite3.connect(restore_env / "bambuddy.db") as db:
-        assert db.execute("SELECT COUNT(*) FROM backup_marker").fetchone() == (0,)
+        assert db.execute("SELECT COUNT(*) FROM settings").fetchone() == (0,)
     assert (icons / "current").read_bytes() == b"current"
 
 
@@ -271,7 +560,7 @@ async def test_a_restore_stops_the_virtual_printers(async_client, monkeypatch, t
 
     db_path = tmp_path / "bambuddy.db"
     with sqlite3.connect(db_path) as db:
-        db.execute("CREATE TABLE backup_marker (id INTEGER PRIMARY KEY)")
+        create_legacy_backup_schema(db)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(app_settings, "base_dir", tmp_path)
     monkeypatch.setattr(app_settings, "database_url", f"sqlite+aiosqlite:///{db_path}")

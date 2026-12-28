@@ -3872,7 +3872,7 @@ class TestCertificateService:
             assert result.returncode == 0, result.stdout + result.stderr
 
 
-class TestBindServer:
+class TestBindServerFramesAndConfiguration:
     """Tests for BindServer (port 3002 bind/detect protocol)."""
 
     @pytest.fixture

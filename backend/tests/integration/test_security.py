@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.auth_ephemeral import AuthEphemeralToken
 from backend.app.models.user import User
+from backend.tests._fixtures.sqlite_backup import create_legacy_backup_schema
 
 AUTH_SETUP_URL = "/api/v1/auth/setup"
 LOGIN_URL = "/api/v1/auth/login"
@@ -1916,24 +1917,21 @@ class TestEncryptionRoundtrip:
 
 
 def _minimal_sqlite_backup() -> bytes:
-    """A real, if empty, SQLite database to stand in for a backup's bambuddy.db.
-
-    Restore now refuses a bambuddy.db it cannot open, and refuses it before it
-    stops services or overwrites the MFA key file -- a corrupt or truncated
-    backup used to be found only by the Postgres import, which by then had
-    dropped every table in the live database. These tests are about the key
-    handling around the swap, so they need a file that opens; what is in it does
-    not matter.
-    """
+    """A staged Bambuddy database with the core schema and no rows."""
     import sqlite3
 
     conn = sqlite3.connect(":memory:")
     try:
-        conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT)")
-        conn.commit()
+        create_legacy_backup_schema(conn)
         return conn.serialize()
     finally:
         conn.close()
+
+
+async def _mock_successful_postgres_restore(_db, staged_key):
+    from backend.app.api.routes.settings import _publish_restored_mfa_key
+
+    _publish_restored_mfa_key(staged_key)
 
 
 class TestBackupKeyFiles:
@@ -1985,13 +1983,7 @@ class TestBackupKeyFiles:
     @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_restore_writes_key_files_with_chmod_0600(self, async_client, monkeypatch, tmp_path):
-        """T1: restore endpoint writes key file with mode 0o600.
-
-        Bypasses the SQLite-copy step via patches so execution reaches the
-        key-write code unconditionally — the previous version used a stub
-        ``b"SQLite format 3"`` which made ``sqlite3.backup()`` fail and the
-        key-write code never ran.
-        """
+        """T1: restore endpoint writes key file with mode 0o600."""
         import io
         import zipfile
         from unittest.mock import AsyncMock, patch
@@ -2012,7 +2004,7 @@ class TestBackupKeyFiles:
             patch("backend.app.core.db_dialect.is_sqlite", return_value=False),
             patch(
                 "backend.app.api.routes.settings._import_sqlite_to_postgres",
-                new_callable=AsyncMock,
+                _mock_successful_postgres_restore,
             ),
             patch("backend.app.core.database.close_all_connections", new_callable=AsyncMock),
             patch("backend.app.core.database.reinitialize_database", new_callable=AsyncMock),
@@ -2125,6 +2117,7 @@ class TestBackupKeyFiles:
 
         assert resp.status_code == 500
         assert "Database is unchanged" in resp.json().get("detail", "")
+        assert "restart Bambuddy to resume paused services" in resp.json()["detail"]
         # Database swap functions must NOT have been called — the abort
         # happens before that step.
         import_pg_mock.assert_not_awaited()
@@ -2175,7 +2168,7 @@ class TestBackupKeyFiles:
             patch("backend.app.core.db_dialect.is_sqlite", return_value=False),
             patch(
                 "backend.app.api.routes.settings._import_sqlite_to_postgres",
-                new_callable=AsyncMock,
+                _mock_successful_postgres_restore,
             ),
             patch("backend.app.core.database.close_all_connections", new_callable=AsyncMock),
             patch("backend.app.core.database.reinitialize_database", new_callable=AsyncMock),
@@ -2368,8 +2361,13 @@ class TestBackupKeyFiles:
         original_id = provider.id
         assert provider._client_secret_enc.startswith("fernet:")
 
-        # 2. Create a backup ZIP (must include .mfa_encryption_key).
-        zip_path, *_ = await create_backup_zip(output_path=tmp_path)
+        # 2. Export from the test database holding the encrypted provider.
+        # The portable export works with the in-memory test engine too.
+        with (
+            patch("backend.app.core.db_dialect.is_sqlite", return_value=False),
+            patch("backend.app.core.database.engine", db_session.bind),
+        ):
+            zip_path, *_ = await create_backup_zip(output_path=tmp_path)
         try:
             with zipfile.ZipFile(zip_path) as zf:
                 names = zf.namelist()
@@ -2389,7 +2387,7 @@ class TestBackupKeyFiles:
                 patch("backend.app.core.db_dialect.is_sqlite", return_value=False),
                 patch(
                     "backend.app.api.routes.settings._import_sqlite_to_postgres",
-                    new_callable=AsyncMock,
+                    _mock_successful_postgres_restore,
                 ),
                 patch("backend.app.core.database.close_all_connections", new_callable=AsyncMock),
                 patch("backend.app.core.database.reinitialize_database", new_callable=AsyncMock),

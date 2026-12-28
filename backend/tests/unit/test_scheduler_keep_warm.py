@@ -18,7 +18,7 @@ skips the MQTT publish when the firmware already has the target.
 """
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -384,6 +384,35 @@ async def test_keep_warm_publishes_bed_off_and_latches_on_timeout(scheduler):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [False, RuntimeError("mqtt down")])
+async def test_keep_warm_timeout_retries_bed_off_before_latching(scheduler, failure):
+    entry = _KeepWarmEntry(started=NOW - MAX_HOLD_SECONDS - 1, held_target=BED_TARGET)
+    scheduler._keep_warm[PRINTER_ID] = entry
+    client = _make_client()
+    client.set_bed_temperature.side_effect = [failure, True]
+
+    with patch("backend.app.services.print_scheduler.printer_manager") as pm:
+        pm.get_status.return_value = _make_state(bed_target=float(BED_TARGET))
+        pm.get_client.return_value = client
+
+        await _run(scheduler)
+        client.set_bed_temperature.assert_called_once_with(0)
+        assert scheduler._keep_warm[PRINTER_ID] is entry
+        assert not entry.expired
+
+        # A replacement item that needs no chamber heat still has to release
+        # the bed from the previous item's hold.
+        items = [_make_item(preheat_chamber_target_override=0)]
+        await _run(scheduler, items=items)
+        assert entry.expired
+
+        await _run(scheduler)
+
+    assert client.set_bed_temperature.call_args_list == [call(0), call(0)]
+    assert scheduler._keep_warm[PRINTER_ID] is entry
+
+
+@pytest.mark.asyncio
 async def test_keep_warm_timeout_does_not_rearm_on_next_tick(scheduler):
     """Multi-tick regression guard: the tick AFTER a timeout must NOT re-engage.
 
@@ -428,6 +457,26 @@ async def test_keep_warm_timeout_skips_bed_off_when_firmware_target_changed(sche
     client.set_bed_temperature.assert_not_called()
     # Latch still fires so we don't re-engage next tick.
     assert scheduler._keep_warm[PRINTER_ID].expired is True
+
+
+@pytest.mark.asyncio
+async def test_keep_warm_timeout_retry_respects_changed_target(scheduler):
+    entry = _KeepWarmEntry(started=NOW - MAX_HOLD_SECONDS - 1, held_target=BED_TARGET)
+    scheduler._keep_warm[PRINTER_ID] = entry
+    client = _make_client()
+    client.set_bed_temperature.return_value = False
+
+    with patch("backend.app.services.print_scheduler.printer_manager") as pm:
+        pm.get_status.return_value = _make_state(bed_target=float(BED_TARGET))
+        pm.get_client.return_value = client
+        await _run(scheduler)
+        assert not entry.expired
+
+        pm.get_status.return_value = _make_state(bed_target=42.0)
+        await _run(scheduler)
+
+    assert entry.expired
+    client.set_bed_temperature.assert_called_once_with(0)
 
 
 @pytest.mark.asyncio
@@ -620,18 +669,23 @@ async def test_keep_warm_keeps_entry_when_printer_is_unreachable(scheduler):
 
 
 @pytest.mark.asyncio
-async def test_keep_warm_release_retries_after_a_failed_publish(scheduler):
+@pytest.mark.parametrize("failure", [False, RuntimeError("mqtt down")])
+async def test_keep_warm_release_retries_after_a_failed_publish(scheduler, failure):
     """A failed bed-off keeps the entry so the next tick tries again."""
     scheduler._keep_warm[99] = _KeepWarmEntry(started=NOW - 60, held_target=BED_TARGET)
     client = _make_client()
-    client.set_bed_temperature.side_effect = RuntimeError("mqtt down")
+    client.set_bed_temperature.side_effect = [failure, True]
     with patch("backend.app.services.print_scheduler.printer_manager") as pm:
         pm.get_status.return_value = _make_state(bed_target=float(BED_TARGET))
         pm.get_client.return_value = client
         await _run(scheduler, items=[], busy_printers=set())
+        client.set_bed_temperature.assert_called_once_with(0)
+        assert 99 in scheduler._keep_warm, "a failed release must not silently drop the entry"
 
-    client.set_bed_temperature.assert_called_once_with(0)
-    assert 99 in scheduler._keep_warm, "a failed release must not silently drop the entry"
+        await _run(scheduler, items=[], busy_printers=set())
+
+    assert client.set_bed_temperature.call_args_list == [call(0), call(0)]
+    assert 99 not in scheduler._keep_warm
 
 
 def test_sample_chamber_temps_evicts_preheat_pin_for_removed_printer(scheduler):

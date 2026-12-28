@@ -96,6 +96,19 @@ class TestJobs:
         assert await timelapse_jobs.cancel_job(1) is False
 
     @pytest.mark.asyncio
+    async def test_cancel_before_runner_starts_allows_retry(self):
+        async def run(job):
+            return "out.mp4", "Saved"
+
+        job = timelapse_jobs.start_job(1, run)
+        assert await timelapse_jobs.cancel_job(1)
+        assert job.status == timelapse_jobs.CANCELLED
+
+        retry = timelapse_jobs.start_job(1, run)
+        await _finished(retry)
+        assert retry.status == timelapse_jobs.COMPLETED
+
+    @pytest.mark.asyncio
     async def test_shutdown_cancels_every_running_job(self):
         async def run(job):
             await asyncio.sleep(30)
